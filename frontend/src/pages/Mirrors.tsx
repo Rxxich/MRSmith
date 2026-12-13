@@ -1,12 +1,12 @@
 import { type FormEvent, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { IconAdjustments, IconCloudDownload, IconFile, IconFileCode, IconPlus, IconRefresh, IconTrash } from '@tabler/icons-react'
+import { IconAdjustments, IconBrandGithub, IconCloudDownload, IconFile, IconFileCode, IconPlus, IconRefresh, IconTrash } from '@tabler/icons-react'
 import { useMe } from '../app/auth'
-import { api, errorText } from '../lib/api'
+import { ApiError, api, errorText } from '../lib/api'
 import { count, dateTime, fileLink, fmtBytes, fmtInterval, publicBase, relTime } from '../lib/format'
 import { useAsync, useInterval, useNow, useTitle } from '../lib/hooks'
 import type { Mirror, MirrorFile, MirrorInput, MirrorPreview } from '../lib/types'
-import { Button, CopyButton, CopyField, Empty, Field, Input, Loading, Notice, Switch, Textarea } from '../ui/core'
+import { Button, CopyButton, CopyField, Empty, Field, Input, Loading, Notice, SearchBox, Switch, Textarea } from '../ui/core'
 import { Modal, useOverlay } from '../ui/overlay'
 import { IntervalPicker } from '../ui/interval'
 
@@ -55,7 +55,7 @@ export function Mirrors() {
   const busy = !!list.data?.some((m) => m.syncing || m.state.status === 'pending')
   useInterval(() => void list.reload(), busy ? 1500 : 30_000)
   const [form, setForm] = useState<Mirror | 'new' | null>(null)
-  const manifests = (list.data || []).filter((m) => m.kind === 'manifest')
+  const manifests = (list.data || []).filter((m) => m.kind === 'manifest' || m.kind === 'release')
   const files = (list.data || []).filter((m) => m.kind === 'file')
 
   return (
@@ -67,8 +67,8 @@ export function Mirrors() {
           </div>
           <h1>Зеркало</h1>
           <p>
-            Копии файлов с GitHub и других сайтов на вашем домене. Дайте ссылку на manifest.json или на сам файл: панель скачает его, выдаст
-            ссылку с вашего сервера и будет сама забирать новые версии.
+            Копии файлов с GitHub и других сайтов на вашем домене. Дайте ссылку на manifest.json, на сам файл или на страницу релизов на GitHub:
+            панель скачает файлы, выдаст ссылки с вашего сервера и будет сама забирать новые версии.
           </p>
         </div>
         <Button variant="primary" icon={<IconPlus size={17} />} onClick={() => setForm('new')}>
@@ -90,7 +90,8 @@ export function Mirrors() {
             }
           >
             Например, …/releases/latest/download/manifest.json — панель покажет программы из манифеста и предложит выбрать, какие скачать. Или
-            …/releases/latest/download/App-setup.exe — панель скачает файл и даст постоянную ссылку на него.
+            …/releases/latest/download/App-setup.exe — панель скачает файл и даст постоянную ссылку на него. Или страницу релизов
+            github.com/…/releases — панель покажет файлы последнего релиза.
           </Empty>
         </section>
       ) : (
@@ -219,16 +220,18 @@ function ManifestCard({ m, onEdit, onChanged }: { m: Mirror; onEdit: () => void;
   const mirrored = files.filter((f) => f.mirrored)
   const rest = files.filter((f) => !f.mirrored)
   const own = Object.keys(m.fields || {})
+  const release = m.kind === 'release'
+  const example = mirrored[0] ? mirrored[0].stable || mirrored[0].name : 'имя-файла'
 
   return (
     <section className="panel">
       <div className="panel-head">
         <div className="grow mirror-title">
           <h2>
-            <IconFileCode size={17} className="muted" aria-hidden /> {m.name}
+            {release ? <IconBrandGithub size={17} className="muted" aria-hidden /> : <IconFileCode size={17} className="muted" aria-hidden />} {m.name}
           </h2>
           <p className="truncate" title={m.url}>
-            Манифест: {m.url}
+            {release ? 'Релизы' : 'Манифест'}: {m.url}
           </p>
         </div>
         <div className="row-flex">
@@ -245,7 +248,10 @@ function ManifestCard({ m, onEdit, onChanged }: { m: Mirror; onEdit: () => void;
         <StateNotices m={m} />
         <dl className="facts">
           <dt>Версия</dt>
-          <dd>{st.version || (working ? 'скачивается' : '—')}</dd>
+          <dd>
+            {st.version || (working ? 'скачивается' : '—')}
+            {st.version && st.prerelease ? ', предварительная' : ''}
+          </dd>
           <dt>На сервере</dt>
           <dd>
             {count(mirrored.length, FILES)} из {files.length}, {fmtBytes(st.bytes)}
@@ -267,15 +273,17 @@ function ManifestCard({ m, onEdit, onChanged }: { m: Mirror; onEdit: () => void;
           <div className="stack-s">
             <MirrorTable files={mirrored} latest={m.id} />
             <p className="small muted">
-              Кнопка копирует постоянную ссылку вида …/mirror/{m.id}/latest/имя-файла. Она не меняется с выходом новых версий и всегда ведёт на
-              текущую.
+              Кнопка копирует постоянную ссылку, например …/mirror/{m.id}/latest/{example}. Она не меняется с выходом новых версий и всегда ведёт
+              на текущую.
             </p>
           </div>
         )}
         {rest.length > 0 && (
           <details className="mirror-files">
             <summary>
-              {mirrored.length ? 'Остальные' : 'Файлы манифеста'}: {count(rest.length, FILES)} по исходным ссылкам
+              {release
+                ? `${mirrored.length ? 'Остальные файлы релиза' : 'Файлы релиза'}: ${count(rest.length, FILES)}, не скачаны`
+                : `${mirrored.length ? 'Остальные' : 'Файлы манифеста'}: ${count(rest.length, FILES)} по исходным ссылкам`}
             </summary>
             <MirrorTable files={rest} />
           </details>
@@ -294,14 +302,17 @@ function MirrorTable({ files, latest }: { files: MirrorFile[]; latest?: string }
         <tbody>
           {files.map((f) => (
             <tr key={f.name}>
-              <td className="mono-soft mirror-name">{f.name}</td>
+              <td className="mono-soft mirror-name">
+                {f.name}
+                {latest && f.mirrored && f.stable && f.stable !== f.name && <span className="small muted mirror-stable">в постоянной ссылке: {f.stable}</span>}
+              </td>
               <td className="muted nowrap mirror-platform">{platform(f.name)}</td>
               <td className="num muted nowrap">{f.size ? fmtBytes(f.size) : '—'}</td>
               <td className="nowrap">{f.mirrored ? <span className="tag tag-ok">на сервере</span> : <span className="tag tag-muted">по исходной ссылке</span>}</td>
               <td className="actions">
                 {f.mirrored && f.key && (
                   <CopyButton
-                    text={fileLink(me, 'mirror', latest ? `${latest}/latest/${f.name}` : f.key)}
+                    text={fileLink(me, 'mirror', latest ? `${latest}/latest/${f.stable || f.name}` : f.key)}
                     label={latest ? `Скопировать постоянную ссылку на ${f.name}` : `Скопировать ссылку на ${f.name}`}
                   />
                 )}
@@ -347,7 +358,7 @@ function FileRow({ m, onEdit, onChanged }: { m: Mirror; onEdit: () => void; onCh
 }
 
 function emptyInput(): MirrorInput {
-  return { id: '', name: '', kind: 'file', url: '', all: false, assets: [], intervalHours: 6, baseUrl: '' }
+  return { id: '', name: '', kind: 'file', url: '', all: false, assets: [], intervalHours: 6, prerelease: false, baseUrl: '' }
 }
 
 function MirrorForm({ mirror, onClose, onSaved }: { mirror: Mirror | 'new' | null; onClose: () => void; onSaved: () => void }) {
@@ -362,23 +373,28 @@ function MirrorForm({ mirror, onClose, onSaved }: { mirror: Mirror | 'new' | nul
   const [error, setError] = useState('')
   const [fieldsText, setFieldsText] = useState('')
   const [ownOpen, setOwnOpen] = useState(false)
+  const [q, setQ] = useState('')
+  // The repository has nothing but pre-releases: offer to show them.
+  const [onlyPre, setOnlyPre] = useState(false)
   const parsed = parseFields(fieldsText)
 
-  const inspect = async (url: string, keep?: MirrorInput) => {
+  const inspect = async (url: string, keep?: MirrorInput, pre = keep?.prerelease ?? false) => {
     if (!url.trim()) return
     setLooking(true)
     setLookError('')
+    setOnlyPre(false)
     setPreview(null)
     try {
-      const p = await api.post<MirrorPreview>('mirrors/inspect', { url: url.trim() })
+      const p = await api.post<MirrorPreview>('mirrors/inspect', { url: url.trim(), prerelease: pre })
       setPreview(p)
       setForm((f) =>
         keep
-          ? { ...keep, kind: p.kind }
-          : { ...f, url: url.trim(), kind: p.kind, name: p.name, id: p.id, all: false, assets: [] },
+          ? { ...keep, kind: p.kind, prerelease: pre }
+          : { ...f, url: url.trim(), kind: p.kind, name: p.name, id: p.id, all: false, assets: [], prerelease: pre },
       )
     } catch (e) {
       setLookError(errorText(e))
+      if (e instanceof ApiError && (e.body?.preview as MirrorPreview | undefined)?.hasPrerelease) setOnlyPre(true)
     } finally {
       setLooking(false)
     }
@@ -388,6 +404,8 @@ function MirrorForm({ mirror, onClose, onSaved }: { mirror: Mirror | 'new' | nul
     if (!mirror) return
     setError('')
     setLookError('')
+    setOnlyPre(false)
+    setQ('')
     setPreview(null)
     if (mirror === 'new') {
       setForm(emptyInput())
@@ -405,10 +423,11 @@ function MirrorForm({ mirror, onClose, onSaved }: { mirror: Mirror | 'new' | nul
         all: !!mirror.all,
         assets: mirror.assets || [],
         intervalHours: mirror.intervalHours,
+        prerelease: !!mirror.prerelease,
         baseUrl: mirror.baseUrl,
       }
       setForm(f)
-      if (mirror.kind === 'manifest') void inspect(mirror.url, f)
+      if (mirror.kind !== 'file') void inspect(mirror.url, f)
     }
   }, [mirror]) // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -417,7 +436,13 @@ function MirrorForm({ mirror, onClose, onSaved }: { mirror: Mirror | 'new' | nul
   const files = preview?.files || []
   const known = !!preview || !!editing
   const kind = preview?.kind || form.kind
-  const pickedSize = kind === 'manifest' ? files.filter((a) => form.all || form.assets.includes(a.name)).reduce((n, a) => n + a.size, 0) : files[0]?.size || 0
+  const many = kind === 'manifest' || kind === 'release'
+  // A release file is picked by its name without the version, so the pick
+  // holds in the next release.
+  const pickKey = (a: MirrorFile) => (kind === 'release' ? a.stable || a.name : a.name)
+  const pickedSize = many ? files.filter((a) => form.all || form.assets.includes(pickKey(a))).reduce((n, a) => n + a.size, 0) : files[0]?.size || 0
+  const shown = q.trim() ? files.filter((a) => a.name.toLowerCase().includes(q.trim().toLowerCase())) : files
+  const setPre = (v: boolean) => void inspect(form.url, { ...form, prerelease: v }, v)
 
   const submit = async (e: FormEvent) => {
     e.preventDefault()
@@ -449,7 +474,7 @@ function MirrorForm({ mirror, onClose, onSaved }: { mirror: Mirror | 'new' | nul
       open={!!mirror}
       onClose={onClose}
       title={editing ? `Настройки «${editing.name}»` : 'Добавить ссылку'}
-      wide={kind === 'manifest' && known}
+      wide={many && known}
       footer={
         <>
           <span className="small muted grow">{known && pickedSize > 0 ? `Займёт на сервере около ${fmtBytes(pickedSize)}` : ''}</span>
@@ -464,7 +489,7 @@ function MirrorForm({ mirror, onClose, onSaved }: { mirror: Mirror | 'new' | nul
     >
       <form id="mirror-form" className="stack" onSubmit={submit}>
         {error && <Notice tone="error">{error}</Notice>}
-        <Field label="Ссылка" hint="На manifest.json или на сам файл, например https://github.com/…/releases/latest/download/App-setup.exe">
+        <Field label="Ссылка" hint="На manifest.json, на сам файл (…/releases/latest/download/App-setup.exe) или на страницу релизов: https://github.com/владелец/проект/releases">
           {(id) => (
             <div className="input-group">
               <Input
@@ -487,7 +512,18 @@ function MirrorForm({ mirror, onClose, onSaved }: { mirror: Mirror | 'new' | nul
             </div>
           )}
         </Field>
-        {lookError && <Notice tone="error">{lookError}</Notice>}
+        {lookError && (
+          <Notice tone="error">
+            {lookError}
+            {onlyPre && (
+              <div className="mirror-onlypre">
+                <Button size="sm" onClick={() => setPre(true)}>
+                  Показать предварительные версии
+                </Button>
+              </div>
+            )}
+          </Notice>
+        )}
         {looking && <Loading>Открываю ссылку…</Loading>}
 
         {known && !looking && (
@@ -496,7 +532,9 @@ function MirrorForm({ mirror, onClose, onSaved }: { mirror: Mirror | 'new' | nul
               <p className="mirror-found">
                 {preview.kind === 'manifest'
                   ? `Манифест${preview.version ? ` версии ${preview.version}` : ''}: ${count(preview.files.length, FILES)}.`
-                  : `Файл ${preview.files[0]?.name}${preview.files[0]?.size ? `, ${fmtBytes(preview.files[0].size)}` : ''}${preview.version ? `, версия ${preview.version}` : ''}.`}
+                  : preview.kind === 'release'
+                    ? `Релиз ${preview.version}${preview.prerelease ? ', предварительный' : ''}: ${count(preview.files.length, FILES)}.`
+                    : `Файл ${preview.files[0]?.name}${preview.files[0]?.size ? `, ${fmtBytes(preview.files[0].size)}` : ''}${preview.version ? `, версия ${preview.version}` : ''}.`}
               </p>
             )}
             <div className="form-grid">
@@ -511,7 +549,18 @@ function MirrorForm({ mirror, onClose, onSaved }: { mirror: Mirror | 'new' | nul
               />
             </div>
 
-            {kind === 'manifest' && preview && (
+            {kind === 'release' && (preview?.hasPrerelease || form.prerelease) && (
+              <div className="stack-s">
+                <Switch checked={form.prerelease} onChange={setPre} label="Предварительные версии" />
+                <p className="small muted">
+                  {form.prerelease
+                    ? 'Панель берёт самый свежий релиз, даже если он помечен как предварительный.'
+                    : 'Сейчас панель берёт только стабильные релизы. Включите, чтобы брать и предварительные, если они новее.'}
+                </p>
+              </div>
+            )}
+
+            {many && preview && (
               <div className="stack-s">
                 <div className="spread">
                   <h3 className="mirror-sub">Что скачать на сервер</h3>
@@ -519,27 +568,38 @@ function MirrorForm({ mirror, onClose, onSaved }: { mirror: Mirror | 'new' | nul
                 </div>
                 {form.all ? (
                   <p className="small muted">
-                    Панель будет держать все {count(files.length, FILES)} манифеста, включая те, что появятся в следующих версиях.
+                    {kind === 'release'
+                      ? `Панель будет держать все ${count(files.length, FILES)} релиза, включая новые файлы следующих релизов.`
+                      : `Панель будет держать все ${count(files.length, FILES)} манифеста, включая те, что появятся в следующих версиях.`}
                   </p>
                 ) : (
-                  <div className="mirror-picker">
-                    {byPlatform(files).map((g) => (
-                      <fieldset key={g.platform}>
-                        <legend>{g.platform}</legend>
-                        {g.files.map((a) => (
-                          <label key={a.name} className="mirror-pick">
-                            <input type="checkbox" className="pick" checked={form.assets.includes(a.name)} onChange={() => toggle(a.name)} />
-                            <span className="mono-soft truncate" title={a.name}>
-                              {a.name}
-                            </span>
-                            <span className="small muted nowrap">{a.size ? fmtBytes(a.size) : ''}</span>
-                          </label>
-                        ))}
-                      </fieldset>
-                    ))}
-                  </div>
+                  <>
+                    {files.length > 12 && <SearchBox value={q} onChange={setQ} placeholder="Найти файл по названию" label="Поиск файла" className="mirror-search" />}
+                    {form.assets.length > 0 && <p className="small muted">Выбрано: {count(form.assets.length, FILES)}</p>}
+                    <div className="mirror-picker">
+                      {shown.length === 0 && <p className="small muted">Ничего не нашлось по запросу «{q}».</p>}
+                      {byPlatform(shown).map((g) => (
+                        <fieldset key={g.platform}>
+                          <legend>{g.platform}</legend>
+                          {g.files.map((a) => (
+                            <label key={a.name} className="mirror-pick">
+                              <input type="checkbox" className="pick" checked={form.assets.includes(pickKey(a))} onChange={() => toggle(pickKey(a))} />
+                              <span className="mono-soft mirror-pick-name" title={a.name}>
+                                {kind === 'release' ? pickKey(a) : a.name}
+                              </span>
+                              <span className="small muted nowrap">{a.size ? fmtBytes(a.size) : ''}</span>
+                            </label>
+                          ))}
+                        </fieldset>
+                      ))}
+                    </div>
+                  </>
                 )}
-                <p className="small muted">Невыбранные файлы останутся в копии манифеста со своими исходными ссылками.</p>
+                <p className="small muted">
+                  {kind === 'release'
+                    ? 'В следующих релизах панель узнаёт выбранные файлы по имени без номера версии.'
+                    : 'Невыбранные файлы останутся в копии манифеста со своими исходными ссылками.'}
+                </p>
               </div>
             )}
 

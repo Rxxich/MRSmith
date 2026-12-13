@@ -14,6 +14,7 @@ import {
   IconRefresh,
   IconSearch,
   IconTrash,
+  IconWorld,
   IconX,
 } from '@tabler/icons-react'
 import { useMe } from '../app/auth'
@@ -26,6 +27,8 @@ import { Modal, useOverlay } from '../ui/overlay'
 import { Temper } from '../ui/temper'
 import { EventList } from './parts'
 import { ExcludeDialog, MODE_LABEL } from './ExcludeDialog'
+import { NetworkCard, OwnerLine, OwnersPanel, looksLikeNetwork, useIPInfo } from '../ui/ipinfo'
+import { toInput } from './RulesetForm'
 
 type Tab = 'entries' | 'sources' | 'overrides' | 'history'
 
@@ -257,7 +260,12 @@ export function RulesetDetail() {
           <TabButton id="overrides" tab={tab} setTab={setTab} label="Ручные правки" n={rs.include.length + rs.exclude.length} />
           <TabButton id="history" tab={tab} setTab={setTab} label="История" />
         </div>
-        {tab === 'entries' && <Entries rs={rs} version={version} onChanged={res.setData} />}
+        {tab === 'entries' && (
+          <div className="stack">
+            {st.cidrs > 0 && <OwnersPanel id={rs.id} version={version} />}
+            <Entries rs={rs} version={version} onChanged={res.setData} />
+          </div>
+        )}
         {tab === 'sources' && <SourcesTab rs={rs} />}
         {tab === 'overrides' && <Overrides rs={rs} onChanged={res.setData} />}
         {tab === 'history' && <History id={id} version={version} />}
@@ -352,11 +360,20 @@ function Entries({ rs, version, onChanged }: { rs: Ruleset; version: number; onC
   const [excluding, setExcluding] = useState<string | null>(null)
   const [editing, setEditing] = useState<string | null>(null)
   const [draft, setDraft] = useState('')
+  const [card, setCard] = useState<string | null>(null)
   useEffect(() => setOffset(0), [dq])
   const data = useAsync(
     () => api.get<{ total: number; items: string[] }>(`rulesets/${rs.id}/entries?q=${encodeURIComponent(dq)}&offset=${offset}&limit=${PAGE}`),
     [rs.id, dq, offset, version],
   )
+  const ip = useIPInfo(data.data?.items)
+
+  // Adds the networks of an autonomous system as one more source of this set.
+  const addSource = async (url: string) => {
+    const input = toInput(rs)
+    if (input.sources.some((s) => s.url === url)) throw new Error('Этот список уже есть в источниках набора')
+    onChanged(await api.put<Ruleset>(`rulesets/${rs.id}`, { ...input, sources: [...input.sources, { type: 'url', url, format: 'auto', bareAsSuffix: false }] }))
+  }
 
   const edit = async (body: { add?: string[] }, done: string) => {
     setBusy(true)
@@ -457,7 +474,24 @@ function Entries({ rs, version, onChanged }: { rs: Ruleset; version: number; onC
               <div key={e} className="entry">
                 <span className="entry-text">
                   <RuleText rule={e} />
+                  {ip.get(e) && (
+                    <button type="button" className="ip-owner-btn" onClick={() => setCard(e)} title="Кому принадлежит сеть">
+                      <OwnerLine info={ip.get(e)} />
+                    </button>
+                  )}
                 </span>
+                {looksLikeNetwork(e) && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    iconOnly
+                    className="del"
+                    onClick={() => setCard(e)}
+                    title="Кому принадлежит сеть"
+                    aria-label={`Кому принадлежит ${e}`}
+                    icon={<IconWorld size={14} />}
+                  />
+                )}
                 <Link className="btn btn-ghost btn-sm btn-icon del" to={`/audit?q=${encodeURIComponent(lookupTerm(e))}`} title="Где ещё встречается" aria-label={`Где ещё встречается ${e}`}>
                   <IconSearch size={14} />
                 </Link>
@@ -503,6 +537,7 @@ function Entries({ rs, version, onChanged }: { rs: Ruleset; version: number; onC
         </>
       )}
       <ExcludeDialog rs={rs} rule={excluding} onClose={() => setExcluding(null)} onDone={excluded} />
+      <NetworkCard rule={card} onClose={() => setCard(null)} addTo={{ name: rs.name, add: addSource }} />
     </div>
   )
 }

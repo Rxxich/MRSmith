@@ -26,6 +26,10 @@ type Preview struct {
 	Files   []File `json:"files"`
 	// Fields names the manifest's top-level fields besides assets.
 	Fields []string `json:"fields,omitempty"`
+	// Prerelease: the release shown is a pre-release; HasPrerelease: the
+	// repository has some, so the form offers to take them.
+	Prerelease    bool `json:"prerelease,omitempty"`
+	HasPrerelease bool `json:"hasPrerelease,omitempty"`
 }
 
 // inspect opens a link and tells a manifest from a file. A file is not
@@ -33,6 +37,9 @@ type Preview struct {
 func (s *Service) inspect(ctx context.Context, link string) (*Preview, *Manifest, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
+	if _, _, _, ok := ReleaseLink(link); ok {
+		return nil, nil, errors.New("это страница релизов на GitHub, а не манифест")
+	}
 	st, err := s.fetch.Open(ctx, link, "")
 	if err != nil {
 		return nil, nil, linkError(err)
@@ -69,6 +76,9 @@ func (s *Service) inspect(ctx context.Context, link string) (*Preview, *Manifest
 	if name == "" {
 		return nil, nil, errors.New("по ссылке не понять имя файла: она должна заканчиваться именем, например …/download/App-setup.exe")
 	}
+	if err := notAPage(st, name); err != nil {
+		return nil, nil, err
+	}
 	p.Kind, p.Version = KindFile, releaseTag(st.URLs)
 	p.Files = []File{{Name: name, Size: st.Size, Source: link, ETag: st.ETag, LastModified: st.LastModified}}
 	if p.Files[0].Size < 0 {
@@ -76,6 +86,17 @@ func (s *Service) inspect(ctx context.Context, link string) (*Preview, *Manifest
 	}
 	p.ID = Slug(p.Name)
 	return p, nil, nil
+}
+
+// notAPage refuses a web page where a file was expected: a link to a
+// project page or a sign-in form would otherwise be "mirrored" as a file.
+func notAPage(st *fetch.Stream, name string) error {
+	ct := strings.ToLower(st.ContentType)
+	n := strings.ToLower(name)
+	if strings.HasPrefix(ct, "text/html") && !strings.HasSuffix(n, ".html") && !strings.HasSuffix(n, ".htm") {
+		return errors.New("по ссылке открывается страница сайта, а не файл. Дайте прямую ссылку на файл, а для GitHub можно дать ссылку на страницу релизов")
+	}
+	return nil
 }
 
 func looksLikeJSON(link string, head []byte) bool {
@@ -157,7 +178,13 @@ func (s *Service) githubSizes(ctx context.Context, link string, doc *Manifest) m
 func (s *Service) apiGet(ctx context.Context, path string, v any) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	st, err := s.fetch.Open(ctx, s.API+path, "application/vnd.github+json")
+	h := http.Header{}
+	h.Set("Accept", "application/vnd.github+json")
+	h.Set("X-GitHub-Api-Version", "2022-11-28")
+	if s.GitHubToken != "" {
+		h.Set("Authorization", "Bearer "+s.GitHubToken)
+	}
+	st, err := s.fetch.OpenWith(ctx, s.API+path, h)
 	if err != nil {
 		return err
 	}

@@ -22,9 +22,11 @@ import (
 	"mrsmith/internal/audit"
 	"mrsmith/internal/auth"
 	"mrsmith/internal/backup"
+	"mrsmith/internal/catalog"
 	"mrsmith/internal/config"
 	"mrsmith/internal/downloads"
 	"mrsmith/internal/fetch"
+	"mrsmith/internal/ipinfo"
 	"mrsmith/internal/mirror"
 	"mrsmith/internal/rules"
 	"mrsmith/internal/rulesets"
@@ -98,9 +100,15 @@ func newEnv(t *testing.T, panel string) *env {
 			Version: e.Version, Added: e.Downloaded, Total: e.Files, Message: e.Message,
 		})
 	}
+	ipi, err := ipinfo.New(dir+"/ipinfo", f, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ipi.Settings = func() ipinfo.Settings { return ipinfo.Settings{} } // nothing to download in tests
+	t.Cleanup(ipi.Close)
 	ui := fstest.MapFS{"index.html": {Data: []byte(`<html><head><base href="/"></head></html>`)}, "assets/app.js": {Data: []byte("x")}}
 	s, err := New(Deps{Config: cfg, Auth: a, Rulesets: mgr, Storage: st, Fetch: f, Audit: audit.New(mgr, st, cfg.MaxFetchBytes),
-		Downloads: downloads.New(db, mgr, st, log), Backups: bk, Mirrors: ms, Log: log, Version: "test", UI: ui, Ctx: context.Background()})
+		Downloads: downloads.New(db, mgr, st, log), Backups: bk, Mirrors: ms, IPInfo: ipi, Catalog: catalog.New(f, "", log), Log: log, Version: "test", UI: ui, Ctx: context.Background()})
 	if err != nil {
 		t.Fatal(err)
 	}

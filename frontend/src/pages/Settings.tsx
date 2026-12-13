@@ -8,6 +8,7 @@ import type { Integrations, ProxyInfo, SessionInfo } from '../lib/types'
 import { Button, Field, Input, Loading, Notice, Switch } from '../ui/core'
 import { useOverlay } from '../ui/overlay'
 import { BackupsPanel } from './Backups'
+import { IPInfoPanel } from '../ui/ipinfo'
 
 export function Settings() {
   useTitle('Настройки')
@@ -17,7 +18,7 @@ export function Settings() {
       <div className="page-head">
         <div>
           <h1>Настройки</h1>
-          <p>Вход в панель, бэкапы, связь с GitHub и Telegram, активные сессии.</p>
+          <p>Вход в панель, бэкапы, связь с GitHub и Telegram, сведения об IP, активные сессии.</p>
         </div>
       </div>
       <div className="grid-2">
@@ -47,6 +48,7 @@ export function Settings() {
             </div>
           </section>
           <IntegrationsPanel />
+          <IPInfoPanel />
         </div>
       </div>
       <BackupsPanel />

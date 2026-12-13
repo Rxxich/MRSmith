@@ -112,6 +112,7 @@ type Stream struct {
 	Size         int64
 	ETag         string
 	LastModified string
+	ContentType  string
 	// URLs lists the addresses passed through, from the asked one to the
 	// one that answered, so redirects (e.g. GitHub's "latest") are visible.
 	URLs []string
@@ -121,6 +122,16 @@ type Stream struct {
 // stream. Unlike Get it sets no overall time limit, only for the
 // connection and headers; the caller bounds the size and closes the body.
 func (c *Client) Open(ctx context.Context, rawURL, accept string) (*Stream, error) {
+	h := http.Header{}
+	if accept != "" {
+		h.Set("Accept", accept)
+	}
+	return c.OpenWith(ctx, rawURL, h)
+}
+
+// OpenWith is Open with request headers of the caller's (e.g. an API
+// token). Go drops Authorization on a redirect to another host.
+func (c *Client) OpenWith(ctx context.Context, rawURL string, header http.Header) (*Stream, error) {
 	if err := ValidateURL(rawURL); err != nil {
 		return nil, err
 	}
@@ -128,11 +139,13 @@ func (c *Client) Open(ctx context.Context, rawURL, accept string) (*Stream, erro
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", c.userAgent)
-	if accept == "" {
-		accept = "*/*"
+	for k, v := range header {
+		req.Header[k] = v
 	}
-	req.Header.Set("Accept", accept)
+	req.Header.Set("User-Agent", c.userAgent)
+	if req.Header.Get("Accept") == "" {
+		req.Header.Set("Accept", "*/*")
+	}
 	resp, err := c.stream.Do(req)
 	if err != nil {
 		return nil, friendly(err)
@@ -150,7 +163,7 @@ func (c *Client) Open(ctx context.Context, rawURL, accept string) (*Stream, erro
 		r = r.Response.Request
 	}
 	return &Stream{
-		Body: readCloser{resp.Body}, Size: resp.ContentLength,
+		Body: readCloser{resp.Body}, Size: resp.ContentLength, ContentType: resp.Header.Get("Content-Type"),
 		ETag: resp.Header.Get("ETag"), LastModified: resp.Header.Get("Last-Modified"), URLs: urls,
 	}, nil
 }
@@ -273,7 +286,8 @@ func (c *Client) Get(ctx context.Context, rawURL, etag, lastModified string) (*R
 		return &Result{NotModified: true, ETag: etag, LastModified: lastModified}, nil
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return nil, fmt.Errorf("сервер ответил %d %s", resp.StatusCode, http.StatusText(resp.StatusCode))
+		// The same text as before, now with the code for callers to check.
+		return nil, &StatusError{Code: resp.StatusCode, Header: resp.Header}
 	}
 	if resp.ContentLength > c.maxBytes {
 		return nil, ErrTooLarge

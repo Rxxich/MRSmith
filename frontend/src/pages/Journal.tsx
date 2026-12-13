@@ -7,6 +7,8 @@ import { useAsync, useDebounced, useTitle } from '../lib/hooks'
 import type { DownloadHit, DownloadJournal, DownloadOutcome } from '../lib/types'
 import { Button, Loading, Notice, SearchBox, Segmented } from '../ui/core'
 import { useOverlay } from '../ui/overlay'
+import { NetworkCard, OwnerLine, useIPInfo } from '../ui/ipinfo'
+import type { IPInfo } from '../lib/types'
 
 type View = 'clients' | 'recent'
 type OutcomeFilter = '' | 'ok' | 'not-modified' | 'failed'
@@ -26,6 +28,16 @@ const OUTCOME: Record<DownloadOutcome, { label: string; cls: string; hint: strin
   missing: { label: 'нет файла', cls: 'tag tag-error', hint: 'Такого файла нет: набор ещё не собран, этот формат не публикуется или файл удалён. Клиент получил 404' },
   private: { label: 'бакет закрыт', cls: 'tag tag-warn', hint: 'Бакет не публичный, по прямой ссылке файлы из него не отдаются. Клиент получил 404' },
   error: { label: 'ошибка сервера', cls: 'tag tag-error', hint: 'Панель не смогла отдать файл, подробности в логах контейнера' },
+}
+
+/** The owner and country under a client's address; opens the card. */
+function IPOwner({ info, onOpen }: { info?: IPInfo; onOpen: () => void }) {
+  if (!info || info.notIp || (!info.asn && !info.country)) return null
+  return (
+    <button type="button" className="ip-owner-btn journal-owner" onClick={onOpen} title="Кому принадлежит адрес">
+      <OwnerLine info={info} />
+    </button>
+  )
 }
 
 /** Links a file name from the journal to where it lives in the panel. */
@@ -71,6 +83,9 @@ export function Journal() {
     [view, dq, outcome, offset],
   )
   const ref = useRef<HTMLElement>(null)
+  // Who owns the addresses on this page: a lookup per page, on the server.
+  const ip = useIPInfo([...new Set([...(journal.data?.clients || []), ...(journal.data?.recent || [])].map((x) => x.ip))])
+  const [card, setCard] = useState<string | null>(null)
 
   const clear = async () => {
     const ok = await confirm({
@@ -207,10 +222,11 @@ export function Journal() {
                             {describeAgent(c.userAgent)}
                           </span>
                         </td>
-                        <td className="mono nowrap">
+                        <td className="nowrap journal-ip">
                           <button type="button" className="link-btn mono" title="Показать все запросы с этого адреса" onClick={() => showIP(c.ip)}>
                             {c.ip}
                           </button>
+                          <IPOwner info={ip.get(c.ip)} onOpen={() => setCard(c.ip)} />
                         </td>
                         <td>
                           <span className="truncate file-names mono-soft" title={c.files.join('\n')}>
@@ -255,10 +271,11 @@ export function Journal() {
                             {describeAgent(h.userAgent)}
                           </span>
                         </td>
-                        <td className="mono nowrap">
+                        <td className="nowrap journal-ip">
                           <button type="button" className="link-btn mono" title="Показать все запросы с этого адреса" onClick={() => showIP(h.ip)}>
                             {h.ip}
                           </button>
+                          <IPOwner info={ip.get(h.ip)} onOpen={() => setCard(h.ip)} />
                         </td>
                         <td className="nowrap">
                           <Outcome hit={h} />
@@ -294,6 +311,7 @@ export function Journal() {
           </>
         )}
       </section>
+      <NetworkCard rule={card} onClose={() => setCard(null)} />
     </div>
   )
 }

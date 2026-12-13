@@ -1265,6 +1265,16 @@ func (m *Manager) EnableOptimizations(ctx context.Context, id string, domains, i
 }
 
 // Entries pages through the built rules, optionally filtered by a substring.
+// AllEntries returns every rule of a set as it is published. The slice is
+// shared: do not change it.
+func (m *Manager) AllEntries(id string) ([]string, error) {
+	rs, err := m.Get(id)
+	if err != nil {
+		return nil, err
+	}
+	return m.lines(rs), nil
+}
+
 func (m *Manager) Entries(id, query string, offset, limit int) (int, []string, error) {
 	rs, err := m.Get(id)
 	if err != nil {

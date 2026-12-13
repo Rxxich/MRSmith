@@ -457,7 +457,7 @@ export interface BackupStatus {
   files: BackupFile[]
 }
 
-export type MirrorKind = 'manifest' | 'file'
+export type MirrorKind = 'manifest' | 'file' | 'release'
 
 export interface MirrorFile {
   name: string
@@ -467,6 +467,8 @@ export interface MirrorFile {
   picked: boolean
   mirrored: boolean
   key?: string
+  /** The name in latest/ links: for a release file, without the version. */
+  stable?: string
 }
 
 export interface MirrorProgress {
@@ -487,12 +489,15 @@ export interface Mirror {
   intervalHours: number
   /** Fields set over the manifest's own on every sync; null removes one. */
   fields?: Record<string, unknown>
+  /** A release mirror takes pre-releases too. */
+  prerelease?: boolean
   baseUrl: string
   createdAt: string
   updatedAt: string
   state: {
     status: 'pending' | 'syncing' | 'ok' | 'error'
     version?: string
+    prerelease?: boolean
     checkedAt?: string
     syncedAt?: string
     nextCheckAt?: string
@@ -516,6 +521,7 @@ export interface MirrorInput {
   assets: string[]
   intervalHours: number
   fields?: Record<string, unknown>
+  prerelease: boolean
   baseUrl: string
 }
 
@@ -528,4 +534,84 @@ export interface MirrorPreview {
   files: MirrorFile[]
   /** The manifest's top-level fields besides assets. */
   fields?: string[]
+  /** The release shown is a pre-release; the repository has some. */
+  prerelease?: boolean
+  hasPrerelease?: boolean
+}
+
+// ---- IP information (DB-IP Lite) ---------------------------------------------
+
+/** What is known about one address or network. */
+export interface IPInfo {
+  query: string
+  network?: string
+  asn?: number
+  org?: string
+  country?: string
+  countryName?: string
+  region?: string
+  city?: string
+  /** Autonomous systems inside a network that is not one owner's. */
+  owners?: number
+  many?: boolean
+  notIp?: boolean
+}
+
+export interface IPBase {
+  kind: 'asn' | 'country' | 'city'
+  month: string
+  built: string
+  size: number
+}
+
+export interface IPInfoStatus {
+  enabled: boolean
+  cities: boolean
+  bases: IPBase[]
+  updating: boolean
+  error?: string
+  checkedAt?: string
+  attribution: string
+  attributionUrl: string
+}
+
+export interface OwnerShare {
+  asn?: number
+  org?: string
+  country?: string
+  name?: string
+  count: number
+}
+
+export interface OwnersSummary {
+  networks: number
+  owners: OwnerShare[]
+  otherOwners: number
+  countries: OwnerShare[]
+  otherCountries: number
+  unknown: number
+}
+
+export interface ASEntry {
+  asn: number
+  org: string
+  networks: number
+}
+
+// ---- MetaCubeX catalog --------------------------------------------------------
+
+export type CatalogKind = 'site' | 'ip' | 'asn'
+
+export interface CatalogList {
+  sites: string[]
+  ips: string[]
+  fetchedAt: string
+  /** The prefix and suffix around a name that make its link. */
+  links?: Record<CatalogKind, [string, string]>
+}
+
+export interface CatalogPreview {
+  url: string
+  count: number
+  sample: string[]
 }

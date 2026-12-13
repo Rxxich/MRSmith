@@ -13,9 +13,11 @@ import (
 	"mrsmith/internal/audit"
 	"mrsmith/internal/auth"
 	"mrsmith/internal/backup"
+	"mrsmith/internal/catalog"
 	"mrsmith/internal/config"
 	"mrsmith/internal/downloads"
 	"mrsmith/internal/fetch"
+	"mrsmith/internal/ipinfo"
 	"mrsmith/internal/mirror"
 	"mrsmith/internal/notify"
 	"mrsmith/internal/rulesets"
@@ -38,6 +40,10 @@ type Deps struct {
 	Backups *backup.Service
 	// Mirrors keeps copies of program releases; nil turns the API off.
 	Mirrors *mirror.Service
+	// IPInfo tells who owns a network; Catalog lists MetaCubeX lists.
+	// nil turns their API off.
+	IPInfo  *ipinfo.Service
+	Catalog *catalog.Service
 	Log     *slog.Logger
 	Version string
 	UI      fs.FS
@@ -57,6 +63,8 @@ type Server struct {
 	tg      *notify.Telegram
 	bk      *backup.Service
 	mirrors *mirror.Service
+	ipinfo  *ipinfo.Service
+	catalog *catalog.Service
 	log     *slog.Logger
 	version string
 	bg      context.Context
@@ -64,12 +72,13 @@ type Server struct {
 	spa     *spa
 	handler http.Handler
 	builds  sync.WaitGroup // background builds started by requests
+	owners  sync.Map       // ruleset ID -> ownersCache
 }
 
 func New(d Deps) (*Server, error) {
 	s := &Server{
 		cfg: d.Config, db: d.DB, auth: d.Auth, rs: d.Rulesets, st: d.Storage, audit: d.Audit, fetch: d.Fetch,
-		dl: d.Downloads, tg: d.Telegram, bk: d.Backups, mirrors: d.Mirrors, log: d.Log, version: d.Version, bg: d.Ctx, api: http.NewServeMux(),
+		dl: d.Downloads, tg: d.Telegram, bk: d.Backups, mirrors: d.Mirrors, ipinfo: d.IPInfo, catalog: d.Catalog, log: d.Log, version: d.Version, bg: d.Ctx, api: http.NewServeMux(),
 	}
 	var err error
 	if s.spa, err = newSPA(d.UI, d.Config.PanelPath); err != nil {
@@ -264,6 +273,16 @@ func (s *Server) routes() {
 	a.HandleFunc("PUT /api/mirrors/{id}", s.authed(s.handleUpdateMirror))
 	a.HandleFunc("DELETE /api/mirrors/{id}", s.authed(s.handleDeleteMirror))
 	a.HandleFunc("POST /api/mirrors/{id}/sync", s.authed(s.handleSyncMirror))
+
+	a.HandleFunc("GET /api/ipinfo", s.authed(s.handleIPInfo))
+	a.HandleFunc("PUT /api/ipinfo", s.authed(s.handleIPInfoSettings))
+	a.HandleFunc("POST /api/ipinfo/update", s.authed(s.handleIPInfoUpdate))
+	a.HandleFunc("POST /api/ipinfo/lookup", s.authed(s.handleIPLookup))
+	a.HandleFunc("GET /api/ipinfo/as", s.authed(s.handleFindAS))
+	a.HandleFunc("GET /api/rulesets/{id}/owners", s.authed(s.handleOwners))
+
+	a.HandleFunc("GET /api/catalog", s.authed(s.handleCatalog))
+	a.HandleFunc("POST /api/catalog/preview", s.authed(s.handleCatalogPreview))
 
 	a.HandleFunc("GET /api/buckets", s.authed(s.handleBuckets))
 	a.HandleFunc("POST /api/buckets", s.authed(s.handleCreateBucket))

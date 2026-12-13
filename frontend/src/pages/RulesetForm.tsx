@@ -1,6 +1,6 @@
 import { type FormEvent, useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { IconBox, IconDeviceFloppy, IconFile, IconLink, IconTrash } from '@tabler/icons-react'
+import { IconBooks, IconBox, IconDeviceFloppy, IconFile, IconLink, IconTrash } from '@tabler/icons-react'
 import { useMe } from '../app/auth'
 import { api, errorText, upload } from '../lib/api'
 import { BEHAVIOR_LABEL, FORMAT_INFO, INPUT_LABEL, fmtBytes, publicBase } from '../lib/format'
@@ -12,6 +12,7 @@ import { Dropzone } from '../ui/files'
 import { useOverlay } from '../ui/overlay'
 import { ObjectPicker } from './ObjectPicker'
 import { MODES } from './ExcludeDialog'
+import { CatalogDialog } from './CatalogDialog'
 
 const EMPTY: RulesetInput = {
   name: '',
@@ -30,7 +31,7 @@ const EMPTY: RulesetInput = {
   notify: false,
 }
 
-function toInput(rs: Ruleset): RulesetInput {
+export function toInput(rs: Ruleset): RulesetInput {
   return {
     name: rs.name,
     slug: rs.slug,
@@ -71,6 +72,7 @@ export function RulesetForm() {
   const [saving, setSaving] = useState(false)
   const [uploading, setUploading] = useState<string[]>([])
   const [picker, setPicker] = useState(false)
+  const [catalog, setCatalog] = useState(false)
   const integrations = useAsync(() => api.get<Integrations>('integrations'), [])
   const telegram = integrations.data?.telegram.enabled
 
@@ -212,6 +214,9 @@ export function RulesetForm() {
             </Button>
             <Button size="sm" icon={<IconBox size={15} />} onClick={() => setPicker(true)}>
               Из хранилища
+            </Button>
+            <Button size="sm" icon={<IconBooks size={15} />} onClick={() => setCatalog(true)}>
+              Каталог MetaCubeX
             </Button>
           </div>
         </div>
@@ -429,6 +434,17 @@ export function RulesetForm() {
           set('sources', [...form.sources, { type: 'object', bucket, key, format: 'auto', bareAsSuffix: false }])
           setPicker(false)
         }}
+      />
+      <CatalogDialog
+        open={catalog}
+        onClose={() => setCatalog(false)}
+        existing={form.sources.map((s) => s.url || '')}
+        onAdd={(urls) =>
+          set('sources', [
+            ...form.sources,
+            ...urls.filter((u) => !form.sources.some((s) => s.url === u)).map((url) => ({ type: 'url' as const, url, format: 'auto' as const, bareAsSuffix: false })),
+          ])
+        }
       />
     </form>
   )

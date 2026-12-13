@@ -58,6 +58,9 @@ type Service struct {
 	Tick time.Duration
 	// MaxBytes caps the files of one mirror (MaxMirror; tests lower it).
 	MaxBytes int64
+	// GitHubToken goes with GitHub API requests (never with downloads):
+	// 5000 requests an hour instead of 60.
+	GitHubToken string
 	// OnEvent, when set, hears about new versions and failures, for the
 	// change log. Set it before Run.
 	OnEvent func(Event)
@@ -113,7 +116,7 @@ func (s *Service) dropUnknown() {
 		return
 	}
 	for _, m := range list {
-		if m.Kind == KindManifest || m.Kind == KindFile {
+		if m.Kind == KindManifest || m.Kind == KindFile || m.Kind == KindRelease {
 			continue
 		}
 		_, _ = s.st.DeleteObjects(storage.MirrorBucket, nil, []string{m.ID + "/"})
@@ -149,12 +152,26 @@ func (s *Service) Syncing(id string) bool {
 	return s.running[id] != nil
 }
 
-// Inspect tells what a link is (a manifest or a file) and suggests a name
-// and a free folder, before the mirror is created.
-func (s *Service) Inspect(ctx context.Context, link string) (*Preview, error) {
+// Inspect tells what a link is (a manifest, a file or GitHub releases) and
+// suggests a name and a free folder, before the mirror is created. pre
+// shows the newest release even when it is a pre-release.
+func (s *Service) Inspect(ctx context.Context, link string, pre bool) (*Preview, error) {
 	link = strings.TrimSpace(link)
 	if err := fetch.ValidateURL(link); err != nil {
 		return nil, invalid("ссылка: %v", err)
+	}
+	if _, _, _, ok := ReleaseLink(link); ok {
+		p, err := s.inspectRelease(ctx, link, pre)
+		if p != nil {
+			p.ID = s.freeID(p.ID)
+		}
+		if err != nil {
+			if p != nil {
+				return p, apperr.New(502, "%s", err.Error())
+			}
+			return nil, apperr.New(502, "%s", err.Error())
+		}
+		return p, nil
 	}
 	p, _, err := s.inspect(ctx, link)
 	if err != nil {
@@ -201,7 +218,7 @@ func (s *Service) Create(in Input) (*Mirror, error) {
 
 func apply(m *Mirror, in Input) {
 	m.ID, m.Name, m.Kind, m.URL = in.ID, in.Name, in.Kind, in.URL
-	m.All, m.Assets, m.IntervalHours, m.Fields = in.All, in.Assets, in.IntervalHours, in.Fields
+	m.All, m.Assets, m.IntervalHours, m.Fields, m.Prerelease = in.All, in.Assets, in.IntervalHours, in.Fields, in.Prerelease
 	if in.BaseURL != "" {
 		m.BaseURL = in.BaseURL
 	}
@@ -428,8 +445,11 @@ func (s *Service) sync(ctx context.Context, id string) (err error) {
 			}
 		})
 	}()
-	if m.Kind == KindFile {
+	switch m.Kind {
+	case KindFile:
 		return s.syncFile(ctx, m)
+	case KindRelease:
+		return s.syncRelease(ctx, m)
 	}
 	return s.syncManifest(ctx, m)
 }
@@ -471,23 +491,7 @@ func (s *Service) syncManifest(ctx context.Context, m *Mirror) error {
 		return errors.New("по ссылке больше не манифест, а обычный файл")
 	}
 	files := p.Files
-	prefix := m.ID + "/" + versionDir(doc.Version) + "/"
-	keep := map[string]bool{}
-	var todo []int
-	for i := range files {
-		f := &files[i]
-		f.Picked = m.picked(f.Name)
-		if !f.Picked {
-			continue
-		}
-		f.Key = prefix + f.Name
-		keep[f.Key] = true
-		if o, err := s.st.Object(storage.MirrorBucket, f.Key); err == nil && same(o, f) {
-			f.Mirrored, f.Size = true, o.Size
-			continue
-		}
-		todo = append(todo, i)
-	}
+	keep, todo, _ := s.plan(m, files, m.ID+"/"+versionDir(doc.Version)+"/", func(f *File) bool { return m.picked(f.Name) })
 	if err := s.downloadAll(ctx, m.ID, files, todo); err != nil {
 		return err
 	}
@@ -516,6 +520,28 @@ func (s *Service) syncManifest(ctx context.Context, m *Mirror) error {
 	return nil
 }
 
+// plan marks the picked files, gives them their keys under prefix and tells
+// which are still to download; keep lists the keys to hold on to.
+func (s *Service) plan(m *Mirror, files []File, prefix string, pick func(*File) bool) (keep map[string]bool, todo []int, picked int) {
+	keep = map[string]bool{}
+	for i := range files {
+		f := &files[i]
+		f.Picked = pick(f)
+		if !f.Picked {
+			continue
+		}
+		picked++
+		f.Key = prefix + f.Name
+		keep[f.Key] = true
+		if o, err := s.st.Object(storage.MirrorBucket, f.Key); err == nil && same(o, f) {
+			f.Mirrored, f.Size = true, o.Size
+			continue
+		}
+		todo = append(todo, i)
+	}
+	return keep, todo, picked
+}
+
 // LatestDir is the folder of a mirror's links that do not change with the
 // version: <id>/latest/<file name> is the file of the current version.
 const LatestDir = "latest"
@@ -535,7 +561,7 @@ func (s *Service) Latest(key string) (string, bool) {
 		return "", false
 	}
 	for _, f := range m.State.Files {
-		if f.Name == name && f.Mirrored && f.Key != "" {
+		if (f.Name == name || f.Stable == name) && f.Mirrored && f.Key != "" {
 			return f.Key, true
 		}
 	}
@@ -568,6 +594,9 @@ func (s *Service) syncFile(ctx context.Context, m *Mirror) error {
 		return linkError(err)
 	}
 	defer st.Body.Close()
+	if err := notAPage(st, name); err != nil {
+		return err
+	}
 	version := releaseTag(st.URLs)
 	if o, err := s.st.Object(storage.MirrorBucket, f.Key); err == nil &&
 		(st.Size < 0 || o.Size == st.Size) && st.ETag == f.ETag && st.LastModified == f.LastModified && (st.ETag != "" || st.LastModified != "") {

@@ -148,15 +148,25 @@ func (s *Server) handleInspectMirror(w http.ResponseWriter, r *http.Request) err
 		return err
 	}
 	var in struct {
-		URL string `json:"url"`
+		URL        string `json:"url"`
+		Prerelease bool   `json:"prerelease"`
 	}
 	if err := decodeJSON(w, r, &in, 1<<12); err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
 	defer cancel()
-	p, err := s.mirrors.Inspect(ctx, in.URL)
+	p, err := s.mirrors.Inspect(ctx, in.URL, in.Prerelease)
 	if err != nil {
+		if p != nil {
+			// The repository has only pre-releases: the form needs to know
+			// so it can offer the switch.
+			writeJSON(w, http.StatusBadGateway, struct {
+				Error   string          `json:"error"`
+				Preview *mirror.Preview `json:"preview"`
+			}{err.Error(), p})
+			return nil
+		}
 		return err
 	}
 	writeJSON(w, http.StatusOK, p)

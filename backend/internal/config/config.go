@@ -28,8 +28,11 @@ type Config struct {
 	AllowPrivateFetch bool
 	FetchAllow        []netip.Prefix // extra ranges allowed despite SSRF rules, e.g. fake-ip 198.18.0.0/15
 	GitHubProxy       *netproxy.Proxy
-	Telegram          Telegram
-	LogLevel          string
+	// GitHubToken raises the GitHub API limit from 60 to 5000 requests an
+	// hour; it is sent to the API only.
+	GitHubToken string
+	Telegram    Telegram
+	LogLevel    string
 }
 
 // Telegram sends change notices to the admins. Empty Token turns it off.
@@ -42,6 +45,8 @@ type Telegram struct {
 func (t Telegram) Enabled() bool { return t.Token != "" && len(t.Chats) > 0 }
 
 var botTokenRe = regexp.MustCompile(`^[0-9]{3,20}:[A-Za-z0-9_-]{30,100}$`)
+
+var githubTokenRe = regexp.MustCompile(`^[A-Za-z0-9_]{20,255}$`)
 
 func Load() (*Config, error) {
 	c := &Config{
@@ -111,6 +116,10 @@ func Load() (*Config, error) {
 		if c.GitHubProxy, err = netproxy.Parse(v); err != nil {
 			return nil, fmt.Errorf("MRSMITH_GITHUB_PROXY: %w", err)
 		}
+	}
+	c.GitHubToken = strings.TrimSpace(env("MRSMITH_GITHUB_TOKEN", ""))
+	if c.GitHubToken != "" && !githubTokenRe.MatchString(c.GitHubToken) {
+		return nil, fmt.Errorf("MRSMITH_GITHUB_TOKEN: это не похоже на токен GitHub (ожидаются латиница, цифры и _, например github_pat_…)")
 	}
 	if c.Telegram, err = loadTelegram(); err != nil {
 		return nil, err

@@ -14,6 +14,10 @@ type Prefs struct {
 	// NotifyErrors sends a Telegram notice when a set's automatic updates
 	// keep failing after all retries, and when it works again.
 	NotifyErrors bool `json:"notifyErrors"`
+	// IPInfoOff turns off the IP databases (on by default); IPCities
+	// takes the city database instead of the country one.
+	IPInfoOff bool `json:"ipInfoOff"`
+	IPCities  bool `json:"ipCities"`
 }
 
 // Load returns the saved settings, or the defaults.

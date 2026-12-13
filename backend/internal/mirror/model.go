@@ -12,6 +12,10 @@
 //   - a single file, e.g. .../releases/latest/download/App-setup.exe. The
 //     panel keeps a copy under a stable link and downloads it again when
 //     the original changes.
+//   - the releases of a GitHub repository, e.g. github.com/owner/app/releases.
+//     The panel asks the GitHub API for the newest release and keeps the
+//     picked files of it; a file is recognised in the next release by its
+//     name without the version.
 //
 // Both are checked again on a schedule.
 package mirror
@@ -32,6 +36,7 @@ import (
 const (
 	KindManifest = "manifest"
 	KindFile     = "file"
+	KindRelease  = "release"
 
 	StatusPending = "pending"
 	StatusSyncing = "syncing"
@@ -53,13 +58,16 @@ type Mirror struct {
 	Kind string `json:"kind"` // manifest | file
 	URL  string `json:"url"`
 	// All mirrors every file the manifest lists, including ones added
-	// later; otherwise only the files named in Assets.
+	// later; otherwise only the files named in Assets (for releases: their
+	// names without the version, File.Stable).
 	All           bool     `json:"all,omitempty"`
 	Assets        []string `json:"assets,omitempty"`
 	IntervalHours int      `json:"intervalHours"`
 	// Fields are set on the manifest copy over the original's top-level
 	// fields on every sync (e.g. a minimal version); null removes a field.
 	Fields map[string]json.RawMessage `json:"fields,omitempty"`
+	// Prerelease lets a release mirror take pre-releases too.
+	Prerelease bool `json:"prerelease,omitempty"`
 	// BaseURL is the panel's public address the manifest links are built
 	// from, as the browser saw it; MRSMITH_PUBLIC_URL wins when set.
 	BaseURL   string    `json:"baseUrl"`
@@ -72,7 +80,9 @@ type State struct {
 	Status string `json:"status"`
 	// Version is the manifest's version, or the release tag a file link
 	// led to.
-	Version     string    `json:"version,omitempty"`
+	Version string `json:"version,omitempty"`
+	// Prerelease: the release mirrored is a pre-release.
+	Prerelease  bool      `json:"prerelease,omitempty"`
 	CheckedAt   time.Time `json:"checkedAt,omitzero"`
 	SyncedAt    time.Time `json:"syncedAt,omitzero"`
 	NextCheckAt time.Time `json:"nextCheckAt,omitzero"`
@@ -88,6 +98,9 @@ type File struct {
 	Name   string `json:"name"`
 	Size   int64  `json:"size"`
 	SHA256 string `json:"sha256,omitempty"`
+	// Stable is the name in <id>/latest/ links: for a release file, the
+	// name without the version, so the link outlives the version.
+	Stable string `json:"stable,omitempty"`
 	// Source is the original link.
 	Source   string `json:"source"`
 	Picked   bool   `json:"picked"`
@@ -111,14 +124,15 @@ type Progress struct {
 
 // Input is what a user sets on a mirror.
 type Input struct {
-	ID            string   `json:"id"`
-	Name          string   `json:"name"`
-	Kind          string   `json:"kind"`
-	URL           string   `json:"url"`
-	All           bool     `json:"all"`
+	ID            string                     `json:"id"`
+	Name          string                     `json:"name"`
+	Kind          string                     `json:"kind"`
+	URL           string                     `json:"url"`
+	All           bool                       `json:"all"`
 	Assets        []string                   `json:"assets"`
 	IntervalHours int                        `json:"intervalHours"`
 	Fields        map[string]json.RawMessage `json:"fields"`
+	Prerelease    bool                       `json:"prerelease"`
 	BaseURL       string                     `json:"baseUrl"`
 }
 
@@ -162,7 +176,7 @@ func (in *Input) normalize() error {
 	if err := fetch.ValidateURL(in.URL); err != nil {
 		return invalid("ссылка: %v", err)
 	}
-	if in.Kind != KindManifest && in.Kind != KindFile {
+	if in.Kind != KindManifest && in.Kind != KindFile && in.Kind != KindRelease {
 		return invalid("сначала проверьте ссылку: панель определит, манифест это или файл")
 	}
 	if in.Name == "" {
@@ -179,6 +193,15 @@ func (in *Input) normalize() error {
 	}
 	if in.IntervalHours < 0 || in.IntervalHours > MaxIntervalHours {
 		return invalid("проверка обновлений: от часа до 4 недель, либо только вручную")
+	}
+	if in.Kind != KindRelease {
+		in.Prerelease = false
+	}
+	if in.Kind == KindRelease {
+		if _, _, _, ok := ReleaseLink(in.URL); !ok {
+			return invalid("ссылка: нужна страница релизов на GitHub, например https://github.com/владелец/проект/releases")
+		}
+		in.Fields = nil
 	}
 	if in.Kind == KindFile {
 		in.All, in.Assets, in.Fields = false, nil, nil
@@ -197,9 +220,11 @@ func (in *Input) normalize() error {
 		if !in.All && len(in.Assets) == 0 {
 			return invalid("выберите хотя бы один файл или «все файлы»")
 		}
-		var err error
-		if in.Fields, err = checkFields(in.Fields); err != nil {
-			return err
+		if in.Kind == KindManifest {
+			var err error
+			if in.Fields, err = checkFields(in.Fields); err != nil {
+				return err
+			}
 		}
 	}
 	if in.BaseURL != "" {

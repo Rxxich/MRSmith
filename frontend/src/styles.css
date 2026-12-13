@@ -1497,6 +1497,8 @@ button.entry.pick:hover {
 
 .event:last-child {
   border-bottom: 0;
+  /* The hover tint follows the rounded bottom of the panel. */
+  border-radius: 0 0 calc(var(--r-l) - 1px) calc(var(--r-l) - 1px);
 }
 
 .event .dot {
@@ -2808,6 +2810,20 @@ label.btn {
   overflow-wrap: anywhere;
 }
 
+/* A release file's name in latest/ links, without the version. */
+.mirror-stable {
+  display: block;
+  margin-top: 2px;
+}
+
+.mirror-search {
+  max-width: 360px;
+}
+
+.mirror-onlypre {
+  margin-top: 10px;
+}
+
 @media (max-width: 860px) {
   .mirror-table .mirror-platform {
     display: none;
@@ -2867,6 +2883,12 @@ label.btn {
 
 .mirror-pick .pick {
   margin: 0;
+}
+
+/* Names differ at the end (system, architecture): wrap, never cut. */
+.mirror-pick-name {
+  overflow-wrap: anywhere;
+  line-height: 1.35;
 }
 
 .field-switch {
@@ -3093,4 +3115,254 @@ label.btn {
 
 .diff-list li {
   overflow-wrap: anywhere;
+}
+
+/* ---- IP information: owner and place next to a network ------------------ */
+
+.ip-owner {
+  margin-left: 12px;
+  font-family: var(--ui);
+  font-stretch: normal;
+  font-size: 12px;
+  color: var(--ash);
+}
+
+.ip-asn {
+  font-family: var(--mono);
+  font-stretch: 87.5%;
+  color: var(--chalk-dim);
+}
+
+.ip-place {
+  margin-left: 10px;
+  color: var(--ash-dim);
+}
+
+.ip-owner-btn {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.ip-owner-btn:hover .ip-owner,
+.ip-owner-btn:hover .ip-place {
+  color: var(--chalk-dim);
+}
+
+.ip-owner-btn:focus-visible {
+  outline: 2px solid var(--straw);
+  outline-offset: 2px;
+  border-radius: var(--r-xs);
+}
+
+.ip-facts dd {
+  text-align: left;
+}
+
+/* In the download journal the owner sits under the client's address. */
+.journal-owner {
+  display: block;
+  max-width: 260px;
+  margin-top: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+}
+
+.journal-owner .ip-owner {
+  margin-left: 0;
+}
+
+/* A narrow screen has no room beside the rule: the owner goes below it. */
+@media (max-width: 860px) {
+  .entry-text .ip-owner-btn {
+    display: block;
+    white-space: normal;
+    text-align: left;
+  }
+  .entry-text .ip-owner {
+    margin-left: 0;
+  }
+}
+
+.ip-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ip-asnets {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--seam-soft);
+  border-radius: var(--r-m);
+}
+
+/* ---- whom the networks of a set belong to ------------------------------- */
+
+.owners-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 28px;
+  padding: 6px 18px 0;
+}
+
+.share-title {
+  margin: 0 0 4px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ash);
+}
+
+.share-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 10px;
+  padding: 5px 0;
+  font-size: 13px;
+}
+
+.share-num {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+/* One series: the colour of IP networks; the track stays recessive. */
+.share-track {
+  grid-column: 1 / -1;
+  height: 6px;
+  border-radius: 4px;
+  background: var(--seam-soft);
+}
+
+.share-track i {
+  display: block;
+  height: 100%;
+  border-radius: 4px;
+  background: var(--ipcidr);
+}
+
+.owners-foot {
+  padding-top: 4px;
+}
+
+@media (max-width: 860px) {
+  .owners-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+    padding: 6px 16px 0;
+  }
+}
+
+/* ---- MetaCubeX catalog --------------------------------------------------- */
+
+.catalog {
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+  gap: 16px;
+  min-height: 360px;
+}
+
+.catalog-list {
+  display: grid;
+  gap: 10px;
+  align-content: start;
+  min-width: 0;
+}
+
+.catalog-rows {
+  max-height: 420px;
+  overflow-y: auto;
+  border: 1px solid var(--seam-soft);
+  border-radius: var(--r-m);
+}
+
+.catalog-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--seam-soft);
+}
+
+.catalog-row:last-child {
+  border-bottom: 0;
+}
+
+.catalog-row.is-shown {
+  background: color-mix(in srgb, var(--straw) 7%, transparent);
+}
+
+.catalog-row .pick {
+  margin: 0;
+}
+
+.catalog-name {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.catalog-name:hover .mono-soft {
+  color: var(--straw-hi);
+}
+
+.catalog-name:focus-visible {
+  outline: 2px solid var(--straw);
+  outline-offset: 2px;
+  border-radius: var(--r-xs);
+}
+
+.catalog-note {
+  overflow-wrap: anywhere;
+}
+
+.catalog-empty {
+  padding: 10px 12px;
+}
+
+.catalog-preview {
+  align-self: start;
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--seam-soft);
+  border-radius: var(--r-m);
+}
+
+.catalog-sample {
+  max-height: 240px;
+  overflow: auto;
+  font-size: 12px;
+}
+
+@media (max-width: 860px) {
+  .catalog {
+    grid-template-columns: minmax(0, 1fr);
+    min-height: 0;
+  }
+  /* All three tabs in view on a phone: no counts, tighter padding. */
+  .catalog-tabs button {
+    padding: 10px 10px 12px;
+  }
+  .catalog-tabs .tab-count {
+    display: none;
+  }
+  .catalog-rows {
+    max-height: 320px;
+  }
 }

@@ -12,21 +12,25 @@ export function setUnauthorizedHandler(fn: () => void) {
 
 export class ApiError extends Error {
   status: number
-  constructor(status: number, message: string) {
+  /** The whole JSON answer, for errors that carry more than a message. */
+  body?: Record<string, unknown>
+  constructor(status: number, message: string, body?: Record<string, unknown>) {
     super(message)
     this.status = status
+    this.body = body
   }
 }
 
 async function parseError(res: Response): Promise<ApiError> {
   let msg = `Сервер ответил ${res.status}`
+  let body: Record<string, unknown> | undefined
   try {
-    const body = await res.json()
-    if (body?.error) msg = body.error
+    body = await res.json()
+    if (typeof body?.error === 'string') msg = body.error
   } catch {
     /* not JSON */
   }
-  return new ApiError(res.status, msg)
+  return new ApiError(res.status, msg, body)
 }
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {

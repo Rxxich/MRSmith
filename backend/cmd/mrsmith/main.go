@@ -18,9 +18,11 @@ import (
 	"mrsmith/internal/audit"
 	"mrsmith/internal/auth"
 	"mrsmith/internal/backup"
+	"mrsmith/internal/catalog"
 	"mrsmith/internal/config"
 	"mrsmith/internal/downloads"
 	"mrsmith/internal/fetch"
+	"mrsmith/internal/ipinfo"
 	"mrsmith/internal/mirror"
 	"mrsmith/internal/notify"
 	"mrsmith/internal/prefs"
@@ -189,6 +191,7 @@ func serve() error {
 	if err != nil {
 		return err
 	}
+	mirrors.GitHubToken = cfg.GitHubToken
 	// Backups keep the mirrors' settings, not their files: after a restore
 	// the files are downloaded again.
 	bk.OnRestored(mirrors.Reset)
@@ -200,10 +203,25 @@ func serve() error {
 	}
 	go mirrors.Run(ctx)
 
+	ipi, err := ipinfo.New(filepath.Join(cfg.DataDir, "ipinfo"), fetcher, log)
+	if err != nil {
+		return err
+	}
+	ipi.Settings = func() ipinfo.Settings {
+		p := prefs.Load(db)
+		return ipinfo.Settings{Enabled: !p.IPInfoOff, Cities: p.IPCities}
+	}
+	ipi.Save = func(in ipinfo.Settings) error {
+		_, err := prefs.Update(db, func(p *prefs.Prefs) { p.IPInfoOff, p.IPCities = !in.Enabled, in.Cities })
+		return err
+	}
+	go ipi.Run(ctx)
+	cat := catalog.New(fetcher, cfg.GitHubToken, log)
+
 	srv, err := server.New(server.Deps{
 		Config: cfg, DB: db, Auth: authSvc, Rulesets: mgr, Storage: st, Fetch: fetcher,
 		Audit:     audit.New(mgr, st, cfg.MaxFetchBytes),
-		Downloads: dl, Telegram: tg, Backups: bk, Mirrors: mirrors,
+		Downloads: dl, Telegram: tg, Backups: bk, Mirrors: mirrors, IPInfo: ipi, Catalog: cat,
 		Log: log, Version: version.Version, UI: webui.FS(), Ctx: ctx,
 	})
 	if err != nil {

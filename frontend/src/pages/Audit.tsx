@@ -4,9 +4,10 @@ import { IconBox, IconCircleCheck, IconListDetails, IconSearch, IconStethoscope,
 import { api, errorText } from '../lib/api'
 import { RULES, count, fmtBytes, fmtNum } from '../lib/format'
 import { useAsync, useDebounced, useTitle } from '../lib/hooks'
-import type { AuditCandidate, AuditFinding, AuditFixResult, AuditKind, AuditProvider, AuditReport, LookupHit, LookupMatch, LookupResult } from '../lib/types'
+import type { AuditCandidate, AuditFinding, AuditFixResult, AuditKind, AuditProvider, AuditReport, IPInfo, LookupHit, LookupMatch, LookupResult } from '../lib/types'
 import { Button, Empty, Input, Loading, Notice, RuleText, SearchBox, Segmented, Select } from '../ui/core'
 import { useOverlay } from '../ui/overlay'
+import { NetworkFacts, looksLikeNetwork } from '../ui/ipinfo'
 
 const KIND_LABEL: Record<AuditKind, string> = {
   same: 'одинаковое',
@@ -105,6 +106,7 @@ function Lookup() {
         </Button>
       </form>
       {error && <Notice tone="error">{error}</Notice>}
+      {res && looksLikeNetwork(res.query) && <IPAbout query={res.query} />}
       {!res ? (
         <p className="muted">
           Введите домен — панель покажет все наборы и файлы, где на него срабатывает правило (само правило, +.родитель, DOMAIN-KEYWORD) и где
@@ -144,6 +146,23 @@ function Lookup() {
         </>
       )}
     </div>
+  )
+}
+
+/** Who owns the address or network searched for. */
+function IPAbout({ query }: { query: string }) {
+  const res = useAsync(() => api.post<{ ready: boolean; items: IPInfo[] }>('ipinfo/lookup', { items: [query] }), [query])
+  const info = res.data?.items[0]
+  if (!res.data?.ready || !info || (!info.asn && !info.country)) return null
+  return (
+    <section className="panel">
+      <div className="panel-head">
+        <h2 className="mono">{info.network || query}</h2>
+      </div>
+      <div className="panel-body">
+        <NetworkFacts info={info} here />
+      </div>
+    </section>
   )
 }
 

@@ -46,3 +46,17 @@ func TestTelegramErrors(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+func TestGitHubToken(t *testing.T) {
+	t.Setenv("MRSMITH_GITHUB_TOKEN", " github_pat_11ABCDEFG0123456789_abcdefghijklmnop ")
+	c, err := Load()
+	if err != nil || c.GitHubToken != "github_pat_11ABCDEFG0123456789_abcdefghijklmnop" {
+		t.Fatalf("token: %q %v", c.GitHubToken, err)
+	}
+	for _, bad := range []string{"short", "github_pat_with space inside_0123456789", "ghp_abc$def0123456789xyz"} {
+		t.Setenv("MRSMITH_GITHUB_TOKEN", bad)
+		if _, err := Load(); err == nil || !strings.Contains(err.Error(), "MRSMITH_GITHUB_TOKEN") {
+			t.Errorf("%q: got %v", bad, err)
+		}
+	}
+}
