@@ -1,5 +1,15 @@
 import { Link, NavLink, Outlet } from 'react-router-dom'
-import { IconArrowsExchange, IconBox, IconLayoutDashboard, IconListDetails, IconLogout, IconSettings, IconStethoscope } from '@tabler/icons-react'
+import {
+  IconArrowsExchange,
+  IconBox,
+  IconBrandGithub,
+  IconDownload,
+  IconLayoutDashboard,
+  IconListDetails,
+  IconLogout,
+  IconSettings,
+  IconStethoscope,
+} from '@tabler/icons-react'
 import { Notice } from '../ui/core'
 import { useAuth } from './auth'
 
@@ -21,6 +31,8 @@ const NAV = [
   { to: '/storage', label: 'Хранилище', icon: IconBox },
 ]
 
+const REPO = 'https://github.com/Rxxich/MRSmith'
+
 export function Shell() {
   const { me, logout } = useAuth()
   return (
@@ -41,12 +53,23 @@ export function Shell() {
           ))}
         </nav>
         <div className="sidebar-foot">
-          <nav className="nav" aria-label="Аккаунт">
-            <NavLink to="/settings" title="Настройки">
-              <IconSettings size={18} stroke={1.7} aria-hidden />
-              <span>Настройки</span>
+          <nav className="nav" aria-label="Журнал">
+            <NavLink to="/downloads" title="Загрузки: кто скачивал файлы по ссылкам">
+              <IconDownload size={18} stroke={1.7} aria-hidden />
+              <span>Загрузки</span>
             </NavLink>
           </nav>
+          <div className="foot-row">
+            <nav className="nav" aria-label="Аккаунт">
+              <NavLink to="/settings" title="Настройки">
+                <IconSettings size={18} stroke={1.7} aria-hidden />
+                <span>Настройки</span>
+              </NavLink>
+            </nav>
+            <a href={REPO} target="_blank" rel="noopener noreferrer" className="repo-link" title="MRSmith на GitHub" aria-label="MRSmith на GitHub">
+              <IconBrandGithub size={18} stroke={1.7} aria-hidden />
+            </a>
+          </div>
           <div className="who">
             <span className="truncate">
               {me?.user.username}

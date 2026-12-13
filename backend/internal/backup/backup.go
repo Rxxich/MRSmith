@@ -125,7 +125,13 @@ type Service struct {
 	last   *Job
 	done   chan struct{}  // closed when the running job ends
 	wg     sync.WaitGroup // rebuilds after a restore
+
+	onRestored func()
 }
+
+// OnRestored registers fn to run after a restore swapped the data. Call it
+// before Run.
+func (s *Service) OnRestored(fn func()) { s.onRestored = fn }
 
 // New prepares the service. tg may be nil. ctx bounds background work.
 func New(ctx context.Context, opt Options, db *store.DB, rs *rulesets.Manager, st *storage.Service, tg Telegram, log *slog.Logger) *Service {

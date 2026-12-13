@@ -18,6 +18,8 @@ import { Audit } from './pages/Audit'
 import { Buckets } from './pages/Buckets'
 import { BucketBrowser } from './pages/BucketBrowser'
 import { Settings } from './pages/Settings'
+import { Journal } from './pages/Journal'
+import { Mirrors } from './pages/Mirrors'
 
 // The server rewrites <base href> to the panel path; routes hang off it.
 const basename = new URL(document.baseURI).pathname.replace(/\/$/, '') || '/'
@@ -37,8 +39,10 @@ function App() {
         <Route path="convert" element={<Converter />} />
         <Route path="audit" element={<Audit />} />
         <Route path="storage" element={<Buckets />} />
+        <Route path="mirror" element={<Mirrors />} />
         <Route path="storage/:bucket" element={<BucketBrowser />} />
         <Route path="settings" element={<Settings />} />
+        <Route path="downloads" element={<Journal />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Route>
     </Routes>

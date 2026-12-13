@@ -71,8 +71,8 @@ export function Overview() {
         </Notice>
       )}
 
-      <div className="grid-2">
-        <section className="panel">
+      <div className="grid-2 overview-grid">
+        <section className="panel overview-sets">
           <div className="panel-head">
             <h2>Наборы правил</h2>
             <Link to="/rulesets" className="small">
@@ -93,8 +93,8 @@ export function Overview() {
               нужном формате.
             </Empty>
           ) : (
-            <div className="rs-list">
-              {sets.data.slice(0, 8).map((rs) => (
+            <div className="rs-list overview-sets-list">
+              {sets.data.map((rs) => (
                 <Link key={rs.id} to={`/rulesets/${rs.id}`} className="rs-row compact">
                   <div className="truncate">
                     <div className="rs-name truncate">{rs.name}</div>
@@ -125,7 +125,7 @@ export function Overview() {
           <div className="panel-head">
             <div>
               <h2>Журнал изменений</h2>
-              <p>Что добавилось и пропало при обновлениях</p>
+              <p>Обновления наборов правил и зеркала</p>
             </div>
           </div>
           <EventList events={o.events} showName />

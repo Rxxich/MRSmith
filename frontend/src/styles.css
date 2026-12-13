@@ -290,6 +290,32 @@ code,
   padding-top: 12px;
 }
 
+.foot-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.foot-row .nav {
+  flex: 1;
+  min-width: 0;
+}
+
+.repo-link {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--r-m);
+  color: var(--ash);
+  flex: none;
+}
+
+.repo-link:hover {
+  background: var(--anvil);
+  color: var(--chalk);
+}
+
 .who {
   display: flex;
   align-items: center;
@@ -391,6 +417,24 @@ code,
   grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
   gap: 18px;
   align-items: start;
+}
+
+/* On the overview the rule sets take the height of the change log beside
+   them: the list fills it and scrolls, it never makes the row taller. */
+.overview-grid {
+  align-items: stretch;
+}
+
+.overview-sets {
+  display: flex;
+  flex-direction: column;
+}
+
+.overview-sets-list {
+  flex: 1 1 0;
+  min-height: 260px;
+  overflow-y: auto;
+  contain: size;
 }
 
 .form-grid {
@@ -924,7 +968,9 @@ code,
 
 .rs-row {
   display: grid;
-  grid-template-columns: minmax(0, 2.2fr) 100px 110px minmax(160px, 1.5fr) 92px;
+  /* The name keeps at least 200px: on a narrowing window the fixed columns
+     used to squeeze it until names and links broke letter by letter. */
+  grid-template-columns: minmax(200px, 2.2fr) 96px 96px minmax(120px, 1.5fr) 40px;
   align-items: center;
   gap: 18px;
   padding: 14px 18px;
@@ -1376,6 +1422,41 @@ button.entry.pick:hover {
   right: 11px;
   top: 10px;
   pointer-events: none;
+}
+
+.search-box .input {
+  padding-right: 36px;
+}
+
+/* The browser's own clear mark would sit next to ours. */
+.search-box .input::-webkit-search-cancel-button {
+  appearance: none;
+}
+
+.search-clear {
+  position: absolute;
+  right: 4px;
+  top: 4px;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-s);
+  background: none;
+  color: var(--ash);
+  cursor: pointer;
+}
+
+.search-clear:hover {
+  background: var(--bevel);
+  color: var(--chalk);
+}
+
+.search-clear:focus-visible {
+  outline: 2px solid var(--straw);
+  outline-offset: -2px;
 }
 
 .mt-s {
@@ -2323,6 +2404,17 @@ label.btn {
   .convert-layout {
     grid-template-columns: minmax(0, 1fr);
   }
+  .rs-row:not(.compact) {
+    gap: 12px;
+  }
+  /* One column: the change log is no longer beside the list to set its
+     height, so the list gets a height of its own. */
+  .overview-sets-list {
+    flex: none;
+    contain: none;
+    min-height: 0;
+    max-height: 480px;
+  }
   .pipeline {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   }
@@ -2349,8 +2441,8 @@ label.btn {
     height: auto;
     flex-direction: row;
     align-items: center;
-    gap: 6px;
-    padding: 8px 12px;
+    gap: 2px;
+    padding: 8px 10px;
     border-right: 0;
     border-bottom: 1px solid var(--seam-soft);
     overflow-x: auto;
@@ -2367,15 +2459,19 @@ label.btn {
     flex-direction: row;
   }
   .nav a {
-    padding: 7px 9px;
+    padding: 7px 8px;
+  }
+  .repo-link {
+    width: 32px;
+    height: 32px;
   }
   .nav a span,
   .nav-count {
     display: none;
   }
   .nav a[aria-current='page']::before {
-    left: 9px;
-    right: 9px;
+    left: 8px;
+    right: 8px;
     top: auto;
     /* sits on the bar's bottom edge: 8px padding below a centred link */
     bottom: -8px;
@@ -2419,6 +2515,9 @@ label.btn {
   .rs-row {
     grid-template-columns: minmax(0, 1fr) auto;
     gap: 8px 14px;
+  }
+  .rs-row.compact {
+    grid-template-columns: minmax(0, 1fr) auto;
   }
   .rs-row > :nth-child(2) {
     order: 3;
@@ -2517,6 +2616,270 @@ label.btn {
 }
 
 /* ---- copy links in the list, rule editing ------------------------------- */
+
+/* Between the desktop and the phone layout there is no room for five
+   columns: freshness moves to a second line under the name. */
+@media (min-width: 861px) and (max-width: 1060px) {
+  .rs-row:not(.compact) {
+    grid-template-columns: minmax(0, 1fr) 96px 96px 40px;
+    row-gap: 8px;
+  }
+  .rs-row:not(.compact) > :nth-child(4) {
+    grid-column: 1 / 4;
+    grid-row: 2;
+  }
+  .rs-row:not(.compact) > :nth-child(5) {
+    grid-column: 4;
+    grid-row: 1;
+  }
+  .rs-row:not(.compact) .rs-fresh {
+    padding-left: 28px;
+  }
+  .rs-head > :nth-child(4) {
+    display: none;
+  }
+}
+
+/* ---- picking sets for bulk actions --------------------------------------- */
+
+.rs-pickcell {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  min-width: 0;
+}
+
+.pick {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 3px 0 0;
+  accent-color: var(--straw);
+  cursor: pointer;
+}
+
+.rs-head-name {
+  padding-left: 28px;
+}
+
+.rs-row.is-picked {
+  background: color-mix(in srgb, var(--straw) 7%, transparent);
+}
+
+.pick-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--ash);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.pick-all .pick {
+  margin: 0;
+}
+
+.rs-tools .search-box {
+  margin-left: auto;
+}
+
+/* Shows up under the list head once a set is picked, and stays in view
+   while the list scrolls. */
+.bulk-bar {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 8px 14px;
+  flex-wrap: wrap;
+  padding: 10px 18px;
+  border-bottom: 1px solid var(--seam-soft);
+  background: var(--bevel);
+}
+
+.bulk-count {
+  font-weight: 580;
+  color: var(--chalk);
+  white-space: nowrap;
+}
+
+.bulk-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  flex: 1;
+}
+
+.select.select-sm {
+  width: auto;
+  height: 30px;
+  padding: 0 28px 0 10px;
+  font-size: 13px;
+}
+
+.bulk-names {
+  display: block;
+  margin-top: 10px;
+  color: var(--ash);
+  font-size: 13px;
+}
+
+@media (max-width: 860px) {
+  .bulk-bar {
+    position: static;
+    padding: 10px 16px;
+  }
+  .bulk-actions {
+    flex-basis: 100%;
+    order: 3;
+  }
+  .rs-tools .search-box {
+    margin-left: 0;
+    flex-basis: 100%;
+    max-width: none;
+  }
+}
+
+/* ---- interval picker: a unit, then a slider ----------------------------- */
+
+.interval-slider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 8px;
+}
+
+.interval-slider input[type='range'] {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--straw);
+  cursor: pointer;
+}
+
+.interval-slider output {
+  min-width: 9.5em;
+  color: var(--chalk);
+  font-size: 13.5px;
+  white-space: nowrap;
+}
+
+/* ---- program mirrors ---------------------------------------------------- */
+
+.mirror-sub {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--chalk);
+}
+
+.mirror-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mirror-title {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.mirror-title h2,
+.mirror-title b {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mirror-files summary {
+  cursor: pointer;
+  color: var(--chalk-dim);
+  font-size: 13.5px;
+  padding: 2px 0 10px;
+}
+
+.mirror-table .mirror-name {
+  min-width: 10em;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 860px) {
+  .mirror-table .mirror-platform {
+    display: none;
+  }
+}
+
+.mirror-filelist {
+  display: flex;
+  flex-direction: column;
+}
+
+.mirror-file {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--seam-soft);
+}
+
+.mirror-file:last-child {
+  border-bottom: 0;
+}
+
+.mirror-found {
+  color: var(--chalk);
+}
+
+.mirror-picker {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 12px;
+}
+
+.mirror-picker fieldset {
+  margin: 0;
+  padding: 10px 12px 8px;
+  border: 1px solid var(--seam-soft);
+  border-radius: var(--r-m);
+  min-width: 0;
+}
+
+.mirror-picker legend {
+  padding: 0 6px;
+  font-size: 12.5px;
+  color: var(--ash);
+}
+
+.mirror-pick {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 0;
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.mirror-pick .pick {
+  margin: 0;
+}
+
+.field-switch {
+  display: flex;
+  align-items: center;
+  padding-top: 22px;
+}
+
+/* The text editor in storage fills the dialog. */
+.text-editor {
+  min-height: min(60vh, 560px);
+  font: 400 13px/1.6 var(--mono);
+  tab-size: 2;
+  white-space: pre;
+  overflow: auto;
+}
 
 .rs-title {
   display: flex;

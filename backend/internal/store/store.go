@@ -22,7 +22,8 @@ var (
 	Events    = []byte("events")
 	Meta      = []byte("meta")
 	Access    = []byte("access")
-	allTables = [][]byte{Users, Sessions, Rulesets, Buckets, Objects, Events, Meta, Access}
+	Mirrors   = []byte("mirrors")
+	allTables = [][]byte{Users, Sessions, Rulesets, Buckets, Objects, Events, Meta, Access, Mirrors}
 )
 
 // Counter tracks how often a published file was fetched.

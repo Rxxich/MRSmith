@@ -126,7 +126,15 @@ func TestEditsKeepTimerAndReplaceRules(t *testing.T) {
 		t.Fatalf("unchanged refresh altered the set: %+v", res.Ruleset.State)
 	}
 
-	// Public links keep working after a rename.
+	// Public links keep working after a rename, and a rename alone does not
+	// show up in the change log as "no changes".
+	events := func() int {
+		_, body := e.do("GET", "/api/rulesets/"+rs.ID+"/events", nil, nil)
+		var list []struct{ Kind, Trigger string }
+		json.Unmarshal(body, &list)
+		return len(list)
+	}
+	logged := events()
 	in := map[string]any{
 		"name": "Таймер", "slug": "timer-2", "behavior": "domain", "formats": []string{"txt"}, "intervalMin": 60,
 		"sources": []map[string]any{{"id": rs.Sources[0].ID, "type": "url", "url": upstream.URL + "/list.txt"}},
@@ -135,6 +143,10 @@ func TestEditsKeepTimerAndReplaceRules(t *testing.T) {
 		t.Fatalf("rename: %d %s", r.StatusCode, b)
 	}
 	e.waitBuilt("/api", rs.ID)
+	e.app.WaitBuilds()
+	if n := events(); n != logged {
+		t.Fatalf("a rename added %d log entries", n-logged)
+	}
 	if r, _ := e.do("GET", "/r/timer-2.txt", nil, nil); r.StatusCode != 200 {
 		t.Fatalf("new link = %d", r.StatusCode)
 	}

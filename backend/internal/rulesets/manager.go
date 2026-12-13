@@ -51,7 +51,15 @@ type Manager struct {
 	cacheMu sync.Mutex
 	cache   map[string]cachedLines
 
-	onChange func(rs *Ruleset, ev *Event)
+	onChange  func(rs *Ruleset, ev *Event)
+	onFailure func(rs *Ruleset, recovered bool)
+
+	// queue holds sets waiting for an automatic update; workers take them
+	// one by one. tick is how often the scheduler looks for due sets.
+	queue       *queue
+	workers     int
+	tick        time.Duration
+	retryDelays []time.Duration
 
 	// slugs maps a public file name to its set, so a download does not
 	// decode every set. nil means it must be rebuilt.
@@ -90,6 +98,7 @@ func NewManager(db *store.DB, st *storage.Service, f *fetch.Client, dataDir stri
 		locks: map[string]*sync.Mutex{}, running: map[string]bool{}, fetching: map[string]context.CancelFunc{},
 		sem: make(chan struct{}, 2), fetchSem: make(chan struct{}, 4),
 		cache: map[string]cachedLines{},
+		queue: newQueue(), workers: 2, tick: 20 * time.Second, retryDelays: defaultRetryDelays,
 	}, nil
 }
 
@@ -373,6 +382,7 @@ func nextRun(last time.Time, interval int) time.Time {
 }
 
 func (m *Manager) Delete(id string) error {
+	m.dequeue(id)
 	m.interrupt(id)
 	l := m.lock(id)
 	l.Lock()
@@ -609,7 +619,26 @@ func (m *Manager) removeStaleOutputs(rs *Ruleset) {
 
 // Refresh rebuilds a rule set. With forceFetch every URL is downloaded again
 // (conditionally); otherwise cached copies are reused when present.
+// Refresh rebuilds a set. forceFetch checks the sources again (schedule,
+// refresh button, first build); without it the downloaded copies are reused
+// (after an edit). A check of the sources also records whether it failed and
+// plans a retry for an automatic update.
 func (m *Manager) Refresh(ctx context.Context, id string, forceFetch bool, trigger string) (*Ruleset, *Event, error) {
+	rs, ev, err := m.refresh(ctx, id, forceFetch, trigger)
+	if err != nil || !forceFetch || rs == nil {
+		return rs, ev, err
+	}
+	saved, notice, err := m.settle(rs, trigger)
+	if err != nil {
+		return rs, ev, err
+	}
+	if notice != nil && m.onFailure != nil {
+		m.onFailure(saved, *notice)
+	}
+	return saved, ev, nil
+}
+
+func (m *Manager) refresh(ctx context.Context, id string, forceFetch bool, trigger string) (*Ruleset, *Event, error) {
 	m.gate.RLock()
 	defer m.gate.RUnlock()
 
@@ -687,7 +716,7 @@ func (m *Manager) Refresh(ctx context.Context, id string, forceFetch bool, trigg
 			return nil, nil, err
 		}
 		ev.Kind, ev.Total = "unchanged", saved.State.Count
-		if trigger != "schedule" {
+		if worthLogging(trigger, false, ev) {
 			m.addEvent(ev)
 		}
 		return saved, ev, nil
@@ -879,15 +908,32 @@ func (m *Manager) Refresh(ctx context.Context, id string, forceFetch bool, trigg
 		return nil, nil, err
 	}
 	m.removeStaleOutputs(saved)
-	if changed || trigger != "schedule" {
+	if worthLogging(trigger, changed, ev) {
 		m.addEvent(ev)
 	}
-	if changed && m.onChange != nil && saved.Notify && (trigger == "schedule" || trigger == "manual") && ev.Added+ev.Removed > 0 {
+	if changed && m.onChange != nil && saved.Notify && (automatic(trigger) || trigger == "manual") && ev.Added+ev.Removed > 0 {
 		m.onChange(saved, ev)
 	}
 	m.log.Info("rule set built", "id", id, "slug", saved.Slug, "rules", built.Count(),
 		"added", len(added), "removed", len(removed), "trigger", trigger, "ms", saved.State.DurationMs)
 	return saved, ev, nil
+}
+
+// worthLogging decides whether a successful build goes to the change log.
+// Changes always do. A build that changed nothing is logged only when someone
+// asked for it (refresh button, new set): scheduled checks would flood the
+// log, and an edit of settings that do not touch the rules (name, interval,
+// Telegram) is not a change of the rule set. Warnings are kept either way.
+func worthLogging(trigger string, changed bool, ev *Event) bool {
+	switch {
+	case changed:
+		return true
+	case automatic(trigger):
+		return false
+	case trigger == "edit":
+		return ev.Message != ""
+	}
+	return true
 }
 
 // hashInputs fingerprints everything a build depends on: the content of each
@@ -1267,6 +1313,17 @@ func (m *Manager) readState(id string) []string {
 
 // ---- events ----------------------------------------------------------------
 
+// AddEvent writes an entry from elsewhere (a mirror) to the change log.
+func (m *Manager) AddEvent(ev *Event) {
+	if ev.Time.IsZero() {
+		ev.Time = time.Now().UTC()
+	}
+	if ev.ID == "" {
+		ev.ID = store.TimeKey(ev.Time)
+	}
+	m.addEvent(ev)
+}
+
 func (m *Manager) addEvent(ev *Event) {
 	if err := m.db.Put(store.Events, ev.ID, ev); err != nil {
 		m.log.Error("store event", "err", err)
@@ -1344,27 +1401,39 @@ func (m *Manager) IsRunning(id string) bool {
 }
 
 // Run rebuilds rule sets when their interval elapses, and builds new ones.
+// It returns once the workers have stopped.
 func (m *Manager) Run(ctx context.Context) {
-	tick := time.NewTicker(20 * time.Second)
+	var wg sync.WaitGroup
+	for range m.workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			m.worker(ctx)
+		}()
+	}
+	defer wg.Wait()
+	tick := time.NewTicker(m.tick)
 	defer tick.Stop()
 	clean := time.NewTicker(time.Hour)
 	defer clean.Stop()
 	m.migrateLegacyCaches()
-	m.schedule(ctx)
+	m.schedule()
 	m.Cleanup()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
-			m.schedule(ctx)
+			m.schedule()
 		case <-clean.C:
 			m.Cleanup()
 		}
 	}
 }
 
-func (m *Manager) schedule(ctx context.Context) {
+// schedule queues the sets that are due: never built, interval elapsed, or
+// a retry planned.
+func (m *Manager) schedule() {
 	list, err := m.List()
 	if err != nil {
 		m.log.Error("scheduler list", "err", err)
@@ -1372,22 +1441,19 @@ func (m *Manager) schedule(ctx context.Context) {
 	}
 	now := time.Now()
 	for _, rs := range list {
-		due := rs.State.LastRunAt.IsZero() ||
-			(rs.IntervalMin > 0 && !rs.State.NextRunAt.IsZero() && !now.Before(rs.State.NextRunAt))
-		if !due || m.IsRunning(rs.ID) {
+		first := rs.State.LastRunAt.IsZero()
+		due := first || (rs.IntervalMin > 0 && !rs.State.NextRunAt.IsZero() && !now.Before(rs.State.NextRunAt))
+		if !due {
 			continue
 		}
-		m.setRunning(rs.ID, true)
-		go func(id string, first bool) {
-			defer m.setRunning(id, false)
-			trigger := "schedule"
-			if first {
-				trigger = "create"
-			}
-			if _, _, err := m.Refresh(ctx, id, true, trigger); err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, ErrInterrupted) {
-				m.log.Warn("scheduled build failed", "id", id, "err", err)
-			}
-		}(rs.ID, rs.State.LastRunAt.IsZero())
+		trigger := "schedule"
+		switch {
+		case first:
+			trigger = "create"
+		case rs.Retry.Retrying() && !now.Before(rs.Retry.NextAt):
+			trigger = "retry"
+		}
+		m.Enqueue(rs.ID, trigger)
 	}
 }
 

@@ -16,13 +16,16 @@ import (
 	"mrsmith/internal/config"
 	"mrsmith/internal/downloads"
 	"mrsmith/internal/fetch"
+	"mrsmith/internal/mirror"
 	"mrsmith/internal/notify"
 	"mrsmith/internal/rulesets"
 	"mrsmith/internal/storage"
+	"mrsmith/internal/store"
 )
 
 type Deps struct {
 	Config   *config.Config
+	DB       *store.DB
 	Auth     *auth.Service
 	Rulesets *rulesets.Manager
 	Storage  *storage.Service
@@ -33,6 +36,8 @@ type Deps struct {
 	Telegram  *notify.Telegram
 	// Backups is nil when the build has none (tests).
 	Backups *backup.Service
+	// Mirrors keeps copies of program releases; nil turns the API off.
+	Mirrors *mirror.Service
 	Log     *slog.Logger
 	Version string
 	UI      fs.FS
@@ -42,6 +47,7 @@ type Deps struct {
 
 type Server struct {
 	cfg     *config.Config
+	db      *store.DB
 	auth    *auth.Service
 	rs      *rulesets.Manager
 	st      *storage.Service
@@ -50,6 +56,7 @@ type Server struct {
 	dl      *downloads.Recorder
 	tg      *notify.Telegram
 	bk      *backup.Service
+	mirrors *mirror.Service
 	log     *slog.Logger
 	version string
 	bg      context.Context
@@ -61,8 +68,8 @@ type Server struct {
 
 func New(d Deps) (*Server, error) {
 	s := &Server{
-		cfg: d.Config, auth: d.Auth, rs: d.Rulesets, st: d.Storage, audit: d.Audit, fetch: d.Fetch,
-		dl: d.Downloads, tg: d.Telegram, bk: d.Backups, log: d.Log, version: d.Version, bg: d.Ctx, api: http.NewServeMux(),
+		cfg: d.Config, db: d.DB, auth: d.Auth, rs: d.Rulesets, st: d.Storage, audit: d.Audit, fetch: d.Fetch,
+		dl: d.Downloads, tg: d.Telegram, bk: d.Backups, mirrors: d.Mirrors, log: d.Log, version: d.Version, bg: d.Ctx, api: http.NewServeMux(),
 	}
 	var err error
 	if s.spa, err = newSPA(d.UI, d.Config.PanelPath); err != nil {
@@ -209,6 +216,7 @@ func (s *Server) routes() {
 	a.HandleFunc("DELETE /api/downloads", s.authed(s.handleClearDownloads))
 	a.HandleFunc("GET /api/integrations", s.authed(s.handleIntegrations))
 	a.HandleFunc("POST /api/integrations/telegram/test", s.authed(s.handleTelegramTest))
+	a.HandleFunc("PUT /api/integrations/telegram/errors", s.authed(s.handleTelegramErrors))
 
 	a.HandleFunc("GET /api/backups", s.authed(s.handleBackups))
 	a.HandleFunc("PUT /api/backups/settings", s.authed(s.handleBackupSettings))
@@ -225,6 +233,7 @@ func (s *Server) routes() {
 	a.HandleFunc("GET /api/rulesets", s.authed(s.handleRulesets))
 	a.HandleFunc("POST /api/rulesets", s.authed(s.handleCreateRuleset))
 	a.HandleFunc("POST /api/rulesets/sources/upload", s.authed(s.handleSourceUpload))
+	a.HandleFunc("POST /api/rulesets/bulk", s.authed(s.handleBulkRulesets))
 	a.HandleFunc("GET /api/rulesets/{id}", s.authed(s.handleRuleset))
 	a.HandleFunc("PUT /api/rulesets/{id}", s.authed(s.handleUpdateRuleset))
 	a.HandleFunc("DELETE /api/rulesets/{id}", s.authed(s.handleDeleteRuleset))
@@ -248,6 +257,14 @@ func (s *Server) routes() {
 	a.HandleFunc("GET /api/audit/{id}/findings", s.authed(s.handleAuditFindings))
 	a.HandleFunc("POST /api/audit/{id}/fix", s.authed(s.handleAuditFix))
 
+	a.HandleFunc("GET /api/mirrors", s.authed(s.handleMirrors))
+	a.HandleFunc("POST /api/mirrors", s.authed(s.handleCreateMirror))
+	a.HandleFunc("POST /api/mirrors/inspect", s.authed(s.handleInspectMirror))
+	a.HandleFunc("GET /api/mirrors/{id}", s.authed(s.handleMirror))
+	a.HandleFunc("PUT /api/mirrors/{id}", s.authed(s.handleUpdateMirror))
+	a.HandleFunc("DELETE /api/mirrors/{id}", s.authed(s.handleDeleteMirror))
+	a.HandleFunc("POST /api/mirrors/{id}/sync", s.authed(s.handleSyncMirror))
+
 	a.HandleFunc("GET /api/buckets", s.authed(s.handleBuckets))
 	a.HandleFunc("POST /api/buckets", s.authed(s.handleCreateBucket))
 	a.HandleFunc("PATCH /api/buckets/{name}", s.authed(s.handleUpdateBucket))
@@ -257,6 +274,7 @@ func (s *Server) routes() {
 	a.HandleFunc("GET /api/buckets/{name}/object", s.authed(s.handleGetObject))
 	a.HandleFunc("POST /api/buckets/{name}/delete", s.authed(s.handleDeleteObjects))
 	a.HandleFunc("POST /api/buckets/{name}/rename", s.authed(s.handleRenameObject))
+	a.HandleFunc("PUT /api/buckets/{name}/text", s.authed(s.handleSaveText))
 
 	a.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, errorBody{"нет такого метода API"})

@@ -21,7 +21,9 @@ import (
 	"mrsmith/internal/config"
 	"mrsmith/internal/downloads"
 	"mrsmith/internal/fetch"
+	"mrsmith/internal/mirror"
 	"mrsmith/internal/notify"
+	"mrsmith/internal/prefs"
 	"mrsmith/internal/rules"
 	"mrsmith/internal/rulesets"
 	"mrsmith/internal/server"
@@ -148,6 +150,18 @@ func serve() error {
 				SampleAdded: ev.SampleAdded, SampleRemoved: ev.SampleRemoved, Warning: ev.Message,
 			}))
 		})
+		mgr.OnFailure(func(rs *rulesets.Ruleset, recovered bool) {
+			if !prefs.Load(db).NotifyErrors {
+				return
+			}
+			if recovered {
+				tg.Enqueue(notify.RecoveredMessage(rs.Name))
+				return
+			}
+			tg.Enqueue(notify.FailureMessage(notify.Failure{
+				Name: rs.Name, Error: rs.Retry.Error, Retries: mgr.RetryDelays(), Next: time.Until(rs.State.NextRunAt),
+			}))
+		})
 		go tg.Run(ctx)
 		proxy := "нет"
 		if cfg.Telegram.Proxy != nil {
@@ -171,10 +185,25 @@ func serve() error {
 	}
 	go bk.Run(ctx)
 
+	mirrors, err := mirror.New(ctx, db, st, fetcher, cfg.PublicURL, log)
+	if err != nil {
+		return err
+	}
+	// Backups keep the mirrors' settings, not their files: after a restore
+	// the files are downloaded again.
+	bk.OnRestored(mirrors.Reset)
+	mirrors.OnEvent = func(e mirror.Event) {
+		mgr.AddEvent(&rulesets.Event{
+			RulesetName: e.Name, Mirror: e.ID, Kind: e.Kind, Trigger: "mirror",
+			Version: e.Version, Added: e.Downloaded, Total: e.Files, Message: e.Message,
+		})
+	}
+	go mirrors.Run(ctx)
+
 	srv, err := server.New(server.Deps{
-		Config: cfg, Auth: authSvc, Rulesets: mgr, Storage: st, Fetch: fetcher,
+		Config: cfg, DB: db, Auth: authSvc, Rulesets: mgr, Storage: st, Fetch: fetcher,
 		Audit:     audit.New(mgr, st, cfg.MaxFetchBytes),
-		Downloads: dl, Telegram: tg, Backups: bk,
+		Downloads: dl, Telegram: tg, Backups: bk, Mirrors: mirrors,
 		Log: log, Version: version.Version, UI: webui.FS(), Ctx: ctx,
 	})
 	if err != nil {

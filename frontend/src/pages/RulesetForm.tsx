@@ -3,7 +3,8 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { IconBox, IconDeviceFloppy, IconFile, IconLink, IconTrash } from '@tabler/icons-react'
 import { useMe } from '../app/auth'
 import { api, errorText, upload } from '../lib/api'
-import { BEHAVIOR_LABEL, FORMAT_INFO, INPUT_LABEL, INTERVALS, fmtBytes, publicBase } from '../lib/format'
+import { BEHAVIOR_LABEL, FORMAT_INFO, INPUT_LABEL, fmtBytes, publicBase } from '../lib/format'
+import { IntervalPicker } from '../ui/interval'
 import { useAsync, useTitle } from '../lib/hooks'
 import type { Behavior, ExcludeMode, InputFormat, Integrations, OutputFormat, Ruleset, RulesetInput, SourceInput } from '../lib/types'
 import { Button, Field, Input, Loading, Notice, Select, Switch, Textarea } from '../ui/core'
@@ -344,18 +345,12 @@ export function RulesetForm() {
           <h2>Обновление и доступ</h2>
         </div>
         <div className="panel-body form-grid">
-          <Field label="Проверять источники" hint="Панель скачает их заново; если что-то изменилось, файлы пересоберутся.">
-            {(fid) => (
-              <Select id={fid} value={form.intervalMin} onChange={(e) => set('intervalMin', Number(e.target.value))}>
-                {INTERVALS.map((o) => (
-                  <option key={o.value} value={o.value}>
-                    {o.label}
-                  </option>
-                ))}
-                {!INTERVALS.some((o) => o.value === form.intervalMin) && <option value={form.intervalMin}>Каждые {form.intervalMin} мин</option>}
-              </Select>
-            )}
-          </Field>
+          <IntervalPicker
+            label="Проверять источники"
+            value={form.intervalMin}
+            onChange={(v) => set('intervalMin', v)}
+            hint="Панель скачает их заново; если что-то изменилось, файлы пересоберутся."
+          />
           <div className="field">
             <span className="field-label">Доступ к ссылкам</span>
             <Switch
@@ -419,6 +414,9 @@ export function RulesetForm() {
       </section>
 
       <div className="form-actions">
+        <Link to={editing ? `/rulesets/${id}` : '/rulesets'} className="btn btn-ghost">
+          Отмена
+        </Link>
         <Button type="submit" variant="primary" busy={saving} icon={<IconDeviceFloppy size={17} />}>
           {editing ? 'Сохранить' : 'Создать набор'}
         </Button>

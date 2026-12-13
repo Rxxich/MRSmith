@@ -26,7 +26,7 @@ const (
 	maxOverrides  = 20000
 	maxEntryLen   = 512
 	MinIntervalM  = 5
-	MaxIntervalM  = 7 * 24 * 60
+	MaxIntervalM  = 4 * 7 * 24 * 60
 	eventsToKeep  = 2000
 	sampleEntries = 20
 )
@@ -116,6 +116,8 @@ type Ruleset struct {
 	CreatedAt time.Time `json:"createdAt"`
 	UpdatedAt time.Time `json:"updatedAt"`
 	State     State     `json:"state"`
+	// Retry tracks failed automatic updates and the next retry.
+	Retry RetryState `json:"retry,omitzero"`
 	// Downloads counts fetches of the published files by format.
 	Downloads map[rules.OutputFormat]store.Counter `json:"downloads,omitempty"`
 }
@@ -135,6 +137,11 @@ type Event struct {
 	// HasDiff: the full lists of added and removed rules are kept.
 	HasDiff bool   `json:"hasDiff,omitempty"`
 	Message string `json:"message,omitempty"`
+	// Mirror is set on entries about a mirror (Зеркало) instead of a rule
+	// set: its folder name. Added then counts downloaded files, Total the
+	// files on the server.
+	Mirror  string `json:"mirror,omitempty"`
+	Version string `json:"version,omitempty"`
 }
 
 // Input is what a user may set on a rule set.
@@ -207,7 +214,7 @@ func (in *Input) normalize() error {
 	}
 	in.Formats = formats
 	if in.IntervalMin != 0 && (in.IntervalMin < MinIntervalM || in.IntervalMin > MaxIntervalM) {
-		return invalid("интервал обновления: от %d минут до 7 дней, или 0 — только вручную", MinIntervalM)
+		return invalid("интервал обновления: от %d минут до 4 недель, или 0 — только вручную", MinIntervalM)
 	}
 	if len(in.Sources) > maxSources {
 		return invalid("не больше %d источников", maxSources)

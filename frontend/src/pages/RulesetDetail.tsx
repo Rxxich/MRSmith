@@ -21,7 +21,7 @@ import { api, errorText } from '../lib/api'
 import { FORMAT_INFO, RULES, count, counterText, counterTitle, dateTime, droppedText, fmtBytes, fmtNum, providerSnippet, relTime, rulesetDownloads, rulesetLink } from '../lib/format'
 import { useAsync, useDebounced, useInterval, useNow, useTitle } from '../lib/hooks'
 import type { OutputFormat, Ruleset, RulesetEvent, Source } from '../lib/types'
-import { BehaviorTag, Button, CopyButton, CopyField, Input, Loading, Notice, RuleText, StatusDot } from '../ui/core'
+import { BehaviorTag, Button, CopyButton, CopyField, Input, Loading, Notice, RuleText, SearchBox, StatusDot } from '../ui/core'
 import { Modal, useOverlay } from '../ui/overlay'
 import { Temper } from '../ui/temper'
 import { EventList } from './parts'
@@ -39,7 +39,7 @@ export function RulesetDetail() {
   const rs = res.data
   useTitle(rs?.name || 'Набор')
   const building = !!rs && (rs.running || rs.state.status === 'pending')
-  useInterval(() => void res.reload(), building ? 1500 : 30_000)
+  useInterval(() => void res.reload(), building || rs?.queued ? 1500 : 30_000)
   const [tab, setTab] = useState<Tab>('entries')
   const [refreshing, setRefreshing] = useState(false)
   const [snippet, setSnippet] = useState<OutputFormat | null>(null)
@@ -118,6 +118,9 @@ export function RulesetDetail() {
       </div>
 
       <Temper rs={rs} legend />
+
+      {rs.queued && !building && <Notice>Набор в очереди на обновление: панель обновляет по два набора за раз.</Notice>}
+      <RetryNotice rs={rs} />
 
       {st.status === 'error' && (
         <Notice tone="error">
@@ -276,6 +279,27 @@ export function RulesetDetail() {
   )
 }
 
+/** Says what happens after a failed automatic update: a retry soon, or,
+ *  once the retries ran out, the planned interval. */
+function RetryNotice({ rs }: { rs: Ruleset }) {
+  const r = rs.retry
+  if (!r || (!r.nextAt && !r.gaveUp)) return null
+  const why = r.error ? ` Причина: ${r.error.replace(/\.$/, '')}.` : ''
+  if (r.nextAt) {
+    return (
+      <Notice tone="warn">
+        Обновление по расписанию не прошло. Повтор {r.failures || 1} из 3 {relTime(r.nextAt)}.{why}
+      </Notice>
+    )
+  }
+  return (
+    <Notice tone="error">
+      Набор не обновляется: обновление по расписанию и три повтора не прошли. Ссылки отдают прежние файлы, следующая попытка{' '}
+      {relTime(rs.state.nextRunAt)}.{why}
+    </Notice>
+  )
+}
+
 function DownloadsLine({ rs }: { rs: Ruleset }) {
   const total = rulesetDownloads(rs)
   if (!total.downloads && !total.checks) {
@@ -283,7 +307,7 @@ function DownloadsLine({ rs }: { rs: Ruleset }) {
   }
   return (
     <p className="small muted mt-s" title={counterTitle(total)}>
-      {counterText(total)}, последний раз {relTime(total.lastAt)}. <Link to="/settings#downloads">Кто скачивал</Link>
+      {counterText(total)}, последний раз {relTime(total.lastAt)}. <Link to="/downloads">Кто скачивал</Link>
     </p>
   )
 }
@@ -402,10 +426,7 @@ function Entries({ rs, version, onChanged }: { rs: Ruleset; version: number; onC
             Добавить
           </Button>
         </form>
-        <div className="input-group search-box">
-          <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Поиск по правилам" aria-label="Поиск по правилам" />
-          <IconSearch size={16} className="muted search-icon" aria-hidden />
-        </div>
+        <SearchBox value={q} onChange={setQ} placeholder="Поиск по правилам" className="input-group" />
       </div>
       {!data.data ? (
         <Loading />

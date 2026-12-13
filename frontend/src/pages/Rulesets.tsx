@@ -1,24 +1,29 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
-import { IconListDetails, IconLock, IconPlus, IconRefresh, IconSearch } from '@tabler/icons-react'
+import { IconBell, IconBellOff, IconClock, IconListDetails, IconLock, IconPlus, IconRefresh, IconTrash, IconX } from '@tabler/icons-react'
 import { api, errorText } from '../lib/api'
 import { useMe } from '../app/auth'
-import { DOWNLOADS, count, counterTitle, fmtNum, rulesetDownloads, rulesetLink } from '../lib/format'
+import { DOWNLOADS, count, counterTitle, fmtNum, relTime, rulesetDownloads, rulesetLink, fmtInterval } from '../lib/format'
 import { useAsync, useInterval, useNow, useTitle } from '../lib/hooks'
 import type { Ruleset, RulesetEvent } from '../lib/types'
-import { BehaviorTag, Button, CopyChip, Empty, Input, Loading, Notice } from '../ui/core'
-import { useOverlay } from '../ui/overlay'
+import { BehaviorTag, Button, CopyChip, Empty, Loading, Notice, SearchBox } from '../ui/core'
+import { Modal, useOverlay } from '../ui/overlay'
+import { IntervalPicker } from '../ui/interval'
 import { Temper } from '../ui/temper'
 
 export function Rulesets() {
   useTitle('Наборы правил')
   useNow()
   const me = useMe()
-  const { toast } = useOverlay()
+  const { toast, confirm } = useOverlay()
   const list = useAsync(() => api.get<Ruleset[]>('rulesets'), [])
   const [q, setQ] = useState('')
   const [busy, setBusy] = useState<string | null>(null)
-  const anyRunning = !!list.data?.some((r) => r.running || r.state.status === 'pending')
+  const [picked, setPicked] = useState<Set<string>>(new Set())
+  const [bulkBusy, setBulkBusy] = useState('')
+  const [intervalOpen, setIntervalOpen] = useState(false)
+  const [interval, setIntervalValue] = useState(360)
+  const anyRunning = !!list.data?.some((r) => r.running || r.queued || r.state.status === 'pending')
   useInterval(() => void list.reload(), anyRunning ? 1500 : 20_000)
 
   const refresh = async (rs: Ruleset) => {
@@ -46,6 +51,70 @@ export function Rulesets() {
     const s = q.trim().toLowerCase()
     return !s || r.name.toLowerCase().includes(s) || r.slug.includes(s)
   })
+  // Only sets still in the list count: one deleted elsewhere drops out.
+  const chosen = (list.data || []).filter((r) => picked.has(r.id))
+  const allShown = items.length > 0 && items.every((r) => picked.has(r.id))
+  const toggle = (id: string) =>
+    setPicked((p) => {
+      const n = new Set(p)
+      if (n.has(id)) n.delete(id)
+      else n.add(id)
+      return n
+    })
+  const toggleAll = () =>
+    setPicked((p) => {
+      const n = new Set(p)
+      for (const r of items) {
+        if (allShown) n.delete(r.id)
+        else n.add(r.id)
+      }
+      return n
+    })
+
+  const bulk = async (action: 'refresh' | 'interval' | 'notify' | 'delete', extra: Record<string, unknown> = {}) => {
+    const ids = chosen.map((r) => r.id)
+    if (!ids.length) return
+    const sets = count(ids.length, ['набор', 'набора', 'наборов'])
+    if (action === 'delete') {
+      const ok = await confirm({
+        title: `Удалить ${sets}?`,
+        body: (
+          <>
+            Ссылки на их файлы перестанут работать у всех клиентов. Источники в хранилище останутся.
+            <span className="bulk-names">{chosen.map((r) => r.name).join(', ')}</span>
+          </>
+        ),
+        confirm: `Удалить ${sets}`,
+        danger: true,
+      })
+      if (!ok) return
+    }
+    setBulkBusy(action)
+    try {
+      const r = await api.post<{ done: number; picked: number }>('rulesets/bulk', { ids, action, ...extra })
+      const done = count(r.done, ['набор', 'набора', 'наборов'])
+      const skipped = r.picked - r.done
+      if (action === 'refresh') {
+        toast(
+          r.done
+            ? `В очереди на обновление: ${done}${skipped ? `, ещё ${skipped} уже обновляются` : ''}`
+            : 'Выбранные наборы уже обновляются',
+        )
+      } else if (action === 'interval') {
+        toast(`Проверка ${fmtInterval(Number(extra.intervalMin))} у ${count(r.done, ['набора', 'наборов', 'наборов'])}`)
+      } else if (action === 'notify') {
+        toast(`${extra.notify ? 'Уведомления включены' : 'Уведомления выключены'}: ${done}`)
+      } else {
+        toast(`Удалено: ${done}`)
+        setPicked(new Set())
+      }
+      await list.reload()
+    } catch (e) {
+      toast(errorText(e), 'error')
+    } finally {
+      setBulkBusy('')
+    }
+  }
 
   return (
     <div className="stack">
@@ -79,35 +148,60 @@ export function Rulesets() {
         </section>
       ) : (
         <section className="panel">
-          {list.data.length > 6 && (
-            <div className="panel-head">
-              <div className="search-box">
-                <Input placeholder="Найти по названию или ссылке" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Поиск" />
+          <div className="panel-head rs-tools">
+            <label className="pick-all">
+              <input type="checkbox" className="pick" checked={allShown} onChange={toggleAll} disabled={!items.length} />
+              {q.trim() ? 'Выбрать найденные' : 'Выбрать все'}
+            </label>
+            {list.data.length > 6 && <SearchBox value={q} onChange={setQ} placeholder="Найти по названию или ссылке" label="Поиск" />}
+          </div>
+          {chosen.length > 0 && (
+            <div className="bulk-bar" role="region" aria-label="Действия с выбранными наборами">
+              <span className="bulk-count">Выбрано {fmtNum(chosen.length)}</span>
+              <div className="bulk-actions">
+                <Button size="sm" busy={bulkBusy === 'refresh'} onClick={() => void bulk('refresh')} icon={<IconRefresh size={15} />}>
+                  Обновить
+                </Button>
+                <Button size="sm" variant="ghost" disabled={!!bulkBusy} onClick={() => setIntervalOpen(true)} icon={<IconClock size={15} />}>
+                  Интервал
+                </Button>
+                <Button size="sm" variant="ghost" busy={bulkBusy === 'notify'} onClick={() => void bulk('notify', { notify: true })} icon={<IconBell size={15} />}>
+                  Включить Telegram
+                </Button>
+                <Button size="sm" variant="ghost" disabled={!!bulkBusy} onClick={() => void bulk('notify', { notify: false })} icon={<IconBellOff size={15} />}>
+                  Выключить Telegram
+                </Button>
+                <Button size="sm" variant="danger" busy={bulkBusy === 'delete'} onClick={() => void bulk('delete')} icon={<IconTrash size={15} />}>
+                  Удалить
+                </Button>
               </div>
-              <IconSearch size={16} className="muted" aria-hidden />
+              <Button size="sm" variant="ghost" iconOnly onClick={() => setPicked(new Set())} title="Снять выделение" aria-label="Снять выделение" icon={<IconX size={15} />} />
             </div>
           )}
           <div className="rs-list">
             <div className="rs-row rs-head" aria-hidden>
-              <span>Набор</span>
+              <span className="rs-head-name">Набор</span>
               <span>Behavior</span>
               <span className="rs-count">Правил</span>
               <span>Свежесть</span>
               <span />
             </div>
             {items.map((rs) => (
-              <div key={rs.id} className="rs-row">
-                <div className="rs-title">
-                  <Link to={`/rulesets/${rs.id}`} className="truncate plain-link">
-                    <div className="rs-name truncate">
-                      {rs.name} {rs.private && <IconLock size={13} className="muted" aria-label="приватный" />}
+              <div key={rs.id} className={picked.has(rs.id) ? 'rs-row is-picked' : 'rs-row'}>
+                <div className="rs-pickcell">
+                  <input type="checkbox" className="pick" checked={picked.has(rs.id)} onChange={() => toggle(rs.id)} aria-label={`Выбрать ${rs.name}`} />
+                  <div className="rs-title">
+                    <Link to={`/rulesets/${rs.id}`} className="truncate plain-link">
+                      <div className="rs-name truncate">
+                        {rs.name} {rs.private && <IconLock size={13} className="muted" aria-label="приватный" />}
+                      </div>
+                    </Link>
+                    <div className="small rs-slug mono rs-links">
+                      <span>/r/{rs.slug}.</span>
+                      {rs.formats.map((f) => (
+                        <CopyChip key={f} text={rulesetLink(me, rs, f)} label={f} title={`Скопировать ссылку на ${rs.slug}.${f}`} />
+                      ))}
                     </div>
-                  </Link>
-                  <div className="small rs-slug mono rs-links">
-                    <span>/r/{rs.slug}.</span>
-                    {rs.formats.map((f) => (
-                      <CopyChip key={f} text={rulesetLink(me, rs, f)} label={f} title={`Скопировать ссылку на ${rs.slug}.${f}`} />
-                    ))}
                   </div>
                 </div>
                 <div>
@@ -121,10 +215,16 @@ export function Rulesets() {
                 <div className="rs-fresh">
                   <Temper rs={rs} />
                   <span className="muted">
-                    {rs.state.status === 'error' ? (
-                      <span className="text-error">{rs.state.error || 'ошибка сборки'}</span>
-                    ) : rs.running || rs.state.status === 'pending' ? (
+                    {rs.running || rs.state.status === 'pending' ? (
                       'собирается…'
+                    ) : rs.queued ? (
+                      'в очереди на обновление'
+                    ) : rs.retry?.nextAt ? (
+                      <span className="text-warn">не обновился, повтор {relTime(rs.retry.nextAt)}</span>
+                    ) : rs.retry?.gaveUp ? (
+                      <span className="text-error">не обновляется, следующая попытка {relTime(rs.state.nextRunAt)}</span>
+                    ) : rs.state.status === 'error' ? (
+                      <span className="text-error">{rs.state.error || 'ошибка сборки'}</span>
                     ) : (
                       <FreshText rs={rs} />
                     )}
@@ -148,6 +248,30 @@ export function Rulesets() {
           </div>
         </section>
       )}
+      <Modal
+        open={intervalOpen}
+        onClose={() => setIntervalOpen(false)}
+        title={`Интервал для ${count(chosen.length, ['набора', 'наборов', 'наборов'])}`}
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setIntervalOpen(false)}>
+              Отмена
+            </Button>
+            <Button
+              variant="primary"
+              busy={bulkBusy === 'interval'}
+              onClick={async () => {
+                await bulk('interval', { intervalMin: interval })
+                setIntervalOpen(false)
+              }}
+            >
+              Применить
+            </Button>
+          </>
+        }
+      >
+        <IntervalPicker label="Проверять источники" value={interval} onChange={setIntervalValue} />
+      </Modal>
     </div>
   )
 }

@@ -25,6 +25,7 @@ import (
 	"mrsmith/internal/config"
 	"mrsmith/internal/downloads"
 	"mrsmith/internal/fetch"
+	"mrsmith/internal/mirror"
 	"mrsmith/internal/rules"
 	"mrsmith/internal/rulesets"
 	"mrsmith/internal/storage"
@@ -42,6 +43,8 @@ type env struct {
 	pass   string
 	bk     *backup.Service
 	bkDir  string
+	app    *Server
+	ms     *mirror.Service
 }
 
 func (e *env) creds() map[string]string {
@@ -79,9 +82,25 @@ func newEnv(t *testing.T, panel string) *env {
 	bkDir := t.TempDir()
 	bk := backup.New(context.Background(), backup.Options{Dir: bkDir, Version: "test"}, db, mgr, st, nil, log)
 	t.Cleanup(bk.Wait)
+	mctx, mstop := context.WithCancel(context.Background())
+	ms, err := mirror.New(mctx, db, st, f, "", log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		mstop()
+		ms.Wait()
+	})
+	bk.OnRestored(ms.Reset)
+	ms.OnEvent = func(e mirror.Event) {
+		mgr.AddEvent(&rulesets.Event{
+			RulesetName: e.Name, Mirror: e.ID, Kind: e.Kind, Trigger: "mirror",
+			Version: e.Version, Added: e.Downloaded, Total: e.Files, Message: e.Message,
+		})
+	}
 	ui := fstest.MapFS{"index.html": {Data: []byte(`<html><head><base href="/"></head></html>`)}, "assets/app.js": {Data: []byte("x")}}
 	s, err := New(Deps{Config: cfg, Auth: a, Rulesets: mgr, Storage: st, Fetch: f, Audit: audit.New(mgr, st, cfg.MaxFetchBytes),
-		Downloads: downloads.New(db, mgr, st, log), Backups: bk, Log: log, Version: "test", UI: ui, Ctx: context.Background()})
+		Downloads: downloads.New(db, mgr, st, log), Backups: bk, Mirrors: ms, Log: log, Version: "test", UI: ui, Ctx: context.Background()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +110,7 @@ func newEnv(t *testing.T, panel string) *env {
 	// would make the removal fail on Linux.
 	t.Cleanup(s.WaitBuilds)
 	jar, _ := cookiejar.New(nil)
-	return &env{t: t, srv: hs, client: &http.Client{Jar: jar}, mgr: mgr, cfg: cfg, user: user, pass: pass, bk: bk, bkDir: bkDir}
+	return &env{t: t, srv: hs, client: &http.Client{Jar: jar}, mgr: mgr, cfg: cfg, user: user, pass: pass, bk: bk, bkDir: bkDir, app: s, ms: ms}
 }
 
 func (e *env) do(method, path string, body any, headers map[string]string) (*http.Response, []byte) {

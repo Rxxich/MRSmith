@@ -107,6 +107,18 @@ export interface Ruleset {
   state: RulesetState
   downloads?: Partial<Record<OutputFormat, Counter>>
   running: boolean
+  /** Waits in the update queue behind other sets. */
+  queued?: boolean
+  retry?: RetryState
+}
+
+/** Failed automatic updates: retries after 1, 5 and 10 minutes, then the
+ *  planned interval and a notice. */
+export interface RetryState {
+  failures?: number
+  nextAt?: string
+  gaveUp?: boolean
+  error?: string
 }
 
 export interface SourceInput {
@@ -151,6 +163,10 @@ export interface RulesetEvent {
   message?: string
   /** The full lists of added and removed rules are kept. */
   hasDiff?: boolean
+  /** Set on entries about a mirror: its folder. added counts downloaded
+   *  files, total the files on the server. */
+  mirror?: string
+  version?: string
 }
 
 /** One page of a build's full change list. */
@@ -284,6 +300,7 @@ export interface ProxyInfo {
 export interface Integrations {
   githubProxy: ProxyInfo | null
   telegram: { enabled: boolean; chats: number; proxy: ProxyInfo | null }
+  notifyErrors: boolean
 }
 
 export interface AuditCandidate {
@@ -438,4 +455,72 @@ export interface BackupStatus {
   job: BackupJob | null
   last: BackupJob | null
   files: BackupFile[]
+}
+
+export type MirrorKind = 'manifest' | 'file'
+
+export interface MirrorFile {
+  name: string
+  size: number
+  sha256?: string
+  source: string
+  picked: boolean
+  mirrored: boolean
+  key?: string
+}
+
+export interface MirrorProgress {
+  file: string
+  index: number
+  count: number
+  done: number
+  total: number
+}
+
+export interface Mirror {
+  id: string
+  name: string
+  kind: MirrorKind
+  url: string
+  all?: boolean
+  assets?: string[]
+  intervalHours: number
+  baseUrl: string
+  createdAt: string
+  updatedAt: string
+  state: {
+    status: 'pending' | 'syncing' | 'ok' | 'error'
+    version?: string
+    checkedAt?: string
+    syncedAt?: string
+    nextCheckAt?: string
+    error?: string
+    files?: MirrorFile[]
+    bytes: number
+    progress?: MirrorProgress
+  }
+  syncing: boolean
+  /** The mirror's own address: the manifest copy or the file. */
+  link?: string
+  fixedBase: boolean
+}
+
+export interface MirrorInput {
+  id: string
+  name: string
+  kind: MirrorKind
+  url: string
+  all: boolean
+  assets: string[]
+  intervalHours: number
+  baseUrl: string
+}
+
+/** What a link turned out to be. */
+export interface MirrorPreview {
+  kind: MirrorKind
+  name: string
+  id: string
+  version?: string
+  files: MirrorFile[]
 }

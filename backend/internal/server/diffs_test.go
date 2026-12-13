@@ -80,7 +80,12 @@ func TestFullChangeList(t *testing.T) {
 	if p := get("?kind=added&q=D14"); p.Total != 10 { // d14, d140..d149 minus d14 (was there) = d140..d149
 		t.Fatalf("search: %+v", p)
 	}
-	for _, bad := range []string{"/events/" + evID + "/diff?kind=both", "/events/zzz/diff", "/events/" + evID[:23] + "0/diff"} {
+	// An id of the same shape that is not this event: change its last digit.
+	other := evID[:23] + "0"
+	if other == evID {
+		other = evID[:23] + "1"
+	}
+	for _, bad := range []string{"/events/" + evID + "/diff?kind=both", "/events/zzz/diff", "/events/" + other + "/diff"} {
 		if r, _ := e.do("GET", "/api/rulesets/"+rs.ID+bad, nil, nil); r.StatusCode != 400 && r.StatusCode != 404 {
 			t.Fatalf("%s: %d", bad, r.StatusCode)
 		}

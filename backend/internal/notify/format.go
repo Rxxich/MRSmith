@@ -5,6 +5,7 @@ import (
 	"html"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -138,4 +139,100 @@ func plural(n int, one, few, many string) string {
 		return few
 	}
 	return many
+}
+
+// Failure describes a set whose automatic updates keep failing.
+type Failure struct {
+	Name    string
+	Error   string
+	Retries []time.Duration // pauses before each retry that was made
+	Next    time.Duration   // until the next planned update
+}
+
+// FailureMessage tells that a set stopped updating after all retries.
+func FailureMessage(f Failure) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "<b>%s</b>: не удаётся обновить\n", esc(f.Name))
+	if len(f.Retries) > 0 {
+		parts := make([]string, len(f.Retries))
+		for i, d := range f.Retries {
+			parts[i] = span(d)
+		}
+		fmt.Fprintf(&b, "Обновление по расписанию не прошло, повторы через %s тоже. ", joinAnd(parts))
+	} else {
+		b.WriteString("Обновление по расписанию не прошло. ")
+	}
+	b.WriteString("Ссылки отдают прежние файлы.\n")
+	if f.Next > 0 {
+		fmt.Fprintf(&b, "Следующая попытка по расписанию через %s.\n", span(f.Next))
+	}
+	if f.Error != "" {
+		b.WriteString("\nОшибка: " + esc(clipRunes(f.Error, 600)) + "\n")
+	}
+	return clip(b.String())
+}
+
+// RecoveredMessage tells that a set that kept failing updated fine again.
+func RecoveredMessage(name string) string {
+	return fmt.Sprintf("<b>%s</b> снова обновляется: источники ответили, набор собран.", esc(name))
+}
+
+// span writes a duration the way a person says it: 1 минуту, 5 минут,
+// 2 часа, 3 дня.
+func span(d time.Duration) string {
+	switch {
+	case d < time.Minute:
+		return "минуту"
+	case d < time.Hour:
+		m := int((d + 30*time.Second) / time.Minute)
+		return num(m) + " " + plural(m, "минуту", "минуты", "минут")
+	case d < 48*time.Hour:
+		h := int((d + 30*time.Minute) / time.Hour)
+		return num(h) + " " + plural(h, "час", "часа", "часов")
+	}
+	days := int((d + 12*time.Hour) / (24 * time.Hour))
+	return num(days) + " " + plural(days, "день", "дня", "дней")
+}
+
+// joinAnd lists "1 минуту", "5 минут", "10 минут" as "1, 5 и 10 минут" when
+// the units match, else in full.
+func joinAnd(parts []string) string {
+	if len(parts) == 1 {
+		return parts[0]
+	}
+	unit := func(s string) string { return s[strings.LastIndex(s, " ")+1:] }
+	short := make([]string, len(parts))
+	last := unit(parts[len(parts)-1])
+	same := true
+	for i, p := range parts {
+		n := strings.LastIndex(p, " ")
+		if n < 0 {
+			same = false
+			break
+		}
+		short[i] = p[:n]
+		if u := unit(p); i < len(parts)-1 && pluralBase(u) != pluralBase(last) {
+			same = false
+		}
+	}
+	if same {
+		return strings.Join(short[:len(short)-1], ", ") + " и " + short[len(short)-1] + " " + last
+	}
+	return strings.Join(parts[:len(parts)-1], ", ") + " и " + parts[len(parts)-1]
+}
+
+// pluralBase maps the forms of a unit to one key: минуту, минуты, минут.
+func pluralBase(u string) string {
+	r := []rune(u)
+	if len(r) > 4 {
+		return string(r[:4])
+	}
+	return u
+}
+
+func clipRunes(s string, n int) string {
+	if utf8.RuneCountInString(s) <= n {
+		return s
+	}
+	return string([]rune(s)[:n-1]) + "…"
 }

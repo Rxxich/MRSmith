@@ -69,6 +69,9 @@ const (
 	// DownloadsBucket keeps the latest copy of every source fetched by URL,
 	// one folder per rule set. The panel manages it; users can only read.
 	DownloadsBucket = "downloads"
+	// MirrorBucket keeps copies of program releases (mirrors). The panel
+	// manages it and publishes it: clients download the files by link.
+	MirrorBucket = "mirror"
 )
 
 // ErrManaged refuses changes to a bucket the panel fills itself.
@@ -187,6 +190,19 @@ func (s *Service) EnsureManagedBucket(name string) error {
 	}
 	_, err := store.Modify(s.db, store.Buckets, name, func(b *Bucket) error {
 		b.System, b.Managed, b.Public = true, true, false
+		return nil
+	})
+	return err
+}
+
+// EnsurePublicManagedBucket makes a bucket the panel fills itself and
+// serves by public links.
+func (s *Service) EnsurePublicManagedBucket(name string) error {
+	if _, err := s.db.Insert(store.Buckets, name, &Bucket{Name: name, System: true, Managed: true, Public: true, CreatedAt: time.Now().UTC()}); err != nil {
+		return err
+	}
+	_, err := store.Modify(s.db, store.Buckets, name, func(b *Bucket) error {
+		b.System, b.Managed, b.Public = true, true, true
 		return nil
 	})
 	return err
@@ -334,6 +350,12 @@ func (s *Service) Object(bucket, key string) (*Object, error) {
 // Put stores the content of r under bucket/key, replacing any old version.
 func (s *Service) Put(bucket, key string, r io.Reader, contentType string) (*Object, error) {
 	return s.put(bucket, key, r, contentType, "", s.MaxUpload)
+}
+
+// PutStream stores a large file read from r, up to limit bytes, without
+// holding it in memory. origin is where it was downloaded from.
+func (s *Service) PutStream(bucket, key string, r io.Reader, origin string, limit int64) (*Object, error) {
+	return s.put(bucket, key, r, "", origin, limit)
 }
 
 // PutDownloaded stores a file the panel fetched from origin. Its size is

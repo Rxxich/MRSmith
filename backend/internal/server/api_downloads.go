@@ -10,6 +10,7 @@ import (
 	"mrsmith/internal/downloads"
 	"mrsmith/internal/netproxy"
 	"mrsmith/internal/notify"
+	"mrsmith/internal/prefs"
 )
 
 // recordingWriter remembers how a public file was answered: the status,
@@ -145,7 +146,23 @@ func (s *Server) handleIntegrations(w http.ResponseWriter, r *http.Request) erro
 	if s.fetch != nil {
 		gh = viewProxy(s.fetch.GitHubProxy())
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"githubProxy": gh, "telegram": tg})
+	writeJSON(w, http.StatusOK, map[string]any{"githubProxy": gh, "telegram": tg, "notifyErrors": prefs.Load(s.db).NotifyErrors})
+	return nil
+}
+
+// handleTelegramErrors turns notices about failing updates on or off.
+func (s *Server) handleTelegramErrors(w http.ResponseWriter, r *http.Request) error {
+	var in struct {
+		Enabled bool `json:"enabled"`
+	}
+	if err := decodeJSON(w, r, &in, 1<<10); err != nil {
+		return err
+	}
+	p, err := prefs.Update(s.db, func(p *prefs.Prefs) { p.NotifyErrors = in.Enabled })
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"notifyErrors": p.NotifyErrors})
 	return nil
 }
 

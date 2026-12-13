@@ -23,10 +23,12 @@ import (
 type rulesetView struct {
 	*rulesets.Ruleset
 	Running bool `json:"running"`
+	// Queued: waits in the update queue behind other sets.
+	Queued bool `json:"queued,omitempty"`
 }
 
 func (s *Server) view(rs *rulesets.Ruleset) rulesetView {
-	return rulesetView{Ruleset: rs, Running: s.rs.IsRunning(rs.ID)}
+	return rulesetView{Ruleset: rs, Running: s.rs.IsRunning(rs.ID), Queued: s.rs.IsQueued(rs.ID)}
 }
 
 func pathID(r *http.Request) (string, error) {
@@ -471,5 +473,61 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) error {
 		"events":   evs,
 		"version":  s.version,
 	})
+	return nil
+}
+
+// handleBulkRulesets applies one action to the sets picked in the list:
+// refresh (through the update queue), interval, Telegram notices, delete.
+func (s *Server) handleBulkRulesets(w http.ResponseWriter, r *http.Request) error {
+	var in struct {
+		IDs         []string `json:"ids"`
+		Action      string   `json:"action"`
+		IntervalMin *int     `json:"intervalMin"`
+		Notify      *bool    `json:"notify"`
+	}
+	if err := decodeJSON(w, r, &in, 1<<20); err != nil {
+		return err
+	}
+	if len(in.IDs) == 0 {
+		return badRequest("не выбран ни один набор")
+	}
+	if len(in.IDs) > rulesets.MaxBulk {
+		return apperr.Bad("за раз можно выбрать не больше %d наборов", rulesets.MaxBulk)
+	}
+	ids := make([]string, 0, len(in.IDs))
+	seen := map[string]bool{}
+	for _, id := range in.IDs {
+		if !store.IsID(id) {
+			return badRequest("неверный идентификатор набора")
+		}
+		if !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	var n int
+	var err error
+	switch in.Action {
+	case "refresh":
+		n = s.rs.RefreshMany(ids)
+	case "interval":
+		if in.IntervalMin == nil {
+			return badRequest("не указан интервал")
+		}
+		n, err = s.rs.SetInterval(ids, *in.IntervalMin)
+	case "notify":
+		if in.Notify == nil {
+			return badRequest("не указано, включить или выключить уведомления")
+		}
+		n, err = s.rs.SetNotify(ids, *in.Notify)
+	case "delete":
+		n, err = s.rs.DeleteMany(ids)
+	default:
+		return apperr.Bad("неизвестное действие %q", in.Action)
+	}
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, map[string]int{"done": n, "picked": len(ids)})
 	return nil
 }

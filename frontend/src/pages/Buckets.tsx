@@ -1,6 +1,6 @@
 import { type FormEvent, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { IconBox, IconLock, IconPlus, IconWorld } from '@tabler/icons-react'
+import { IconBox, IconCloudDownload, IconLock, IconPlus, IconWorld } from '@tabler/icons-react'
 import { api, errorText } from '../lib/api'
 import { count, dateTime, fmtBytes } from '../lib/format'
 import { useAsync, useTitle } from '../lib/hooks'
@@ -20,9 +20,14 @@ export function Buckets() {
           <h1>Хранилище</h1>
           <p>Бакеты для любых файлов: правила, картинки, стили. Файлы из публичного бакета доступны по прямой ссылке вашего домена.</p>
         </div>
-        <Button variant="primary" icon={<IconPlus size={17} />} onClick={() => setOpen(true)}>
-          Новый бакет
-        </Button>
+        <div className="row-flex">
+          <Link to="/mirror" className="btn btn-secondary">
+            <IconCloudDownload size={17} /> Зеркало
+          </Link>
+          <Button variant="primary" icon={<IconPlus size={17} />} onClick={() => setOpen(true)}>
+            Новый бакет
+          </Button>
+        </div>
       </div>
       {list.error && <Notice tone="error">{list.error.message}</Notice>}
       {!list.data ? (
@@ -60,7 +65,9 @@ export function Buckets() {
                 {count(b.objects, ['файл', 'файла', 'файлов'])}, {fmtBytes(b.bytes)}
               </span>
               <span className="muted small">
-                {b.managed
+                {b.name === 'mirror'
+                  ? 'Файлы раздела «Зеркало», по папке на каждую ссылку'
+                  : b.managed
                   ? 'Скачанные копии ссылок из наборов, по папке на набор'
                   : b.system
                     ? 'Файлы, загруженные с компьютера как источники наборов'

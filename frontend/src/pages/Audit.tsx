@@ -5,7 +5,7 @@ import { api, errorText } from '../lib/api'
 import { RULES, count, fmtBytes, fmtNum } from '../lib/format'
 import { useAsync, useDebounced, useTitle } from '../lib/hooks'
 import type { AuditCandidate, AuditFinding, AuditFixResult, AuditKind, AuditProvider, AuditReport, LookupHit, LookupMatch, LookupResult } from '../lib/types'
-import { Button, Empty, Input, Loading, Notice, RuleText, Segmented, Select } from '../ui/core'
+import { Button, Empty, Input, Loading, Notice, RuleText, SearchBox, Segmented, Select } from '../ui/core'
 import { useOverlay } from '../ui/overlay'
 
 const KIND_LABEL: Record<AuditKind, string> = {
@@ -546,10 +546,7 @@ function Findings({ report, fixing, onFix }: { report: AuditReport; fixing: bool
                 </option>
               ))}
             </Select>
-            <div className="search-box">
-              <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Домен или IP, например twitch" aria-label="Поиск" />
-              <IconSearch size={16} className="muted search-icon" aria-hidden />
-            </div>
+            <SearchBox value={q} onChange={setQ} placeholder="Домен или IP, например twitch" label="Поиск" />
           </div>
         </div>
 

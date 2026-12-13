@@ -1,15 +1,16 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { IconHistory, IconListDetails, IconSearch } from '@tabler/icons-react'
+import { IconHistory, IconListDetails } from '@tabler/icons-react'
 import { api } from '../lib/api'
 import { RULES, count, dateTime, fmtNum, relTime } from '../lib/format'
 import { useAsync, useDebounced } from '../lib/hooks'
 import type { DiffPage, RulesetEvent } from '../lib/types'
-import { Button, Empty, Input, Loading, Notice, RuleText, Segmented } from '../ui/core'
+import { Button, Empty, Loading, Notice, RuleText, SearchBox, Segmented } from '../ui/core'
 import { Modal } from '../ui/overlay'
 
 const TRIGGER: Record<string, string> = {
   schedule: 'по расписанию',
+  retry: 'повтор после ошибки',
   manual: 'вручную',
   edit: 'после правки',
   create: 'первая сборка',
@@ -23,13 +24,14 @@ export function EventList({ events, showName }: { events: RulesetEvent[]; showNa
   if (events.length === 0) {
     return (
       <Empty icon={<IconHistory size={28} />} title="Изменений пока нет">
-        Здесь появятся обновления наборов: сколько правил добавилось и пропало.
+        Здесь появятся обновления наборов (сколько правил добавилось и пропало) и новые версии в зеркале.
       </Empty>
     )
   }
   return (
     <div className="events">
       {events.map((ev) => {
+        if (ev.mirror) return <MirrorEvent key={ev.id} ev={ev} />
         const more = ev.hasDiff && ev.added + ev.removed > Math.min(ev.added, SHOWN) + Math.min(ev.removed, SHOWN)
         return (
           <div key={ev.id} className={ev.hasDiff ? 'event has-diff' : 'event'} onClick={ev.hasDiff ? () => setOpen(ev) : undefined}>
@@ -94,6 +96,28 @@ export function EventList({ events, showName }: { events: RulesetEvent[]; showNa
   )
 }
 
+/** A line about a mirror: a new version downloaded, or a failed check. */
+function MirrorEvent({ ev }: { ev: RulesetEvent }) {
+  const failed = ev.kind === 'error'
+  return (
+    <div className="event">
+      <span className={`dot ${failed ? 'dot-error' : 'dot-ok'}`} aria-hidden />
+      <div className="grow">
+        <div className="event-title">
+          <Link to="/mirror">{ev.rulesetName}</Link> — {failed ? 'зеркало не обновилось' : 'зеркало обновлено'}
+        </div>
+        <div className="event-meta" title={dateTime(ev.time)}>
+          {relTime(ev.time)}
+          {!failed && ev.version && `, версия ${ev.version}`}
+          {!failed && `, скачано ${count(ev.added, ['файл', 'файла', 'файлов'])}`}
+          {!failed && ev.total > ev.added && `, всего на сервере ${fmtNum(ev.total)}`}
+        </div>
+        {ev.message && <div className="small text-error">{ev.message}</div>}
+      </div>
+    </div>
+  )
+}
+
 const PAGE = 100
 
 /** The full list of what one build added or removed, searchable and paged. */
@@ -123,10 +147,7 @@ function DiffView({ ev }: { ev: RulesetEvent }) {
             { value: 'removed', label: `Убраны ${fmtNum(ev.removed)}` },
           ]}
         />
-        <div className="search-box">
-          <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Найти правило" aria-label="Найти правило" />
-          <IconSearch size={16} className="muted search-icon" aria-hidden />
-        </div>
+        <SearchBox value={q} onChange={setQ} placeholder="Найти правило" />
       </div>
       {page.error ? (
         <Notice tone="error">{page.error.message}</Notice>

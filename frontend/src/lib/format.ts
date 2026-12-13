@@ -120,25 +120,11 @@ export function dateTime(iso?: string): string {
 
 export function fmtInterval(min: number): string {
   if (!min) return 'вручную'
-  if (min === 1440) return 'раз в сутки'
-  if (min === 10080) return 'раз в неделю'
-  if (min % 1440 === 0) return `каждые ${count(min / 1440, ['день', 'дня', 'дней'])}`
-  if (min === 60) return 'каждый час'
-  if (min % 60 === 0) return `каждые ${count(min / 60, ['час', 'часа', 'часов'])}`
-  return `каждые ${min} мин`
+  if (min % 10080 === 0) return min === 10080 ? 'раз в неделю' : `раз в ${count(min / 10080, ['неделю', 'недели', 'недель'])}`
+  if (min % 1440 === 0) return min === 1440 ? 'раз в сутки' : `раз в ${count(min / 1440, ['день', 'дня', 'дней'])}`
+  if (min % 60 === 0) return min === 60 ? 'каждый час' : `раз в ${count(min / 60, ['час', 'часа', 'часов'])}`
+  return `раз в ${count(min, ['минуту', 'минуты', 'минут'])}`
 }
-
-export const INTERVALS: { value: number; label: string }[] = [
-  { value: 0, label: 'Только вручную' },
-  { value: 15, label: 'Каждые 15 минут' },
-  { value: 30, label: 'Каждые 30 минут' },
-  { value: 60, label: 'Каждый час' },
-  { value: 180, label: 'Каждые 3 часа' },
-  { value: 360, label: 'Каждые 6 часов' },
-  { value: 720, label: 'Каждые 12 часов' },
-  { value: 1440, label: 'Раз в сутки' },
-  { value: 10080, label: 'Раз в неделю' },
-]
 
 export const BEHAVIOR_LABEL: Record<Behavior, string> = {
   auto: 'Определить автоматически',

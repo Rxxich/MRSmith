@@ -20,6 +20,7 @@ import (
 
 type Client struct {
 	http         *http.Client
+	stream       *http.Client // no overall timeout: large files take a while
 	maxBytes     int64
 	allowPrivate bool
 	allow        []netip.Prefix
@@ -100,7 +101,79 @@ func New(timeout time.Duration, maxBytes int64, allowPrivate bool, allow []netip
 			return ValidateURL(req.URL.String())
 		},
 	}
+	c.stream = &http.Client{Transport: transport, CheckRedirect: c.http.CheckRedirect}
 	return c
+}
+
+// Stream is a download in progress.
+type Stream struct {
+	Body io.ReadCloser
+	// Size the server announced, -1 when unknown.
+	Size         int64
+	ETag         string
+	LastModified string
+	// URLs lists the addresses passed through, from the asked one to the
+	// one that answered, so redirects (e.g. GitHub's "latest") are visible.
+	URLs []string
+}
+
+// Open starts downloading a large file and returns its body to read as a
+// stream. Unlike Get it sets no overall time limit, only for the
+// connection and headers; the caller bounds the size and closes the body.
+func (c *Client) Open(ctx context.Context, rawURL, accept string) (*Stream, error) {
+	if err := ValidateURL(rawURL); err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", c.userAgent)
+	if accept == "" {
+		accept = "*/*"
+	}
+	req.Header.Set("Accept", accept)
+	resp, err := c.stream.Do(req)
+	if err != nil {
+		return nil, friendly(err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		resp.Body.Close()
+		return nil, &StatusError{Code: resp.StatusCode, Header: resp.Header}
+	}
+	var urls []string
+	for r := resp.Request; r != nil; {
+		urls = append([]string{r.URL.String()}, urls...)
+		if r.Response == nil {
+			break
+		}
+		r = r.Response.Request
+	}
+	return &Stream{
+		Body: readCloser{resp.Body}, Size: resp.ContentLength,
+		ETag: resp.Header.Get("ETag"), LastModified: resp.Header.Get("Last-Modified"), URLs: urls,
+	}, nil
+}
+
+// StatusError is an HTTP answer other than 2xx.
+type StatusError struct {
+	Code   int
+	Header http.Header
+}
+
+func (e *StatusError) Error() string {
+	return fmt.Sprintf("сервер ответил %d %s", e.Code, http.StatusText(e.Code))
+}
+
+// readCloser turns read errors into readable ones.
+type readCloser struct{ io.ReadCloser }
+
+func (r readCloser) Read(p []byte) (int, error) {
+	n, err := r.ReadCloser.Read(p)
+	if err != nil && err != io.EOF {
+		err = friendly(err)
+	}
+	return n, err
 }
 
 // checkIP refuses internal addresses unless they are explicitly allowed.

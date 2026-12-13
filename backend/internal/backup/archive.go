@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -25,15 +26,19 @@ import (
 //	manifest.json  what is inside, when and where it was made
 //	rulesets.json  rule sets with their sources, manual edits and settings
 //	storage.json   buckets and file records
+//	mirrors.json   settings of program mirrors (since 1.0.26)
 //	files/<sha256> file content, one copy per distinct content
 //
 // Built files are left out: the panel builds them again after a restore.
+// So are the files of program mirrors, which can weigh gigabytes: the
+// panel downloads them again from GitHub.
 const (
 	formatVersion = 1
 	appName       = "mrsmith"
 	manifestName  = "manifest.json"
 	rulesetsName  = "rulesets.json"
 	storageName   = "storage.json"
+	mirrorsName   = "mirrors.json"
 	filesDir      = "files/"
 
 	maxJSON      = 256 << 20
@@ -69,6 +74,8 @@ type Manifest struct {
 	Bytes    int64    `json:"bytes"`
 	// Skipped counts files deleted while the archive was being written.
 	Skipped int `json:"skipped,omitempty"`
+	// Mirrors counts program mirrors whose settings are inside.
+	Mirrors int `json:"mirrors,omitempty"`
 }
 
 type storageDump struct {
@@ -88,6 +95,8 @@ type RestoreResult struct {
 	Rebased int `json:"rebased"`
 	// Safety is the archive with the data as it was before the restore.
 	Safety string `json:"safety,omitempty"`
+	// Mirrors counts restored mirrors; their files download again.
+	Mirrors int `json:"mirrors,omitempty"`
 }
 
 // ---- create ----------------------------------------------------------------
@@ -108,8 +117,11 @@ func (s *Service) create(kind, linkBase string) (string, *Manifest, error) {
 	var sets []rulesets.Ruleset
 	var buckets []storage.Bucket
 	var objects []storage.Object
-	err := s.db.ReadTables([][]byte{store.Rulesets, store.Buckets, store.Objects}, func(t []byte, _ string, raw []byte) error {
+	mirrors := []json.RawMessage{}
+	err := s.db.ReadTables([][]byte{store.Rulesets, store.Buckets, store.Objects, store.Mirrors}, func(t []byte, _ string, raw []byte) error {
 		switch string(t) {
+		case string(store.Mirrors):
+			mirrors = append(mirrors, json.RawMessage(slices.Clone(raw)))
 		case string(store.Rulesets):
 			var rs rulesets.Ruleset
 			if err := json.Unmarshal(raw, &rs); err != nil {
@@ -127,6 +139,9 @@ func (s *Service) create(kind, linkBase string) (string, *Manifest, error) {
 			if err != nil {
 				return err
 			}
+			if o.Bucket == storage.MirrorBucket {
+				return nil // downloaded again from GitHub after a restore
+			}
 			objects = append(objects, o)
 		}
 		return nil
@@ -134,6 +149,7 @@ func (s *Service) create(kind, linkBase string) (string, *Manifest, error) {
 	if err != nil {
 		return "", nil, fmt.Errorf("не удалось прочитать данные панели: %w", err)
 	}
+	man.Mirrors = len(mirrors)
 	sort.Slice(sets, func(i, j int) bool { return sets[i].CreatedAt.Before(sets[j].CreatedAt) })
 
 	tmp, err := os.CreateTemp(s.opt.Dir, ".mrsmith-*.tmp")
@@ -180,7 +196,7 @@ func (s *Service) create(kind, linkBase string) (string, *Manifest, error) {
 	for _, part := range []struct {
 		name string
 		v    any
-	}{{storageName, storageDump{Buckets: buckets, Objects: kept}}, {rulesetsName, sets}, {manifestName, man}} {
+	}{{storageName, storageDump{Buckets: buckets, Objects: kept}}, {rulesetsName, sets}, {mirrorsName, mirrors}, {manifestName, man}} {
 		if err := writeJSON(zw, part.name, part.v, now); err != nil {
 			return "", nil, err
 		}
@@ -358,6 +374,18 @@ func (s *Service) restore(ctx context.Context, name, linkBase string) (*RestoreR
 			return nil, fmt.Errorf("%s: %w", part.name, err)
 		}
 	}
+	// Archives before 1.0.26 have no mirrors: the current ones stay.
+	var mirrors []json.RawMessage
+	hasMirrors := files[mirrorsName] != nil
+	if hasMirrors {
+		if err := readJSON(files[mirrorsName], &mirrors, maxJSON); err != nil {
+			return nil, fmt.Errorf("%s: %w", mirrorsName, err)
+		}
+	}
+	mirrorRecs, err := checkMirrors(mirrors)
+	if err != nil {
+		return nil, err
+	}
 	buckets, err := checkBuckets(dump.Buckets)
 	if err != nil {
 		return nil, err
@@ -412,6 +440,9 @@ func (s *Service) restore(ctx context.Context, name, linkBase string) (*RestoreR
 	}
 
 	recs := map[string][]store.Record{string(store.Rulesets): nil, string(store.Buckets): nil, string(store.Objects): nil}
+	if hasMirrors {
+		recs[string(store.Mirrors)] = mirrorRecs
+	}
 	newIDs := make([]string, 0, len(sets))
 	for _, rs := range sets {
 		raw, err := json.Marshal(rs)
@@ -454,6 +485,10 @@ func (s *Service) restore(ctx context.Context, name, linkBase string) (*RestoreR
 	}
 	s.rs.Restored(append(oldSets, newIDs...))
 	resume()
+	res.Mirrors = len(mirrorRecs)
+	if s.onRestored != nil {
+		s.onRestored()
+	}
 	for _, id := range oldBlobs {
 		s.st.RemoveBlob(id)
 	}
@@ -489,6 +524,23 @@ func (s *Service) writeContent(f *zip.File, o *storage.Object) (string, error) {
 
 // checkBuckets validates buckets from an archive and makes sure the ones the
 // panel relies on are there with their usual flags.
+// checkMirrors keys mirror records by their folder name.
+func checkMirrors(list []json.RawMessage) ([]store.Record, error) {
+	out := make([]store.Record, 0, len(list))
+	seen := map[string]bool{}
+	for _, raw := range list {
+		var m struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal(raw, &m); err != nil || m.ID == "" || len(m.ID) > 40 || strings.ContainsAny(m.ID, "/\\.") || seen[m.ID] {
+			return nil, errors.New("в архиве повреждён список зеркал")
+		}
+		seen[m.ID] = true
+		out = append(out, store.Record{Key: m.ID, Raw: raw})
+	}
+	return out, nil
+}
+
 func checkBuckets(list []storage.Bucket) ([]storage.Bucket, error) {
 	seen := map[string]bool{}
 	out := make([]storage.Bucket, 0, len(list)+2)

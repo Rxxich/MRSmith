@@ -6,9 +6,10 @@ import {
   type TextareaHTMLAttributes,
   forwardRef,
   useId,
+  useRef,
   useState,
 } from 'react'
-import { IconAlertTriangle, IconCheck, IconCopy, IconInfoCircle, IconLoader2 } from '@tabler/icons-react'
+import { IconAlertTriangle, IconCheck, IconCopy, IconInfoCircle, IconLoader2, IconSearch, IconX } from '@tabler/icons-react'
 import type { Behavior, Status } from '../lib/types'
 
 type Variant = 'primary' | 'secondary' | 'ghost' | 'danger'
@@ -60,6 +61,54 @@ export const Input = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputE
     return <input ref={ref} className={['input', mono && 'mono', className].filter(Boolean).join(' ')} {...rest} />
   },
 )
+
+type SearchBoxProps = {
+  value: string
+  onChange: (value: string) => void
+  placeholder: string
+  label?: string
+  className?: string
+}
+
+/** A search field: a magnifier while empty, a button that clears it once
+ * something is typed. Escape clears it too. */
+export function SearchBox({ value, onChange, placeholder, label = placeholder, className = '' }: SearchBoxProps) {
+  const ref = useRef<HTMLInputElement>(null)
+  return (
+    <div className={['search-box', className].filter(Boolean).join(' ')}>
+      <Input
+        ref={ref}
+        type="search"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape' && value) {
+            e.preventDefault()
+            onChange('')
+          }
+        }}
+        placeholder={placeholder}
+        aria-label={label}
+      />
+      {value ? (
+        <button
+          type="button"
+          className="search-clear"
+          onClick={() => {
+            onChange('')
+            ref.current?.focus()
+          }}
+          title="Очистить поиск"
+          aria-label="Очистить поиск"
+        >
+          <IconX size={15} aria-hidden />
+        </button>
+      ) : (
+        <IconSearch size={16} className="muted search-icon" aria-hidden />
+      )}
+    </div>
+  )
+}
 
 export function Textarea(props: TextareaHTMLAttributes<HTMLTextAreaElement>) {
   return <textarea className="textarea" spellCheck={false} {...props} />

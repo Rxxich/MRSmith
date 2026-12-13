@@ -4,7 +4,9 @@ import {
   IconArrowsExchange,
   IconCheck,
   IconCloudUpload,
+  IconDeviceFloppy,
   IconDownload,
+  IconEdit,
   IconFile,
   IconFileCode,
   IconFolder,
@@ -55,6 +57,7 @@ export function BucketBrowser() {
   const [uploads, setUploads] = useState<Upload[]>([])
   const [preview, setPreview] = useState<StorageObject | null>(null)
   const [renaming, setRenaming] = useState<StorageObject | null>(null)
+  const [editing, setEditing] = useState<StorageObject | null>(null)
   const [newFolder, setNewFolder] = useState(false)
 
   useEffect(() => setSelected(new Set()), [bucket, prefix])
@@ -209,7 +212,14 @@ export function BucketBrowser() {
         </div>
       </div>
 
-      {b.managed && (
+      {b.name === 'mirror' && (
+        <Notice>
+          Здесь лежат файлы из раздела <Link to="/mirror">«Зеркало»</Link>, по папке на каждую ссылку. Панель сама скачивает новые
+          версии и удаляет старые. Менять файлы здесь нельзя, только смотреть и скачивать. В бэкапы эти файлы не попадают: после
+          восстановления панель скачает их заново.
+        </Notice>
+      )}
+      {b.managed && b.name !== 'mirror' && (
         <Notice>
           Здесь лежат последние скачанные копии ссылок из наборов правил — по папке на каждый набор. Панель обновляет файл при каждой
           проверке ссылки, удаляет его, когда вы меняете или убираете ссылку, переносит папку при переименовании набора и удаляет её вместе
@@ -366,7 +376,7 @@ export function BucketBrowser() {
                     )}
                     <td className="muted nowrap">{dateTime(o.updatedAt)}</td>
                     <td className="actions">
-                      <ObjectActions o={o} isPublic={b.public} readOnly={ro} onRename={() => setRenaming(o)} onDelete={() => del([o.key], [])} />
+                      <ObjectActions o={o} isPublic={b.public} readOnly={ro} onRename={() => setRenaming(o)} onEdit={() => setEditing(o)} onDelete={() => del([o.key], [])} />
                     </td>
                   </tr>
                 ))}
@@ -420,7 +430,26 @@ export function BucketBrowser() {
         </div>
       )}
 
-      <Preview o={preview} isPublic={b.public} readOnly={ro} onClose={() => setPreview(null)} onDelete={(o) => (setPreview(null), del([o.key], []))} />
+      <Preview
+        o={preview}
+        isPublic={b.public}
+        readOnly={ro}
+        onClose={() => setPreview(null)}
+        onEdit={(o) => (setPreview(null), setEditing(o))}
+        onDelete={(o) => (setPreview(null), del([o.key], []))}
+      />
+      <TextEditor
+        o={editing}
+        onClose={() => {
+          setPreview(editing)
+          setEditing(null)
+        }}
+        onSaved={(o) => {
+          setEditing(null)
+          setPreview(o)
+          void listing.reload()
+        }}
+      />
       <Rename
         o={renaming}
         onClose={() => setRenaming(null)}
@@ -458,7 +487,9 @@ function FileIcon({ o }: { o: StorageObject }) {
   return <span className="file-icon">{o.contentType.startsWith('image') ? <IconPhoto size={17} /> : <IconFile size={17} />}</span>
 }
 
-function ObjectActions({ o, isPublic, readOnly, onRename, onDelete }: { o: StorageObject; isPublic: boolean; readOnly: boolean; onRename: () => void; onDelete: () => void }) {
+type ObjectActionsProps = { o: StorageObject; isPublic: boolean; readOnly: boolean; onRename: () => void; onEdit: () => void; onDelete: () => void }
+
+function ObjectActions({ o, isPublic, readOnly, onRename, onEdit, onDelete }: ObjectActionsProps) {
   const me = useMe()
   return (
     <div className="obj-actions">
@@ -473,6 +504,7 @@ function ObjectActions({ o, isPublic, readOnly, onRename, onDelete }: { o: Stora
       </a>
       {!readOnly && (
         <>
+          {canEdit(o) && <Button size="sm" variant="ghost" iconOnly onClick={onEdit} title="Изменить содержимое" aria-label={`Изменить ${o.key}`} icon={<IconEdit size={15} />} />}
           <Button size="sm" variant="ghost" iconOnly onClick={onRename} title="Переименовать" aria-label={`Переименовать ${o.key}`} icon={<IconPencil size={15} />} />
           <Button size="sm" variant="ghost" iconOnly onClick={onDelete} title="Удалить" aria-label={`Удалить ${o.key}`} icon={<IconTrash size={15} />} />
         </>
@@ -481,7 +513,16 @@ function ObjectActions({ o, isPublic, readOnly, onRename, onDelete }: { o: Stora
   )
 }
 
-function Preview({ o, isPublic, readOnly, onClose, onDelete }: { o: StorageObject | null; isPublic: boolean; readOnly: boolean; onClose: () => void; onDelete: (o: StorageObject) => void }) {
+type PreviewProps = {
+  o: StorageObject | null
+  isPublic: boolean
+  readOnly: boolean
+  onClose: () => void
+  onEdit: (o: StorageObject) => void
+  onDelete: (o: StorageObject) => void
+}
+
+function Preview({ o, isPublic, readOnly, onClose, onEdit, onDelete }: PreviewProps) {
   const me = useMe()
   const [text, setText] = useState<string | null>(null)
   useEffect(() => {
@@ -492,7 +533,7 @@ function Preview({ o, isPublic, readOnly, onClose, onDelete }: { o: StorageObjec
       return
     }
     let alive = true
-    fetch(rawURL(o), { credentials: 'same-origin' })
+    fetch(rawURL(o), { credentials: 'same-origin', cache: 'no-store' })
       .then((r) => r.text())
       .then((t) => alive && setText(t))
       .catch(() => alive && setText('Не удалось загрузить содержимое.'))
@@ -516,6 +557,11 @@ function Preview({ o, isPublic, readOnly, onClose, onDelete }: { o: StorageObjec
               </Button>
             )}
             <span className="grow" />
+            {!readOnly && canEdit(o) && (
+              <Button variant="ghost" icon={<IconEdit size={16} />} onClick={() => onEdit(o)}>
+                Изменить
+              </Button>
+            )}
             {isRuleFile(o.key) && (
               <>
                 <Link className="btn btn-ghost" to={`/rulesets/new?bucket=${encodeURIComponent(o.bucket)}&key=${encodeURIComponent(o.key)}`}>
@@ -579,6 +625,124 @@ function Preview({ o, isPublic, readOnly, onClose, onDelete }: { o: StorageObjec
           {isPublic ? <CopyField value={fileLink(me, o.bucket, o.key)} /> : <span className="small muted">Бакет приватный — публичной ссылки нет.</span>}
         </div>
       )}
+    </Modal>
+  )
+}
+
+// Text files that open in the editor; the server checks the same list and
+// the syntax of json, yaml and svg before saving.
+const EDITABLE = /\.(txt|list|conf|ini|md|csv|css|json|ya?ml|svg|xml)$/i
+const MAX_EDIT = 1024 * 1024
+
+function canEdit(o: StorageObject) {
+  return EDITABLE.test(o.key) && o.size <= MAX_EDIT
+}
+
+function syntaxName(key: string) {
+  const ext = key.split('.').pop()?.toLowerCase()
+  if (ext === 'json') return 'JSON'
+  if (ext === 'yaml' || ext === 'yml') return 'YAML'
+  if (ext === 'svg' || ext === 'xml') return 'разметку'
+  return ''
+}
+
+function TextEditor({ o, onClose, onSaved }: { o: StorageObject | null; onClose: () => void; onSaved: (o: StorageObject) => void }) {
+  const { toast, confirm } = useOverlay()
+  const [orig, setOrig] = useState<string | null>(null)
+  const [text, setText] = useState('')
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  useEffect(() => {
+    setOrig(null)
+    setError('')
+    if (!o) return
+    let alive = true
+    fetch(rawURL(o), { credentials: 'same-origin', cache: 'no-store' })
+      .then((r) => (r.ok ? r.text() : Promise.reject(new Error(String(r.status)))))
+      .then((t) => {
+        if (!alive) return
+        setOrig(t)
+        setText(t)
+      })
+      .catch(() => alive && setError('Не удалось открыть файл. Закройте редактор и попробуйте ещё раз.'))
+    return () => {
+      alive = false
+    }
+  }, [o])
+
+  const dirty = orig !== null && text !== orig
+  const close = async () => {
+    if (dirty && !(await confirm({ title: 'Закрыть без сохранения?', body: 'Правки в этом файле пропадут.', confirm: 'Закрыть', danger: true }))) return
+    onClose()
+  }
+  const save = async () => {
+    if (!o || !dirty) return
+    setBusy(true)
+    setError('')
+    try {
+      const saved = await api.put<StorageObject>(`buckets/${encodeURIComponent(o.bucket)}/text?key=${encodeURIComponent(o.key)}`, {
+        content: text,
+        sha256: o.sha256,
+      })
+      toast('Файл сохранён')
+      onSaved(saved)
+    } catch (e) {
+      setError(errorText(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  const check = o ? syntaxName(o.key) : ''
+  return (
+    <Modal
+      open={!!o}
+      onClose={() => void close()}
+      title={o ? `Правка ${o.key.split('/').pop()}` : ''}
+      wide
+      footer={
+        <>
+          <span className="small muted grow">{check ? `Перед сохранением панель проверит ${check}.` : 'Файл сохранится как есть.'} Ctrl+S сохраняет.</span>
+          <Button variant="ghost" onClick={() => void close()}>
+            Отмена
+          </Button>
+          <Button variant="primary" busy={busy} disabled={!dirty} onClick={() => void save()} icon={<IconDeviceFloppy size={16} />}>
+            Сохранить
+          </Button>
+        </>
+      }
+    >
+      <div className="stack-s">
+        {error && <Notice tone="error">{error}</Notice>}
+        {orig === null && !error ? (
+          <Loading />
+        ) : (
+          orig !== null && (
+            <textarea
+              className="textarea mono text-editor"
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+              onKeyDown={(e) => {
+                if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+                  e.preventDefault()
+                  void save()
+                }
+                if (e.key === 'Tab' && !e.shiftKey) {
+                  e.preventDefault()
+                  const t = e.currentTarget
+                  const { selectionStart: a, selectionEnd: b } = t
+                  const next = text.slice(0, a) + '  ' + text.slice(b)
+                  setText(next)
+                  requestAnimationFrame(() => t.setSelectionRange(a + 2, a + 2))
+                }
+              }}
+              spellCheck={false}
+              aria-label="Содержимое файла"
+              autoFocus
+            />
+          )
+        )}
+        {o && <p className="small muted">Ссылка на файл не меняется: клиенты получат новую версию при следующем скачивании.</p>}
+      </div>
     </Modal>
   )
 }

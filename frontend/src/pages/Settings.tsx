@@ -5,10 +5,9 @@ import { api, errorText } from '../lib/api'
 import { count, dateTime, describeBrowser, fmtBytes, publicBase, relTime } from '../lib/format'
 import { useAsync, useTitle } from '../lib/hooks'
 import type { Integrations, ProxyInfo, SessionInfo } from '../lib/types'
-import { Button, Field, Input, Loading, Notice } from '../ui/core'
+import { Button, Field, Input, Loading, Notice, Switch } from '../ui/core'
 import { useOverlay } from '../ui/overlay'
 import { BackupsPanel } from './Backups'
-import { Journal } from './Journal'
 
 export function Settings() {
   useTitle('Настройки')
@@ -18,7 +17,7 @@ export function Settings() {
       <div className="page-head">
         <div>
           <h1>Настройки</h1>
-          <p>Вход в панель, бэкапы, связь с GitHub и Telegram, активные сессии и кто скачивал файлы.</p>
+          <p>Вход в панель, бэкапы, связь с GitHub и Telegram, активные сессии.</p>
         </div>
       </div>
       <div className="grid-2">
@@ -52,7 +51,6 @@ export function Settings() {
       </div>
       <BackupsPanel />
       <Sessions />
-      <Journal />
     </div>
   )
 }
@@ -79,6 +77,19 @@ function IntegrationsPanel() {
     }
   }
   const d = info.data
+  const [savingErrors, setSavingErrors] = useState(false)
+  const setNotifyErrors = async (enabled: boolean) => {
+    if (!d) return
+    setSavingErrors(true)
+    try {
+      const r = await api.put<{ notifyErrors: boolean }>('integrations/telegram/errors', { enabled })
+      info.setData({ ...d, notifyErrors: r.notifyErrors })
+    } catch (e) {
+      toast(errorText(e), 'error')
+    } finally {
+      setSavingErrors(false)
+    }
+  }
   return (
     <section className="panel">
       <div className="panel-head">
@@ -107,6 +118,17 @@ function IntegrationsPanel() {
                 </>
               )}
             </dl>
+            <Switch
+              checked={d.notifyErrors}
+              onChange={(v) => void setNotifyErrors(v)}
+              disabled={!d.telegram.enabled || savingErrors}
+              label="Сообщать об ошибках обновления"
+              hint={
+                d.telegram.enabled
+                  ? 'Если набор не обновился по расписанию, панель повторяет попытку через 1, 5 и 10 минут. Когда и повторы не помогли, придёт сообщение, а когда набор снова обновится, ещё одно.'
+                  : 'Сначала настройте Telegram в .env.'
+              }
+            />
             <p className="small muted">
               Задаются в .env: MRSMITH_GITHUB_PROXY, TELEGRAM_TOKEN, ADMIN_ID и TELEGRAM_PROXY. Прокси указывается как socks5:// или socks5h://. После правки перезапустите контейнер.
             </p>
