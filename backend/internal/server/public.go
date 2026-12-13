@@ -9,6 +9,7 @@ import (
 	"mrsmith/internal/downloads"
 	"mrsmith/internal/rules"
 	"mrsmith/internal/rulesets"
+	"mrsmith/internal/storage"
 )
 
 // serveRuleset answers /r/{slug}.{format}, the links mihomo clients fetch.
@@ -92,6 +93,12 @@ func (s *Server) serveFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	o, err := s.st.Object(bucket, key)
+	if err != nil && bucket == storage.MirrorBucket && s.mirrors != nil {
+		// <id>/latest/<name>: the file of the mirror's current version.
+		if real, ok := s.mirrors.Latest(key); ok {
+			o, err = s.st.Object(bucket, real)
+		}
+	}
 	if err != nil {
 		turnAway(downloads.OutcomeMissing)
 		return

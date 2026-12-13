@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { type MouseEvent, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { IconBell, IconBellOff, IconClock, IconListDetails, IconLock, IconPlus, IconRefresh, IconTrash, IconX } from '@tabler/icons-react'
 import { api, errorText } from '../lib/api'
@@ -61,6 +61,16 @@ export function Rulesets() {
       else n.add(id)
       return n
     })
+  // Once a set is picked, a click anywhere on a row picks or drops it;
+  // buttons, checkboxes and Ctrl/Shift-clicks on the name keep their jobs.
+  const selecting = chosen.length > 0
+  const modified = (e: MouseEvent) => e.ctrlKey || e.metaKey || e.shiftKey || e.altKey || e.button !== 0
+  const rowClick = (e: MouseEvent, id: string) => {
+    const t = e.target as HTMLElement
+    if (t.closest('button, input, label') || modified(e)) return
+    if (t.closest('a') && !e.defaultPrevented) return
+    toggle(id)
+  }
   const toggleAll = () =>
     setPicked((p) => {
       const n = new Set(p)
@@ -153,6 +163,11 @@ export function Rulesets() {
               <input type="checkbox" className="pick" checked={allShown} onChange={toggleAll} disabled={!items.length} />
               {q.trim() ? 'Выбрать найденные' : 'Выбрать все'}
             </label>
+            {selecting && (
+              <button type="button" className="link-btn small" onClick={() => setPicked(new Set())}>
+                Снять выбор
+              </button>
+            )}
             {list.data.length > 6 && <SearchBox value={q} onChange={setQ} placeholder="Найти по названию или ссылке" label="Поиск" />}
           </div>
           {chosen.length > 0 && (
@@ -187,11 +202,21 @@ export function Rulesets() {
               <span />
             </div>
             {items.map((rs) => (
-              <div key={rs.id} className={picked.has(rs.id) ? 'rs-row is-picked' : 'rs-row'}>
+              <div
+                key={rs.id}
+                className={['rs-row', picked.has(rs.id) && 'is-picked', selecting && 'is-selecting'].filter(Boolean).join(' ')}
+                onClick={selecting ? (e) => rowClick(e, rs.id) : undefined}
+              >
                 <div className="rs-pickcell">
                   <input type="checkbox" className="pick" checked={picked.has(rs.id)} onChange={() => toggle(rs.id)} aria-label={`Выбрать ${rs.name}`} />
                   <div className="rs-title">
-                    <Link to={`/rulesets/${rs.id}`} className="truncate plain-link">
+                    <Link
+                      to={`/rulesets/${rs.id}`}
+                      className="truncate plain-link"
+                      onClick={(e) => {
+                        if (selecting && !modified(e)) e.preventDefault()
+                      }}
+                    >
                       <div className="rs-name truncate">
                         {rs.name} {rs.private && <IconLock size={13} className="muted" aria-label="приватный" />}
                       </div>

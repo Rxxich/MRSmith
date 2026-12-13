@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -23,6 +24,8 @@ type Preview struct {
 	ID      string `json:"id"`
 	Version string `json:"version,omitempty"`
 	Files   []File `json:"files"`
+	// Fields names the manifest's top-level fields besides assets.
+	Fields []string `json:"fields,omitempty"`
 }
 
 // inspect opens a link and tells a manifest from a file. A file is not
@@ -49,6 +52,12 @@ func (s *Service) inspect(ctx context.Context, link string) (*Preview, *Manifest
 			return nil, nil, err
 		}
 		p.Kind, p.Version = KindManifest, doc.Version
+		for k := range doc.raw {
+			if k != "assets" {
+				p.Fields = append(p.Fields, k)
+			}
+		}
+		slices.Sort(p.Fields)
 		sizes := s.githubSizes(ctx, link, doc)
 		for _, f := range doc.Files {
 			p.Files = append(p.Files, File{Name: f.Name, SHA256: f.SHA256, Source: f.URL, Size: sizes[f.Name]})
@@ -218,11 +227,22 @@ func parseManifest(data []byte) (*Manifest, error) {
 	return m, nil
 }
 
-// rewrite returns the manifest with the links of mirrored files replaced.
-func (m *Manifest) rewrite(link func(name string) (string, bool)) ([]byte, error) {
-	out := make(map[string]json.RawMessage, len(m.raw))
+// rewrite returns the manifest with the links of mirrored files replaced
+// and the user's fields set over the original ones (null removes a field).
+func (m *Manifest) rewrite(link func(name string) (string, bool), fields map[string]json.RawMessage) ([]byte, error) {
+	out := make(map[string]json.RawMessage, len(m.raw)+len(fields))
 	for k, v := range m.raw {
 		out[k] = v
+	}
+	for k, v := range fields {
+		if k == "assets" {
+			continue
+		}
+		if string(bytes.TrimSpace(v)) == "null" {
+			delete(out, k)
+		} else {
+			out[k] = v
+		}
 	}
 	assets := make([]map[string]json.RawMessage, len(m.assets))
 	for i, a := range m.assets {

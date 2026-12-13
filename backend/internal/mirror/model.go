@@ -7,8 +7,8 @@
 //   - a manifest.json that lists files with their links (and, optionally,
 //     checksums). The panel downloads the picked files and publishes a copy
 //     of the manifest in which only the links of mirrored files point at
-//     the panel; every other field stays as it was, so a signature over the
-//     manifest stays valid.
+//     the panel; every other field stays as it was unless the user sets
+//     fields of their own (Mirror.Fields).
 //   - a single file, e.g. .../releases/latest/download/App-setup.exe. The
 //     panel keeps a copy under a stable link and downloads it again when
 //     the original changes.
@@ -17,6 +17,7 @@
 package mirror
 
 import (
+	"encoding/json"
 	"net/url"
 	"path"
 	"regexp"
@@ -56,6 +57,9 @@ type Mirror struct {
 	All           bool     `json:"all,omitempty"`
 	Assets        []string `json:"assets,omitempty"`
 	IntervalHours int      `json:"intervalHours"`
+	// Fields are set on the manifest copy over the original's top-level
+	// fields on every sync (e.g. a minimal version); null removes a field.
+	Fields map[string]json.RawMessage `json:"fields,omitempty"`
 	// BaseURL is the panel's public address the manifest links are built
 	// from, as the browser saw it; MRSMITH_PUBLIC_URL wins when set.
 	BaseURL   string    `json:"baseUrl"`
@@ -112,9 +116,38 @@ type Input struct {
 	Kind          string   `json:"kind"`
 	URL           string   `json:"url"`
 	All           bool     `json:"all"`
-	Assets        []string `json:"assets"`
-	IntervalHours int      `json:"intervalHours"`
-	BaseURL       string   `json:"baseUrl"`
+	Assets        []string                   `json:"assets"`
+	IntervalHours int                        `json:"intervalHours"`
+	Fields        map[string]json.RawMessage `json:"fields"`
+	BaseURL       string                     `json:"baseUrl"`
+}
+
+const maxFields = 16 << 10
+
+// checkFields validates the fields set on a manifest copy.
+func checkFields(fields map[string]json.RawMessage) (map[string]json.RawMessage, error) {
+	if len(fields) == 0 {
+		return nil, nil
+	}
+	size := 0
+	out := make(map[string]json.RawMessage, len(fields))
+	for k, v := range fields {
+		k = strings.TrimSpace(k)
+		switch {
+		case k == "" || len(k) > 100:
+			return nil, invalid("поля манифеста: имя поля от 1 до 100 символов")
+		case k == "assets":
+			return nil, invalid("поля манифеста: список файлов assets ведёт панель, его менять нельзя")
+		case !json.Valid(v):
+			return nil, invalid("поля манифеста: у поля %s значение не JSON", k)
+		}
+		size += len(k) + len(v)
+		out[k] = v
+	}
+	if size > maxFields {
+		return nil, invalid("поля манифеста: не больше %d КБ", maxFields>>10)
+	}
+	return out, nil
 }
 
 var idRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,59}$`)
@@ -148,7 +181,7 @@ func (in *Input) normalize() error {
 		return invalid("проверка обновлений: от часа до 4 недель, либо только вручную")
 	}
 	if in.Kind == KindFile {
-		in.All, in.Assets = false, nil
+		in.All, in.Assets, in.Fields = false, nil, nil
 		if FileName(in.URL) == "" {
 			return invalid("по ссылке не понять имя файла: она должна заканчиваться именем, например …/download/App-setup.exe")
 		}
@@ -163,6 +196,10 @@ func (in *Input) normalize() error {
 		in.Assets = names
 		if !in.All && len(in.Assets) == 0 {
 			return invalid("выберите хотя бы один файл или «все файлы»")
+		}
+		var err error
+		if in.Fields, err = checkFields(in.Fields); err != nil {
+			return err
 		}
 	}
 	if in.BaseURL != "" {

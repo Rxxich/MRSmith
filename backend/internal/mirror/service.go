@@ -25,7 +25,18 @@ const (
 	// few hundred megabytes.
 	MaxFile     = 2 << 30
 	maxManifest = 1 << 20
+	// MaxMirror caps what one mirror keeps on the server, so a manifest that
+	// suddenly lists huge or countless files cannot fill the disk.
+	MaxMirror = 20 << 30
 )
+
+func errMirrorFull(limit int64) error {
+	size := fmt.Sprintf("%d ГБ", limit>>30)
+	if limit < 1<<30 {
+		size = fmt.Sprintf("%d МБ", limit>>20)
+	}
+	return fmt.Errorf("файлы зеркала заняли бы больше %s: выберите меньше файлов", size)
+}
 
 var (
 	ErrNotFound = apperr.NotFound("зеркало не найдено")
@@ -45,6 +56,8 @@ type Service struct {
 	API string
 	// Tick is how often Run looks for mirrors due for a check.
 	Tick time.Duration
+	// MaxBytes caps the files of one mirror (MaxMirror; tests lower it).
+	MaxBytes int64
 	// OnEvent, when set, hears about new versions and failures, for the
 	// change log. Set it before Run.
 	OnEvent func(Event)
@@ -85,7 +98,7 @@ func New(ctx context.Context, db *store.DB, st *storage.Service, f *fetch.Client
 	}
 	s := &Service{
 		db: db, st: st, fetch: f, log: log, publicURL: strings.TrimRight(publicURL, "/"), bg: ctx,
-		API: "https://api.github.com", Tick: time.Minute,
+		API: "https://api.github.com", Tick: time.Minute, MaxBytes: MaxMirror,
 		running: map[string]*job{}, dl: make(chan struct{}, 1),
 	}
 	s.dropUnknown()
@@ -188,7 +201,7 @@ func (s *Service) Create(in Input) (*Mirror, error) {
 
 func apply(m *Mirror, in Input) {
 	m.ID, m.Name, m.Kind, m.URL = in.ID, in.Name, in.Kind, in.URL
-	m.All, m.Assets, m.IntervalHours = in.All, in.Assets, in.IntervalHours
+	m.All, m.Assets, m.IntervalHours, m.Fields = in.All, in.Assets, in.IntervalHours, in.Fields
 	if in.BaseURL != "" {
 		m.BaseURL = in.BaseURL
 	}
@@ -485,7 +498,7 @@ func (s *Service) syncManifest(ctx context.Context, m *Mirror) error {
 			}
 		}
 		return "", false
-	})
+	}, m.Fields)
 	if err != nil {
 		return err
 	}
@@ -494,11 +507,39 @@ func (s *Service) syncManifest(ctx context.Context, m *Mirror) error {
 		return err
 	}
 	keep[key] = true
-	if err := s.dropStale(m.ID, keep); err != nil {
-		return err
-	}
+	// The state switches to the new files first, so the latest/ links never
+	// point at a file of the old version already removed.
 	s.finish(m, doc.Version, files, len(todo))
+	if err := s.dropStale(m.ID, keep); err != nil {
+		s.log.Warn("mirror: old files stay until the next check", "mirror", m.ID, "err", err)
+	}
 	return nil
+}
+
+// LatestDir is the folder of a mirror's links that do not change with the
+// version: <id>/latest/<file name> is the file of the current version.
+const LatestDir = "latest"
+
+// Latest finds the stored file behind a key of the form <id>/latest/<name>.
+func (s *Service) Latest(key string) (string, bool) {
+	id, rest, ok := strings.Cut(key, "/")
+	if !ok {
+		return "", false
+	}
+	name, ok := strings.CutPrefix(rest, LatestDir+"/")
+	if !ok || !validName(name) {
+		return "", false
+	}
+	m, err := s.Get(id)
+	if err != nil {
+		return "", false
+	}
+	for _, f := range m.State.Files {
+		if f.Name == name && f.Mirrored && f.Key != "" {
+			return f.Key, true
+		}
+	}
+	return "", false
 }
 
 // syncFile keeps a copy of one file under a stable link. The original is
@@ -541,7 +582,7 @@ func (s *Service) syncFile(ctx context.Context, m *Mirror) error {
 		return nil
 	}
 	f.Size, f.ETag, f.LastModified = max(st.Size, 0), st.ETag, st.LastModified
-	if err := s.store(ctx, cancel, m.ID, &f, st, 1, 1); err != nil {
+	if err := s.store(ctx, cancel, m.ID, &f, st, 1, 1, MaxFile); err != nil {
 		return err
 	}
 	f.Mirrored = true
@@ -562,12 +603,23 @@ func (s *Service) downloadAll(ctx context.Context, id string, files []File, todo
 		return ctx.Err()
 	}
 	defer func() { <-s.dl }()
+	var used int64
+	for _, f := range files {
+		if f.Mirrored {
+			used += f.Size
+		}
+	}
 	for n, i := range todo {
 		f := &files[i]
-		if err := s.download(ctx, id, f, n+1, len(todo)); err != nil {
+		left := s.MaxBytes - used
+		if left <= 0 || f.Size > left {
+			return errMirrorFull(s.MaxBytes)
+		}
+		if err := s.download(ctx, id, f, n+1, len(todo), min(left, MaxFile)); err != nil {
 			return fmt.Errorf("%s: %w", f.Name, err)
 		}
 		f.Mirrored = true
+		used += f.Size
 	}
 	return nil
 }
@@ -603,7 +655,7 @@ func same(o *storage.Object, f *File) bool {
 
 var errStalled = errors.New("загрузка остановилась: сервер пять минут не отдавал данные")
 
-func (s *Service) download(ctx context.Context, id string, f *File, n, count int) error {
+func (s *Service) download(ctx context.Context, id string, f *File, n, count int, limit int64) error {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	st, err := s.fetch.Open(ctx, f.Source, "")
@@ -611,14 +663,18 @@ func (s *Service) download(ctx context.Context, id string, f *File, n, count int
 		return linkError(err)
 	}
 	defer st.Body.Close()
-	return s.store(ctx, cancel, id, f, st, n, count)
+	return s.store(ctx, cancel, id, f, st, n, count, limit)
 }
 
-// store writes an opened download into the bucket, reporting progress,
-// and checks it against the expected checksum and size.
-func (s *Service) store(ctx context.Context, cancel context.CancelCauseFunc, id string, f *File, st *fetch.Stream, n, count int) error {
-	if st.Size > MaxFile || f.Size > MaxFile {
-		return fmt.Errorf("файл больше %d ГБ", MaxFile>>30)
+// store writes an opened download of at most limit bytes into the bucket,
+// reporting progress, and checks it against the expected checksum and size.
+func (s *Service) store(ctx context.Context, cancel context.CancelCauseFunc, id string, f *File, st *fetch.Stream, n, count int, limit int64) error {
+	tooBig := fmt.Errorf("файл больше %d ГБ", MaxFile>>30)
+	if limit < MaxFile {
+		tooBig = errMirrorFull(s.MaxBytes)
+	}
+	if st.Size > limit || f.Size > limit {
+		return tooBig
 	}
 	total := f.Size
 	if total <= 0 {
@@ -635,10 +691,13 @@ func (s *Service) store(ctx context.Context, cancel context.CancelCauseFunc, id 
 	stall := time.AfterFunc(5*time.Minute, func() { cancel(errStalled) })
 	defer stall.Stop()
 	pr.tick = func() { stall.Reset(5 * time.Minute) }
-	o, err := s.st.PutStream(storage.MirrorBucket, f.Key, pr, f.Source, MaxFile)
+	o, err := s.st.PutStream(storage.MirrorBucket, f.Key, pr, f.Source, limit)
 	if err != nil {
 		if errors.Is(context.Cause(ctx), errStalled) {
 			return errStalled
+		}
+		if errors.Is(err, storage.ErrTooLarge) {
+			return tooBig
 		}
 		return err
 	}

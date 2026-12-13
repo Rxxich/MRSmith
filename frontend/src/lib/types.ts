@@ -485,6 +485,8 @@ export interface Mirror {
   all?: boolean
   assets?: string[]
   intervalHours: number
+  /** Fields set over the manifest's own on every sync; null removes one. */
+  fields?: Record<string, unknown>
   baseUrl: string
   createdAt: string
   updatedAt: string
@@ -513,6 +515,7 @@ export interface MirrorInput {
   all: boolean
   assets: string[]
   intervalHours: number
+  fields?: Record<string, unknown>
   baseUrl: string
 }
 
@@ -523,4 +526,6 @@ export interface MirrorPreview {
   id: string
   version?: string
   files: MirrorFile[]
+  /** The manifest's top-level fields besides assets. */
+  fields?: string[]
 }

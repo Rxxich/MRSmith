@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { IconAlertTriangle, IconListDetails, IconPlus } from '@tabler/icons-react'
 import { api } from '../lib/api'
@@ -8,11 +9,22 @@ import { BehaviorTag, Empty, Loading, Notice } from '../ui/core'
 import { Temper } from '../ui/temper'
 import { EventList } from './parts'
 
+/** How many sets the overview shows before "show all". */
+const SHOWN_SETS = 8
+
+/** Sets in trouble first, then the ones updated most recently. */
+function byAttention(list: Ruleset[]) {
+  const trouble = (r: Ruleset) => (r.state.status === 'error' || r.retry?.nextAt || r.retry?.gaveUp ? 0 : 1)
+  const last = (r: Ruleset) => (r.state.lastRunAt ? new Date(r.state.lastRunAt).getTime() : 0)
+  return [...list].sort((a, b) => trouble(a) - trouble(b) || last(b) - last(a))
+}
+
 export function Overview() {
   useTitle('Обзор')
   useNow()
   const ov = useAsync(() => api.get<OverviewData>('overview'), [])
   const sets = useAsync(() => api.get<Ruleset[]>('rulesets'), [])
+  const [allSets, setAllSets] = useState(false)
   useInterval(() => {
     void ov.reload()
     void sets.reload()
@@ -22,6 +34,9 @@ export function Overview() {
   if (!ov.data || !sets.data) return <Loading />
   const o = ov.data
   const failing = sets.data.filter((r) => r.state.status === 'error' || r.state.error)
+  const sorted = byAttention(sets.data)
+  const shown = allSets ? sorted : sorted.slice(0, SHOWN_SETS)
+  const hidden = sorted.length - shown.length
 
   return (
     <div className="stack">
@@ -74,7 +89,10 @@ export function Overview() {
       <div className="grid-2 overview-grid">
         <section className="panel overview-sets">
           <div className="panel-head">
-            <h2>Наборы правил</h2>
+            <div>
+              <h2>Наборы правил</h2>
+              {sets.data.length > SHOWN_SETS && <p>Сначала с ошибками, затем недавно обновлённые</p>}
+            </div>
             <Link to="/rulesets" className="small">
               Все наборы
             </Link>
@@ -93,8 +111,8 @@ export function Overview() {
               нужном формате.
             </Empty>
           ) : (
-            <div className="rs-list overview-sets-list">
-              {sets.data.map((rs) => (
+            <div className="rs-list">
+              {shown.map((rs) => (
                 <Link key={rs.id} to={`/rulesets/${rs.id}`} className="rs-row compact">
                   <div className="truncate">
                     <div className="rs-name truncate">{rs.name}</div>
@@ -117,6 +135,11 @@ export function Overview() {
                   </div>
                 </Link>
               ))}
+              {sorted.length > SHOWN_SETS && (
+                <button type="button" className="rs-more" onClick={() => setAllSets((v) => !v)} aria-expanded={allSets}>
+                  {allSets ? 'Свернуть' : `Показать ещё ${count(hidden, ['набор', 'набора', 'наборов'])}`}
+                </button>
+              )}
             </div>
           )}
         </section>

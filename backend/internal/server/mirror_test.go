@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"mrsmith/internal/mirror"
 )
 
 // fakeSite serves a manifest, the files it lists and a single file behind
@@ -126,9 +128,11 @@ func TestMirrorManifest(t *testing.T) {
 	var p struct {
 		Kind, Version, ID string
 		Files             []struct{ Name, SHA256 string }
+		Fields            []string
 	}
 	json.Unmarshal(body, &p)
-	if r.StatusCode != 200 || p.Kind != "manifest" || p.Version != "v1.0.0" || len(p.Files) != 2 || p.Files[0].SHA256 == "" || p.ID == "" {
+	if r.StatusCode != 200 || p.Kind != "manifest" || p.Version != "v1.0.0" || len(p.Files) != 2 || p.Files[0].SHA256 == "" || p.ID == "" ||
+		strings.Join(p.Fields, ",") != "extra,signature,version" {
 		t.Fatalf("inspect: %d %s", r.StatusCode, body)
 	}
 	if r, body := e.do("POST", "/api/mirrors/inspect", map[string]any{"url": site.srv.URL + "/not-a-manifest.json"}, nil); r.StatusCode != 502 || !strings.Contains(string(body), "это не манифест") {
@@ -156,6 +160,16 @@ func TestMirrorManifest(t *testing.T) {
 	}
 	if r, _ := e.do("GET", "/f/mirror/app/v1.0.0/app-mac.dmg", nil, nil); r.StatusCode != 404 {
 		t.Fatalf("a file that was not picked = %d", r.StatusCode)
+	}
+	latest := func(name string) (int, string) {
+		r, got := e.do("GET", "/f/mirror/app/latest/"+name, nil, nil)
+		return r.StatusCode, string(got)
+	}
+	if code, got := latest("app-win.exe"); code != 200 || got != "windows build 1" {
+		t.Fatalf("latest link: %d %q", code, got)
+	}
+	if code, _ := latest("app-mac.dmg"); code != 404 {
+		t.Fatalf("latest link to a file that was not picked = %d", code)
 	}
 	manifest := func() map[string]any {
 		r, got := e.do("GET", "/f/mirror/app/manifest.json", nil, nil)
@@ -202,6 +216,33 @@ func TestMirrorManifest(t *testing.T) {
 	if m := manifest(); m["version"] != "v1.1.0" {
 		t.Fatalf("manifest version %v", m["version"])
 	}
+	// The latest/ link stays the same and leads to the new version.
+	if code, got := latest("app-win.exe"); code != 200 || got != "windows build 2" {
+		t.Fatalf("latest link after a new version: %d %q", code, got)
+	}
+
+	// Fields of one's own go over the original ones on every sync; null
+	// removes a field; the list of files is the panel's.
+	in["fields"] = map[string]any{"minVersion": "1.0.5", "signature": nil}
+	if r, body := e.do("PUT", "/api/mirrors/app", in, nil); r.StatusCode != 200 {
+		t.Fatalf("set fields: %d %s", r.StatusCode, body)
+	}
+	e.waitMirror("app")
+	if m := manifest(); m["minVersion"] != "1.0.5" || m["version"] != "v1.1.0" || m["signature"] != nil || len(m["assets"].([]any)) != 2 {
+		t.Fatalf("manifest with fields: %v", m)
+	}
+	in["fields"] = map[string]any{"assets": []any{}}
+	if r, _ := e.do("PUT", "/api/mirrors/app", in, nil); r.StatusCode != 400 {
+		t.Fatalf("fields with assets = %d", r.StatusCode)
+	}
+	delete(in, "fields")
+	if r, body := e.do("PUT", "/api/mirrors/app", in, nil); r.StatusCode != 200 {
+		t.Fatalf("clear fields: %d %s", r.StatusCode, body)
+	}
+	e.waitMirror("app")
+	if m := manifest(); m["minVersion"] != nil || m["signature"] != "SIG-v1.1.0" {
+		t.Fatalf("manifest after clearing fields: %v", m)
+	}
 
 	// A file that does not match its checksum is refused; the published
 	// manifest and files stay as they were.
@@ -218,6 +259,29 @@ func TestMirrorManifest(t *testing.T) {
 	}
 	if r, _ := e.do("GET", "/f/mirror/app/v1.2.0/app-win.exe", nil, nil); r.StatusCode != 404 {
 		t.Fatal("a file with a wrong checksum was published")
+	}
+
+	// A mirror cannot grow past its cap: a manifest that suddenly lists
+	// more than fits is refused and the published copy stays.
+	e.ms.MaxBytes = int64(len("windows build 2")) + 5
+	in["all"] = true
+	site.set("v1.3.0", map[string]string{"app-win.exe": "windows build 3", "app-mac.dmg": "mac build 3"})
+	site.mu.Lock()
+	site.badSum = ""
+	site.mu.Unlock()
+	e.do("PUT", "/api/mirrors/app", in, nil)
+	if st, _, msg := e.waitMirror("app"); st != "error" || !strings.Contains(msg, "выберите меньше файлов") {
+		t.Fatalf("over the cap: %s %s", st, msg)
+	}
+	if m := manifest(); m["version"] != "v1.1.0" {
+		t.Fatalf("an oversized sync replaced the manifest: %v", m["version"])
+	}
+	e.ms.MaxBytes = mirror.MaxMirror
+	in["all"] = false
+	site.set("v1.1.0", map[string]string{"app-win.exe": "windows build 2", "app-mac.dmg": "mac build 2"})
+	e.do("PUT", "/api/mirrors/app", in, nil)
+	if st, ver, msg := e.waitMirror("app"); st != "ok" || ver != "v1.1.0" {
+		t.Fatalf("back under the cap: %s %s %s", st, ver, msg)
 	}
 
 	// The change log on the overview tells about new versions and the

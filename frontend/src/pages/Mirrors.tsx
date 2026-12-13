@@ -6,12 +6,25 @@ import { api, errorText } from '../lib/api'
 import { count, dateTime, fileLink, fmtBytes, fmtInterval, publicBase, relTime } from '../lib/format'
 import { useAsync, useInterval, useNow, useTitle } from '../lib/hooks'
 import type { Mirror, MirrorFile, MirrorInput, MirrorPreview } from '../lib/types'
-import { Button, CopyButton, CopyField, Empty, Field, Input, Loading, Notice, Switch } from '../ui/core'
+import { Button, CopyButton, CopyField, Empty, Field, Input, Loading, Notice, Switch, Textarea } from '../ui/core'
 import { Modal, useOverlay } from '../ui/overlay'
 import { IntervalPicker } from '../ui/interval'
 
 const FILES: [string, string, string] = ['файл', 'файла', 'файлов']
 
+/** Reads the "own fields" box: empty is no fields, else a JSON object. */
+function parseFields(text: string): { fields?: Record<string, unknown>; error?: string } {
+  if (!text.trim()) return {}
+  let v: unknown
+  try {
+    v = JSON.parse(text)
+  } catch {
+    return { error: 'Это не JSON: проверьте кавычки и запятые' }
+  }
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return { error: 'Нужен объект в фигурных скобках, например { "minVersion": "1.2.0" }' }
+  if ('assets' in v) return { error: 'Список файлов assets ведёт панель, его менять нельзя' }
+  return { fields: v as Record<string, unknown> }
+}
 
 /** Which system a file is for, from its name. */
 function platform(name: string) {
@@ -205,6 +218,7 @@ function ManifestCard({ m, onEdit, onChanged }: { m: Mirror; onEdit: () => void;
   const files = st.files || []
   const mirrored = files.filter((f) => f.mirrored)
   const rest = files.filter((f) => !f.mirrored)
+  const own = Object.keys(m.fields || {})
 
   return (
     <section className="panel">
@@ -244,12 +258,20 @@ function ManifestCard({ m, onEdit, onChanged }: { m: Mirror; onEdit: () => void;
             <h3 className="mirror-sub">Ссылка на манифест</h3>
             <CopyField value={m.link} />
             <p className="small muted">
-              Копия манифеста, в которой ссылки на скачанные файлы ведут на ваш сервер. Остальные поля не тронуты, так что подпись манифеста,
-              если она есть, остаётся верной.
+              Копия манифеста, в которой ссылки на скачанные файлы ведут на ваш сервер.{' '}
+              {own.length ? `Свои поля: ${own.join(', ')}. Остальное как в оригинале.` : 'Остальные поля как в оригинале.'}
             </p>
           </div>
         )}
-        {mirrored.length > 0 && <MirrorTable files={mirrored} />}
+        {mirrored.length > 0 && (
+          <div className="stack-s">
+            <MirrorTable files={mirrored} latest={m.id} />
+            <p className="small muted">
+              Кнопка копирует постоянную ссылку вида …/mirror/{m.id}/latest/имя-файла. Она не меняется с выходом новых версий и всегда ведёт на
+              текущую.
+            </p>
+          </div>
+        )}
         {rest.length > 0 && (
           <details className="mirror-files">
             <summary>
@@ -263,7 +285,8 @@ function ManifestCard({ m, onEdit, onChanged }: { m: Mirror; onEdit: () => void;
   )
 }
 
-function MirrorTable({ files }: { files: MirrorFile[] }) {
+/** latest: the mirror's folder, to copy links that outlive the version. */
+function MirrorTable({ files, latest }: { files: MirrorFile[]; latest?: string }) {
   const me = useMe()
   return (
     <div className="table-wrap">
@@ -275,7 +298,14 @@ function MirrorTable({ files }: { files: MirrorFile[] }) {
               <td className="muted nowrap mirror-platform">{platform(f.name)}</td>
               <td className="num muted nowrap">{f.size ? fmtBytes(f.size) : '—'}</td>
               <td className="nowrap">{f.mirrored ? <span className="tag tag-ok">на сервере</span> : <span className="tag tag-muted">по исходной ссылке</span>}</td>
-              <td className="actions">{f.mirrored && f.key && <CopyButton text={fileLink(me, 'mirror', f.key)} label={`Скопировать ссылку на ${f.name}`} />}</td>
+              <td className="actions">
+                {f.mirrored && f.key && (
+                  <CopyButton
+                    text={fileLink(me, 'mirror', latest ? `${latest}/latest/${f.name}` : f.key)}
+                    label={latest ? `Скопировать постоянную ссылку на ${f.name}` : `Скопировать ссылку на ${f.name}`}
+                  />
+                )}
+              </td>
             </tr>
           ))}
         </tbody>
@@ -330,6 +360,9 @@ function MirrorForm({ mirror, onClose, onSaved }: { mirror: Mirror | 'new' | nul
   const [lookError, setLookError] = useState('')
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
+  const [fieldsText, setFieldsText] = useState('')
+  const [ownOpen, setOwnOpen] = useState(false)
+  const parsed = parseFields(fieldsText)
 
   const inspect = async (url: string, keep?: MirrorInput) => {
     if (!url.trim()) return
@@ -358,7 +391,12 @@ function MirrorForm({ mirror, onClose, onSaved }: { mirror: Mirror | 'new' | nul
     setPreview(null)
     if (mirror === 'new') {
       setForm(emptyInput())
+      setFieldsText('')
+      setOwnOpen(false)
     } else {
+      const own = mirror.fields && Object.keys(mirror.fields).length ? JSON.stringify(mirror.fields, null, 2) : ''
+      setFieldsText(own)
+      setOwnOpen(!!own)
       const f: MirrorInput = {
         id: mirror.id,
         name: mirror.name,
@@ -387,10 +425,14 @@ function MirrorForm({ mirror, onClose, onSaved }: { mirror: Mirror | 'new' | nul
       void inspect(form.url, editing ? form : undefined)
       return
     }
+    if (parsed.error) {
+      setError(`Свои поля манифеста: ${parsed.error.charAt(0).toLowerCase()}${parsed.error.slice(1)}`)
+      return
+    }
     setSaving(true)
     setError('')
     try {
-      const body = { ...form, kind, baseUrl: publicBase(me) }
+      const body = { ...form, kind, fields: kind === 'manifest' ? parsed.fields : undefined, baseUrl: publicBase(me) }
       if (editing) await api.put(`mirrors/${editing.id}`, body)
       else await api.post('mirrors', body)
       toast(editing ? 'Сохранено, проверяю ссылку' : 'Добавлено, файлы скачиваются')
@@ -499,6 +541,33 @@ function MirrorForm({ mirror, onClose, onSaved }: { mirror: Mirror | 'new' | nul
                 )}
                 <p className="small muted">Невыбранные файлы останутся в копии манифеста со своими исходными ссылками.</p>
               </div>
+            )}
+
+            {kind === 'manifest' && (
+              <details className="mirror-files mirror-own" open={ownOpen} onToggle={(e) => setOwnOpen(e.currentTarget.open)}>
+                <summary>Свои поля манифеста</summary>
+                <Field
+                  label="JSON-объект"
+                  error={fieldsText.trim() ? parsed.error : undefined}
+                  hint={
+                    <>
+                      Поля добавляются в копию манифеста или заменяют такие же поля оригинала, и так при каждом обновлении. Значение null удаляет
+                      поле.{preview?.fields?.length ? ` В оригинале есть: ${preview.fields.join(', ')}.` : ''} Если программа проверяет подпись
+                      манифеста, изменённая копия может её не пройти.
+                    </>
+                  }
+                >
+                  {(id) => (
+                    <Textarea
+                      id={id}
+                      rows={4}
+                      value={fieldsText}
+                      onChange={(e) => setFieldsText(e.target.value)}
+                      placeholder={'{\n  "minVersion": "1.2.0"\n}'}
+                    />
+                  )}
+                </Field>
+              </details>
             )}
           </>
         )}

@@ -178,7 +178,7 @@ func (s *Server) sendObject(w http.ResponseWriter, r *http.Request, o *storage.O
 		disposition = "inline"
 	}
 	h.Set("Content-Disposition", mime.FormatMediaType(disposition, map[string]string{"filename": o.Name()}))
-	http.ServeContent(w, r, o.Name(), o.UpdatedAt, f)
+	http.ServeContent(newIdleWriter(w), r, o.Name(), o.UpdatedAt, f)
 }
 
 func (s *Server) handleDeleteObjects(w http.ResponseWriter, r *http.Request) error {

@@ -155,6 +155,39 @@ func (w *statusWriter) Write(b []byte) (int, error) {
 
 func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
+// sendIdle is how long a file download may stall before the server gives
+// up on the client.
+const sendIdle = 2 * time.Minute
+
+// idleWriter replaces the fixed write deadline of a request with one that
+// moves forward while data flows: a slow client downloading a big file is
+// not cut off, a client that stopped reading still is.
+type idleWriter struct {
+	http.ResponseWriter
+	rc   *http.ResponseController
+	last time.Time
+}
+
+func newIdleWriter(w http.ResponseWriter) *idleWriter {
+	iw := &idleWriter{ResponseWriter: w, rc: http.NewResponseController(w)}
+	iw.extend(time.Now())
+	return iw
+}
+
+func (w *idleWriter) extend(now time.Time) {
+	_ = w.rc.SetWriteDeadline(now.Add(sendIdle))
+	w.last = now
+}
+
+func (w *idleWriter) Write(b []byte) (int, error) {
+	if now := time.Now(); now.Sub(w.last) > 5*time.Second {
+		w.extend(now)
+	}
+	return w.ResponseWriter.Write(b)
+}
+
+func (w *idleWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
 func (s *Server) withBase(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()

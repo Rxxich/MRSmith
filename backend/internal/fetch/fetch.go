@@ -330,9 +330,17 @@ var blocked = func() []netip.Prefix {
 	return out
 }()
 
+var nat64 = netip.MustParsePrefix("64:ff9b::/96")
+
 // IsPublicIP reports whether ip is routable on the public internet.
 func IsPublicIP(ip netip.Addr) bool {
 	ip = ip.Unmap()
+	// NAT64 (64:ff9b::/96) carries an IPv4 address in its last four bytes:
+	// on an IPv6-only server it leads wherever that address does.
+	if nat64.Contains(ip) {
+		b := ip.As16()
+		return IsPublicIP(netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]}))
+	}
 	if !ip.IsValid() || ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
 		ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() || ip.IsInterfaceLocalMulticast() {
 		return false

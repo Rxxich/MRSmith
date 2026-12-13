@@ -131,7 +131,7 @@ func (s *Server) handleDownloadBackup(w http.ResponseWriter, r *http.Request) er
 	h := w.Header()
 	h.Set("Content-Type", "application/zip")
 	h.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
-	http.ServeContent(w, r, name, info.ModTime(), f)
+	http.ServeContent(newIdleWriter(w), r, name, info.ModTime(), f)
 	return nil
 }
 
