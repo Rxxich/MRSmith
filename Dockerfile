@@ -10,7 +10,7 @@ COPY frontend/ ./
 # vite writes straight into the Go embed folder
 RUN mkdir -p /src/backend/internal/webui && npm run build
 
-FROM golang:1.26.11-alpine AS build
+FROM golang:1.26.12-alpine AS build
 WORKDIR /src/backend
 COPY backend/go.mod backend/go.sum ./
 RUN go mod download && go mod verify
