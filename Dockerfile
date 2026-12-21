@@ -19,9 +19,15 @@ COPY --from=web /src/backend/internal/webui/dist ./internal/webui/dist
 # the version comes from backend/internal/version/VERSION
 RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /out/mrsmith ./cmd/mrsmith \
  && mkdir -p /out/data
+# The node agent: the panel hands these builds out to the servers it manages.
+RUN for arch in amd64 arm64; do \
+      CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -ldflags "-s -w" \
+        -o /out/agent/mrsmith-agent-linux-$arch ./cmd/mrsmith-agent || exit 1; \
+    done
 
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=build /out/mrsmith /usr/local/bin/mrsmith
+COPY --from=build /out/agent /usr/local/share/mrsmith/agent
 COPY --from=build --chown=65532:65532 /out/data /data
 USER 65532:65532
 ENV MRSMITH_DATA_DIR=/data \

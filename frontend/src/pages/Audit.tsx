@@ -1,13 +1,26 @@
 import { type ReactNode, useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
-import { IconBox, IconCircleCheck, IconListDetails, IconSearch, IconStethoscope, IconWand } from '@tabler/icons-react'
+import { IconBox, IconCircleCheck, IconListDetails, IconScissors, IconSearch, IconStethoscope, IconTrash, IconWand } from '@tabler/icons-react'
 import { api, errorText } from '../lib/api'
 import { RULES, count, fmtBytes, fmtNum } from '../lib/format'
 import { useAsync, useDebounced, useTitle } from '../lib/hooks'
-import type { AuditCandidate, AuditFinding, AuditFixResult, AuditKind, AuditProvider, AuditReport, IPInfo, LookupHit, LookupMatch, LookupResult } from '../lib/types'
+import type {
+  AuditCandidate,
+  AuditFinding,
+  AuditFixResult,
+  AuditKind,
+  AuditProvider,
+  AuditReport,
+  ExcludeMode,
+  IPInfo,
+  LookupHit,
+  LookupMatch,
+  LookupResult,
+} from '../lib/types'
 import { Button, Empty, Input, Loading, Notice, RuleText, SearchBox, Segmented, Select } from '../ui/core'
 import { useOverlay } from '../ui/overlay'
 import { NetworkFacts, looksLikeNetwork } from '../ui/ipinfo'
+import { ExcludeDialog } from './ExcludeDialog'
 
 const KIND_LABEL: Record<AuditKind, string> = {
   same: 'одинаковое',
@@ -61,12 +74,33 @@ const REL_LABEL: Record<LookupMatch['relation'], string> = {
   text: 'совпадает текст',
 }
 
+/** Prefix length of a network or a single address. */
+function prefixBits(v: string): number {
+  const slash = v.indexOf('/')
+  if (slash >= 0) return Number(v.slice(slash + 1))
+  return v.includes(':') ? 128 : 32
+}
+
+/** The address searched for, written as a network. */
+function asNetwork(v: string): string {
+  return v.includes('/') ? v : v + (v.includes(':') ? '/128' : '/32')
+}
+
+interface Excluding {
+  id: string
+  rule: string
+  mode: ExcludeMode
+}
+
 function Lookup() {
+  const { toast, confirm } = useOverlay()
   const [params, setParams] = useSearchParams()
   const [q, setQ] = useState(params.get('q') || '')
   const [res, setRes] = useState<LookupResult | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [excluding, setExcluding] = useState<Excluding | null>(null)
+  const [removing, setRemoving] = useState('')
 
   const search = async (query: string) => {
     if (!query.trim()) return
@@ -86,6 +120,42 @@ function Lookup() {
     if (params.get('q')) void search(params.get('q')!)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  // A rule set takes an exclusion (with a preview); a file loses the line.
+  const act = async (hit: LookupHit, m: LookupMatch) => {
+    if (!res) return
+    if (hit.kind === 'ruleset') {
+      const id = hit.id.slice(3)
+      if (res.mode === 'ip' && m.relation === 'match' && prefixBits(m.rule) < prefixBits(res.query)) {
+        setExcluding({ id, rule: asNetwork(res.query), mode: 'cut' })
+      } else {
+        setExcluding({ id, rule: m.rule, mode: 'exact' })
+      }
+      return
+    }
+    const ok = await confirm({
+      title: 'Убрать правило из файла?',
+      body: (
+        <span>
+          Строка <span className="mono">{m.rule}</span> удалится из файла <span className="mono">{hit.detail}</span>. Файл перезапишется в своём
+          формате, вернуть строку можно только вручную.
+        </span>
+      ),
+      confirm: 'Убрать',
+      danger: true,
+    })
+    if (!ok) return
+    setRemoving(hit.id + '\n' + m.rule)
+    try {
+      await api.post<AuditFixResult>('audit/lookup/remove', { provider: hit.id, rule: m.rule })
+      toast(`${m.rule} убрано из ${hit.detail}`)
+      await search(res.query)
+    } catch (e) {
+      toast(errorText(e), 'error')
+    } finally {
+      setRemoving('')
+    }
+  }
 
   const own = res?.hits.filter((h) => !h.system) || []
   const sources = res?.hits.filter((h) => h.system) || []
@@ -125,12 +195,14 @@ function Lookup() {
               ? `«${res.query}» встречается в тексте правил: ${count(own.length, ['место', 'места', 'мест'])} из ${res.checked} проверенных.`
               : firing
                 ? `На «${res.query}» срабатывают правила в ${count(firing, ['месте', 'местах', 'местах'])} из ${res.checked} проверенных.`
-                : `Правил, которые срабатывают на «${res.query}», нет — есть только вложенные.`}
-            {firing > 1 && ' mihomo применит то, что стоит выше в списке rules, — остальные копии лишние.'}
+                : own.length === 0
+                  ? `В наборах и файлах правил «${res.query}» нет: он остался только в скачанных источниках наборов.`
+                  : `Правил, которые срабатывают на «${res.query}», нет — есть только вложенные.`}
+            {firing > 1 && ' mihomo применит то, что стоит выше в списке rules, — остальные копии лишние, их можно убрать кнопкой у правила.'}
           </p>
           <div className="hits">
             {own.map((h) => (
-              <Hit key={h.id} hit={h} />
+              <Hit key={h.id} hit={h} query={res.query} mode={res.mode} removing={removing} onAct={act} />
             ))}
           </div>
           {sources.length > 0 && (
@@ -138,13 +210,23 @@ function Lookup() {
               <summary className="small muted">Ещё в скачанных и загруженных источниках наборов: {sources.length}</summary>
               <div className="hits">
                 {sources.map((h) => (
-                  <Hit key={h.id} hit={h} />
+                  <Hit key={h.id} hit={h} query={res.query} mode={res.mode} removing={removing} onAct={act} />
                 ))}
               </div>
             </details>
           )}
         </>
       )}
+      <ExcludeDialog
+        rs={{ id: excluding?.id || '' }}
+        rule={excluding?.rule || null}
+        initialMode={excluding?.mode}
+        onClose={() => setExcluding(null)}
+        onDone={() => {
+          setExcluding(null)
+          if (res) void search(res.query)
+        }}
+      />
     </div>
   )
 }
@@ -166,7 +248,15 @@ function IPAbout({ query }: { query: string }) {
   )
 }
 
-function Hit({ hit }: { hit: LookupHit }) {
+interface HitProps {
+  hit: LookupHit
+  query: string
+  mode: LookupResult['mode']
+  removing: string
+  onAct: (hit: LookupHit, m: LookupMatch) => void
+}
+
+function Hit({ hit, query, mode, removing, onAct }: HitProps) {
   const bucket = hit.detail.split('/')[0]
   const folder = hit.detail.slice(bucket.length + 1).split('/').slice(0, -1).join('/')
   return (
@@ -188,12 +278,36 @@ function Hit({ hit }: { hit: LookupHit }) {
             <span className="mono truncate">
               <RuleText rule={m.rule} />
             </span>
-            <span className={m.relation === 'match' ? 'tag tag-domain' : 'tag tag-muted'}>{REL_LABEL[m.relation]}</span>
+            <span className="hit-match-end">
+              <span className={m.relation === 'match' ? 'tag tag-domain' : 'tag tag-muted'}>{REL_LABEL[m.relation]}</span>
+              {!hit.system && <MatchAction hit={hit} m={m} query={query} mode={mode} busy={removing === hit.id + '\n' + m.rule} onAct={onAct} />}
+            </span>
           </div>
         ))}
         {hit.more > 0 && <span className="small muted">и ещё {fmtNum(hit.more)}</span>}
       </div>
     </section>
+  )
+}
+
+function MatchAction({ hit, m, query, mode, busy, onAct }: Omit<HitProps, 'removing'> & { m: LookupMatch; busy: boolean }) {
+  const cut = hit.kind === 'ruleset' && mode === 'ip' && m.relation === 'match' && prefixBits(m.rule) < prefixBits(query)
+  const title = cut
+    ? `Вырезать ${asNetwork(query)} из ${m.rule} в наборе «${hit.name}»`
+    : hit.kind === 'ruleset'
+      ? `Исключить ${m.rule} из набора «${hit.name}»`
+      : `Убрать ${m.rule} из файла ${hit.detail}`
+  return (
+    <Button
+      size="sm"
+      variant="ghost"
+      iconOnly
+      busy={busy}
+      icon={cut ? <IconScissors size={15} /> : <IconTrash size={15} />}
+      title={title}
+      aria-label={title}
+      onClick={() => onAct(hit, m)}
+    />
   )
 }
 

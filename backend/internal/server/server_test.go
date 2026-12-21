@@ -3,10 +3,16 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha1"
+	"encoding/base32"
+	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"mime/multipart"
+	"mrsmith/internal/guard"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -23,15 +29,19 @@ import (
 	"mrsmith/internal/auth"
 	"mrsmith/internal/backup"
 	"mrsmith/internal/catalog"
+	"mrsmith/internal/certs"
 	"mrsmith/internal/config"
 	"mrsmith/internal/downloads"
 	"mrsmith/internal/fetch"
 	"mrsmith/internal/ipinfo"
 	"mrsmith/internal/mirror"
+	"mrsmith/internal/nodes"
 	"mrsmith/internal/rules"
 	"mrsmith/internal/rulesets"
+	"mrsmith/internal/secret"
 	"mrsmith/internal/storage"
 	"mrsmith/internal/store"
+	"mrsmith/internal/telemetry"
 )
 
 type env struct {
@@ -107,8 +117,29 @@ func newEnv(t *testing.T, panel string) *env {
 	ipi.Settings = func() ipinfo.Settings { return ipinfo.Settings{} } // nothing to download in tests
 	t.Cleanup(ipi.Close)
 	ui := fstest.MapFS{"index.html": {Data: []byte(`<html><head><base href="/"></head></html>`)}, "assets/app.js": {Data: []byte("x")}}
-	s, err := New(Deps{Config: cfg, Auth: a, Rulesets: mgr, Storage: st, Fetch: f, Audit: audit.New(mgr, st, cfg.MaxFetchBytes),
-		Downloads: downloads.New(db, mgr, st, log), Backups: bk, Mirrors: ms, IPInfo: ipi, Catalog: catalog.New(f, "", log), Log: log, Version: "test", UI: ui, Ctx: context.Background()})
+	cfg.AgentDir = dir + "/agent"
+	box, err := secret.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ns, err := nodes.New(db, box, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs := certs.New(db, box, log, certs.Options{Obtain: fakeObtain})
+	tm, err := telemetry.Open(dir+"/telemetry.db", 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { tm.Close() })
+	cs.NodeExists = func(id string) bool { _, err := ns.Get(id); return err == nil }
+	gs, err := guard.New(db, f, dir+"/blocklists", log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := New(Deps{Config: cfg, DB: db, Auth: a, Rulesets: mgr, Storage: st, Fetch: f, Audit: audit.New(mgr, st, cfg.MaxFetchBytes),
+		Downloads: downloads.New(db, mgr, st, log), Backups: bk, Mirrors: ms, IPInfo: ipi, Catalog: catalog.New(f, "", log), Nodes: ns, Certs: cs, Guard: gs, Telemetry: tm,
+		Log: log, Version: "test", UI: ui, Ctx: context.Background()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -709,6 +740,27 @@ func TestLookup(t *testing.T) {
 	if got := get("example"); !strings.Contains(got, `"mode":"text"`) || !strings.Contains(got, "example.org") {
 		t.Fatalf("lookup text: %s", got)
 	}
+
+	// a stored file loses the rule; rule sets and unknown rules are refused
+	remove := func(provider, rule string) (int, string) {
+		r, b := e.do("POST", "/api/audit/lookup/remove", map[string]string{"provider": provider, "rule": rule}, nil)
+		return r.StatusCode, string(b)
+	}
+	if code, b := remove("obj:rules/list.txt", "10.1.2.0/24"); code != 200 || !strings.Contains(b, `"removed":1`) {
+		t.Fatalf("remove from file: %d %s", code, b)
+	}
+	if got := get("10.1.2.3"); strings.Contains(got, "10.1.2.0/24") || !strings.Contains(got, "10.0.0.0/8") {
+		t.Fatalf("lookup after remove: %s", got)
+	}
+	if code, b := remove("obj:rules/list.txt", "10.1.2.0/24"); code != 400 {
+		t.Fatalf("second remove: %d %s", code, b)
+	}
+	if code, _ := remove("rs:"+strings.Repeat("a", 32), "10.0.0.0/8"); code != 400 {
+		t.Fatalf("remove from a rule set must go through exclusions: %d", code)
+	}
+	if code, _ := remove("obj:nope/list.txt", "+.tv"); code != 404 {
+		t.Fatalf("unknown bucket: %d", code)
+	}
 }
 
 func TestDownloadsBucketLifecycle(t *testing.T) {
@@ -796,5 +848,68 @@ func TestDownloadsBucketLifecycle(t *testing.T) {
 	_, b = e.do("GET", "/api/buckets/rule-sources/list", nil, nil)
 	if strings.Contains(string(b), up.Key) {
 		t.Fatalf("unused upload kept: %s", b)
+	}
+}
+
+// totpNow computes a sign-in code the way an authenticator app does.
+func totpNow(secret string) string {
+	raw, _ := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(secret)
+	var msg [8]byte
+	binary.BigEndian.PutUint64(msg[:], uint64(time.Now().Unix()/30))
+	m := hmac.New(sha1.New, raw)
+	m.Write(msg[:])
+	sum := m.Sum(nil)
+	off := sum[len(sum)-1] & 0x0f
+	return fmt.Sprintf("%06d", (binary.BigEndian.Uint32(sum[off:off+4])&0x7fffffff)%1000000)
+}
+
+func TestLoginWithCode(t *testing.T) {
+	e := newEnv(t, "/")
+	e.login("/")
+	_, b := e.do("POST", "/api/auth/totp/setup", nil, nil)
+	var setup struct {
+		Secret, QR string
+		Size       int
+	}
+	json.Unmarshal(b, &setup)
+	if setup.Secret == "" || setup.Size == 0 || !strings.HasPrefix(setup.QR, "M") {
+		t.Fatalf("setup: %s", b)
+	}
+	r, b := e.do("POST", "/api/auth/totp/enable", map[string]string{"code": totpNow(setup.Secret)}, nil)
+	var en struct{ Recovery []string }
+	json.Unmarshal(b, &en)
+	if r.StatusCode != 200 || len(en.Recovery) != 10 {
+		t.Fatalf("enable: %d %s", r.StatusCode, b)
+	}
+	if _, b := e.do("GET", "/api/auth/me", nil, nil); !strings.Contains(string(b), `"totp":true`) || !strings.Contains(string(b), `"recoveryLeft":10`) {
+		t.Fatalf("me: %s", b)
+	}
+
+	creds := e.creds()
+	r, b = e.do("POST", "/api/auth/login", creds, nil)
+	if r.StatusCode != 401 || !strings.Contains(string(b), `"code":"totp_required"`) {
+		t.Fatalf("login without a code: %d %s", r.StatusCode, b)
+	}
+	creds["code"] = "000000"
+	if r, b := e.do("POST", "/api/auth/login", creds, nil); r.StatusCode != 401 || !strings.Contains(string(b), `"code":"totp_bad"`) {
+		t.Fatalf("bad code: %d %s", r.StatusCode, b)
+	}
+	creds["code"] = en.Recovery[3]
+	r, b = e.do("POST", "/api/auth/login", creds, nil)
+	if r.StatusCode != 200 {
+		t.Fatalf("recovery code: %d %s", r.StatusCode, b)
+	}
+	var me struct{ CSRF string }
+	json.Unmarshal(b, &me)
+	e.csrf = me.CSRF
+	if r, _ := e.do("POST", "/api/auth/totp/disable", map[string]string{"password": "wrong"}, nil); r.StatusCode != 400 {
+		t.Fatalf("disable with a wrong password = %d", r.StatusCode)
+	}
+	if r, b := e.do("POST", "/api/auth/totp/disable", map[string]string{"password": creds["password"]}, nil); r.StatusCode != 204 {
+		t.Fatalf("disable: %d %s", r.StatusCode, b)
+	}
+	delete(creds, "code")
+	if r, _ := e.do("POST", "/api/auth/login", creds, nil); r.StatusCode != 200 {
+		t.Fatalf("login after turning off: %d", r.StatusCode)
 	}
 }

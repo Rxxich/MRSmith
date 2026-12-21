@@ -106,3 +106,16 @@ func (l *limiter) sweep(now time.Time) {
 		}
 	}
 }
+
+// Limiter blocks a client IP after repeated failures with some other secret,
+// such as a node enrollment code.
+type Limiter struct{ l *limiter }
+
+func NewLimiter(maxFails int, window, baseLock, maxLock time.Duration) *Limiter {
+	return &Limiter{newLimiter(maxFails, window, baseLock, maxLock)}
+}
+
+// Blocked returns how long ip stays blocked, or 0.
+func (x *Limiter) Blocked(ip string) time.Duration { return x.l.blocked(ipKey(ip), time.Now()) }
+func (x *Limiter) Fail(ip string)                  { x.l.fail(ipKey(ip), time.Now()) }
+func (x *Limiter) Success(ip string)               { x.l.success(ipKey(ip)) }

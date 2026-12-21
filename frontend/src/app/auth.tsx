@@ -5,7 +5,7 @@ import type { Me } from '../lib/types'
 interface AuthState {
   me: Me | null
   ready: boolean
-  login: (username: string, password: string) => Promise<void>
+  login: (username: string, password: string, code?: string) => Promise<void>
   logout: () => Promise<void>
   refresh: () => Promise<void>
 }
@@ -31,8 +31,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [accept])
 
   const login = useCallback(
-    async (username: string, password: string) => {
-      accept(await api.post<Me>('auth/login', { username, password }))
+    async (username: string, password: string, code?: string) => {
+      accept(await api.post<Me>('auth/login', { username, password, code: code || '' }))
     },
     [accept],
   )

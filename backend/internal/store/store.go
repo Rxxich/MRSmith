@@ -14,16 +14,28 @@ import (
 )
 
 var (
-	Users     = []byte("users")
-	Sessions  = []byte("sessions")
-	Rulesets  = []byte("rulesets")
-	Buckets   = []byte("buckets")
-	Objects   = []byte("objects")
-	Events    = []byte("events")
-	Meta      = []byte("meta")
-	Access    = []byte("access")
-	Mirrors   = []byte("mirrors")
-	allTables = [][]byte{Users, Sessions, Rulesets, Buckets, Objects, Events, Meta, Access, Mirrors}
+	Users    = []byte("users")
+	Sessions = []byte("sessions")
+	Rulesets = []byte("rulesets")
+	Buckets  = []byte("buckets")
+	Objects  = []byte("objects")
+	Events   = []byte("events")
+	Meta     = []byte("meta")
+	Access   = []byte("access")
+	Mirrors  = []byte("mirrors")
+	// Nodes are servers with the agent; NodeCodes are one-time enrollment
+	// codes; Secrets hold encrypted settings. None of them go into backups.
+	Nodes     = []byte("nodes")
+	NodeCodes = []byte("node_codes")
+	Secrets   = []byte("secrets")
+	// DNSAccounts hold DNS API credentials (sealed); Certs the certificates
+	// with their keys (sealed). Not in backups either.
+	DNSAccounts = []byte("dns_accounts")
+	Certs       = []byte("certs")
+	// NodeJobs are installs, restarts and updates sent to node agents (the
+	// SECRET_KEY in an install is sealed). Not in backups.
+	NodeJobs  = []byte("node_jobs")
+	allTables = [][]byte{Users, Sessions, Rulesets, Buckets, Objects, Events, Meta, Access, Mirrors, Nodes, NodeCodes, Secrets, DNSAccounts, Certs, NodeJobs}
 )
 
 // Counter tracks how often a published file was fetched.

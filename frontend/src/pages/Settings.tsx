@@ -9,6 +9,7 @@ import { Button, Field, Input, Loading, Notice, Switch } from '../ui/core'
 import { useOverlay } from '../ui/overlay'
 import { BackupsPanel } from './Backups'
 import { IPInfoPanel } from '../ui/ipinfo'
+import { TOTPPanel } from './TOTPPanel'
 
 export function Settings() {
   useTitle('Настройки')
@@ -24,6 +25,7 @@ export function Settings() {
       <div className="grid-2">
         <div className="stack">
           <PasswordForm />
+          <TOTPPanel />
           <UsernameForm />
         </div>
         <div className="stack">

@@ -1,7 +1,9 @@
 package audit
 
 import (
+	"context"
 	"net/netip"
+	"path"
 	"regexp"
 	"sort"
 	"strings"
@@ -197,4 +199,35 @@ func hostRules(host string) []string {
 		}
 	}
 	return out
+}
+
+// RemoveFromFile deletes one rule found by Lookup from a stored rule file.
+// Rule sets are not changed here: they take an exclusion through the rule
+// set API, which also shows what changes before applying.
+func (s *Service) RemoveFromFile(ctx context.Context, id, rule string) (FixResult, error) {
+	rest, isObj := strings.CutPrefix(id, "obj:")
+	bucket, key, ok := strings.Cut(rest, "/")
+	rule = strings.TrimSpace(rule)
+	if !isObj || !ok || bucket == "" || key == "" || rule == "" {
+		return FixResult{}, apperr.Bad("неизвестный файл или пустое правило")
+	}
+	b, err := s.st.Bucket(bucket)
+	if err != nil {
+		return FixResult{}, err
+	}
+	if b.System || b.Managed {
+		return FixResult{}, apperr.Bad("этот файл панель скачивает сама, и правка пропадёт при обновлении: исключите правило в наборе")
+	}
+	prov := Provider{
+		Candidate: Candidate{ID: id, Kind: ProviderObject, Name: path.Base(key), Detail: bucket + "/" + key},
+		bucket:    bucket, key: key,
+	}
+	res := s.applyTo(ctx, prov, []string{rule}, [2]bool{})[0]
+	if res.Error != "" {
+		return res, apperr.Bad("%s", res.Error)
+	}
+	if res.Removed == 0 {
+		return res, apperr.Bad("в файле нет правила %s", rule)
+	}
+	return res, nil
 }

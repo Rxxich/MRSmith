@@ -6,10 +6,11 @@ import {
   type TextareaHTMLAttributes,
   forwardRef,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
 } from 'react'
-import { IconAlertTriangle, IconCheck, IconCopy, IconInfoCircle, IconLoader2, IconSearch, IconX } from '@tabler/icons-react'
+import { IconAlertTriangle, IconCheck, IconChevronLeft, IconChevronRight, IconCopy, IconInfoCircle, IconLoader2, IconSearch, IconX } from '@tabler/icons-react'
 import type { Behavior, Status } from '../lib/types'
 
 type Variant = 'primary' | 'secondary' | 'ghost' | 'danger'
@@ -150,8 +151,38 @@ interface SegmentedProps<T extends string> {
 }
 
 export function Segmented<T extends string>({ value, options, onChange, label }: SegmentedProps<T>) {
+  // A thumb under the chosen button slides to the next choice.
+  const box = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const el = box.current
+    if (!el) return
+    const place = () => {
+      const on = el.querySelector<HTMLElement>('button[aria-pressed="true"]')
+      // Not laid out yet (a dialog still closed, a hidden tab): no thumb,
+      // the button shows its own background until it can be measured.
+      if (!on || !on.offsetWidth) {
+        el.style.removeProperty('--thumb-w')
+        return
+      }
+      // The first time it is measured the thumb appears in place; it only
+      // slides from one choice to another.
+      if (!el.style.getPropertyValue('--thumb-w')) {
+        el.style.setProperty('--thumb-t', '0s')
+        requestAnimationFrame(() => requestAnimationFrame(() => el.style.removeProperty('--thumb-t')))
+      }
+      el.style.setProperty('--thumb-x', `${on.offsetLeft}px`)
+      el.style.setProperty('--thumb-y', `${on.offsetTop}px`)
+      el.style.setProperty('--thumb-w', `${on.offsetWidth}px`)
+      el.style.setProperty('--thumb-h', `${on.offsetHeight}px`)
+    }
+    place()
+    if (typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(place)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [value, options.length])
   return (
-    <div className="segmented" role="group" aria-label={label}>
+    <div className="segmented" role="group" aria-label={label} ref={box}>
       {options.map((o) => (
         <button key={o.value} type="button" aria-pressed={o.value === value} onClick={() => onChange(o.value)}>
           {o.icon}
@@ -159,6 +190,42 @@ export function Segmented<T extends string>({ value, options, onChange, label }:
         </button>
       ))}
     </div>
+  )
+}
+
+/** Pages of a long list: back, «стр. N из M», forward, with the rows shown. */
+export function Pager({ page, size, total, onPage }: { page: number; size: number; total: number; onPage: (p: number) => void }) {
+  const pages = Math.max(1, Math.ceil(total / size))
+  if (pages <= 1) return null
+  const from = page * size + 1
+  const to = Math.min(total, (page + 1) * size)
+  return (
+    <nav className="pager" aria-label="Страницы">
+      <span className="small muted tnum">
+        {from}–{to} из {total.toLocaleString('ru-RU')}
+      </span>
+      <span className="pager-nav">
+        <Button size="sm" variant="ghost" iconOnly aria-label="В начало" disabled={page === 0} onClick={() => onPage(0)}>
+          «
+        </Button>
+        <Button size="sm" variant="ghost" iconOnly icon={<IconChevronLeft size={16} />} aria-label="Назад" disabled={page === 0} onClick={() => onPage(page - 1)} />
+        <span className="small tnum pager-at">
+          {page + 1} / {pages}
+        </span>
+        <Button
+          size="sm"
+          variant="ghost"
+          iconOnly
+          icon={<IconChevronRight size={16} />}
+          aria-label="Вперёд"
+          disabled={page >= pages - 1}
+          onClick={() => onPage(page + 1)}
+        />
+        <Button size="sm" variant="ghost" iconOnly aria-label="В конец" disabled={page >= pages - 1} onClick={() => onPage(pages - 1)}>
+          »
+        </Button>
+      </span>
+    </nav>
   )
 }
 

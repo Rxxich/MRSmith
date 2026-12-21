@@ -1,0 +1,115 @@
+// Command mrsmith-agent runs on a node and reports to the MRSmith panel.
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"log/slog"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"mrsmith/internal/agent"
+	"mrsmith/internal/nodeproto"
+	"mrsmith/internal/version"
+)
+
+const usage = `mrsmith-agent — агент MRSmith для нод.
+
+  mrsmith-agent enroll --panel https://панель --code КОД [--mode manage|observe]
+  mrsmith-agent run       работать (так запускает systemd)
+  mrsmith-agent status    к какой панели подключён
+  mrsmith-agent version
+`
+
+func main() {
+	if len(os.Args) < 2 {
+		fmt.Fprint(os.Stderr, usage)
+		os.Exit(2)
+	}
+	var err error
+	switch os.Args[1] {
+	case "enroll":
+		err = enroll(os.Args[2:])
+	case "run":
+		err = run(os.Args[2:])
+	case "status":
+		err = status(os.Args[2:])
+	case "version", "--version", "-v":
+		fmt.Println(version.Version)
+	case "help", "--help", "-h":
+		fmt.Print(usage)
+	default:
+		fmt.Fprint(os.Stderr, usage)
+		os.Exit(2)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "Ошибка:", err)
+		os.Exit(1)
+	}
+}
+
+func enroll(args []string) error {
+	fs := flag.NewFlagSet("enroll", flag.ExitOnError)
+	panel := fs.String("panel", "", "адрес панели")
+	code := fs.String("code", "", "одноразовый код из панели")
+	mode := fs.String("mode", nodeproto.ModeManage, "manage — панель может настраивать сервер, observe — только наблюдение")
+	conf := fs.String("config", agent.DefaultConfig, "файл настроек")
+	_ = fs.Parse(args)
+	base, err := agent.CheckPanel(*panel)
+	if err != nil {
+		return err
+	}
+	if *mode != nodeproto.ModeManage && *mode != nodeproto.ModeObserve {
+		return fmt.Errorf("режим: manage или observe")
+	}
+	col := &agent.Collector{Mode: *mode}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	res, err := agent.NewClient(base, "").Enroll(ctx, *code, col.Info())
+	if err != nil {
+		return err
+	}
+	cfg := &agent.Config{Panel: base, NodeID: res.NodeID, Token: res.Token, Mode: *mode}
+	if err := cfg.Save(*conf); err != nil {
+		return err
+	}
+	fmt.Println("Нода подключена к", base)
+	return nil
+}
+
+func run(args []string) error {
+	fs := flag.NewFlagSet("run", flag.ExitOnError)
+	conf := fs.String("config", agent.DefaultConfig, "файл настроек")
+	_ = fs.Parse(args)
+	cfg, err := agent.LoadConfig(*conf)
+	if err != nil {
+		return err
+	}
+	// journald adds its own time stamps.
+	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{
+		ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
+			if a.Key == slog.TimeKey {
+				return slog.Attr{}
+			}
+			return a
+		},
+	}))
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return agent.New(cfg, log).Run(ctx)
+}
+
+func status(args []string) error {
+	fs := flag.NewFlagSet("status", flag.ExitOnError)
+	conf := fs.String("config", agent.DefaultConfig, "файл настроек")
+	_ = fs.Parse(args)
+	cfg, err := agent.LoadConfig(*conf)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Панель: %s\nНода:   %s\nРежим:  %s\nВерсия: %s\n", cfg.Panel, cfg.NodeID, cfg.Mode, version.Version)
+	return nil
+}

@@ -1,0 +1,78 @@
+package agent
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func TestParseXray(t *testing.T) {
+	cases := []struct {
+		line string
+		want xrayLine
+		ok   bool
+	}{
+		{"2026/12/16 10:00:01.123456 from 1.2.3.4:5555 accepted tcp:www.x.com:443 [VLESS_TCP >> DIRECT] email: 101", xrayLine{IP: "1.2.3.4", Accepted: true, Host: "www.x.com", User: "101"}, true},
+		{"2026/12/16 10:00:02.000001 from tcp:5.6.7.8:6000 accepted udp:8.8.8.8:53 [IN -> BLOCK] email: 102", xrayLine{IP: "5.6.7.8", Accepted: true, Host: "8.8.8.8", User: "102"}, true},
+		{"2026/12/16 10:00:03.000001 from [2a00:1640::5]:7000 accepted tcp:[2001:db8::1]:443 [IN ==> OUT] email: 103", xrayLine{IP: "2a00:1640::5", Accepted: true, Host: "2001:db8::1", User: "103"}, true},
+		{"2026/12/16 10:00:04.000001 from [::ffff:9.9.9.9]:7000 accepted tcp:API.Telegram.org:443 [IN >> DIRECT] email: 104", xrayLine{IP: "9.9.9.9", Accepted: true, Host: "api.telegram.org", User: "104"}, true},
+		{"2026/12/16 10:00:05.000001 from 4.4.4.4:1111 rejected  proxy/vless/encoding: invalid request user id", xrayLine{IP: "4.4.4.4"}, true},
+		{"2026/12/16 10:00:06.000001 from 1.2.3.4:5555 accepted tcp:example.org:80 [DIRECT]", xrayLine{IP: "1.2.3.4", Accepted: true, Host: "example.org"}, true},
+		{"2026/12/16 10:00:07.000001 from 1.2.3.4:5555 accepted tcp:example.org [IN >> DIRECT] email: user@mail", xrayLine{IP: "1.2.3.4", Accepted: true, Host: "example.org", User: "user@mail"}, true},
+		{"2026/01/28 12:00:00 [Info] app/proxyman/inbound: [user1@example.com] 192.168.1.100:54321 accepted tcp:example.com:443", xrayLine{}, false},
+		{"garbage", xrayLine{}, false},
+	}
+	for _, c := range cases {
+		got, ok := parseXray(c.line)
+		if ok != c.ok || got != c.want {
+			t.Errorf("%s\n got %+v %v\nwant %+v %v", c.line, got, ok, c.want, c.ok)
+		}
+	}
+}
+
+func TestXrayTailAndWindows(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "access.log")
+	os.WriteFile(path, []byte("2026/12/16 10:00:00.1 from 9.9.9.9:1 accepted tcp:old.com:443 email: 1\n"), 0o644)
+	now := time.Date(2026, 12, 16, 10, 1, 0, 0, time.UTC)
+	x := &xrayLogs{access: &tailer{path: path}, now: func() time.Time { return now }}
+	defer x.access.close()
+	x.access.poll(x.line) // starts at the end: the old line is not counted
+
+	f, _ := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o644)
+	f.WriteString("2026/12/16 10:01:00.1 from 1.2.3.4:5 accepted tcp:x.com:443 [A >> B] email: 101\n")
+	f.WriteString("2026/12/16 10:01:00.2 from 1.2.3.4:6 accepted tcp:x.com:443 [A >> B] email: 101\n")
+	f.WriteString("2026/12/16 10:01:00.3 from 4.4.4.4:6 rejected  invalid user\n")
+	f.WriteString("2026/12/16 10:01:00.4 from 5.5.5.5:7 accepted tcp:y.com:443 [A >> B] email: 10")
+	f.Close()
+	x.access.poll(x.line)
+	if w, _ := x.take(); len(w) != 0 {
+		t.Fatal("an unfinished window was handed out")
+	}
+
+	// copytruncate: the file starts over
+	os.WriteFile(path, []byte("2026/12/16 10:02:00.1 from 5.5.5.5:7 accepted tcp:y.com:443 [A >> B] email: 102\n"), 0o644)
+	x.access.poll(x.line)
+
+	now = now.Add(5 * time.Minute)
+	w, _ := x.take()
+	if len(w) != 1 {
+		t.Fatalf("windows: %+v", w)
+	}
+	got := map[string]int{}
+	for _, c := range w[0].Conns {
+		got[c.User+"@"+c.IP] = c.N
+	}
+	for _, d := range w[0].Dests {
+		got[d.User+">"+d.Host] = d.N
+	}
+	if got["101@1.2.3.4"] != 2 || got["101>x.com"] != 2 || got["102@5.5.5.5"] != 1 || got["@9.9.9.9"] != 0 || len(w[0].Rejects) != 1 {
+		t.Fatalf("window: %+v", got)
+	}
+	// a failed sync gives them back
+	x.putBack(w, nil)
+	if w2, _ := x.take(); len(w2) != 1 {
+		t.Fatal("put back lost the window")
+	}
+}

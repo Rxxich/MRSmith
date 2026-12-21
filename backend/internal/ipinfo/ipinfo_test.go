@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -62,6 +63,7 @@ func geoRec(iso, en, ru, city string) mmdbtype.Map {
 	if city != "" {
 		m["city"] = mmdbtype.Map{"names": mmdbtype.Map{"en": mmdbtype.String(city)}}
 		m["subdivisions"] = mmdbtype.Slice{mmdbtype.Map{"names": mmdbtype.Map{"en": mmdbtype.String("Taipei City")}}}
+		m["location"] = mmdbtype.Map{"latitude": mmdbtype.Float64(25.04), "longitude": mmdbtype.Float64(121.53)}
 	}
 	return m
 }
@@ -169,6 +171,14 @@ func TestDatabases(t *testing.T) {
 		t.Fatalf("summary: %+v", sum)
 	}
 
+	// Countries only: an address goes to the middle of its country.
+	if p, ok := s.Locate(netip.MustParseAddr("1.1.1.1")); !ok || p.Exact || p.Country != "AU" || p.Lat > -20 || p.Lon < 130 {
+		t.Fatalf("place by country: %+v %v", p, ok)
+	}
+	if _, ok := s.Locate(netip.MustParseAddr("9.9.9.9")); ok {
+		t.Fatal("an unknown address was placed")
+	}
+
 	if found := s.FindAS("cloud", 10); len(found) != 1 || found[0].ASN != 13335 {
 		t.Fatalf("find by name: %+v", found)
 	}
@@ -190,6 +200,9 @@ func TestDatabases(t *testing.T) {
 	}
 	if info := s.Lookup("1.178.31.7"); info.City != "Taipei" || info.Region != "Taipei City" || info.CountryName != "Тайвань" {
 		t.Fatalf("city: %+v", info)
+	}
+	if p, ok := s.Locate(netip.MustParseAddr("::ffff:1.178.31.7")); !ok || !p.Exact || p.Lat != 25.04 || p.City != "Taipei" {
+		t.Fatalf("place by city: %+v %v", p, ok)
 	}
 	if left, _ := filepath.Glob(filepath.Join(dir, "country-*")); len(left) != 0 {
 		t.Fatalf("the country file stayed: %v", left)

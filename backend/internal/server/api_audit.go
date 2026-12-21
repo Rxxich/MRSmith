@@ -27,6 +27,25 @@ func (s *Server) handleAuditLookup(w http.ResponseWriter, r *http.Request) error
 	return nil
 }
 
+// handleAuditLookupRemove deletes a rule found by the lookup from a stored
+// rule file. Rule sets use their own exclusion API.
+func (s *Server) handleAuditLookupRemove(w http.ResponseWriter, r *http.Request) error {
+	var in struct {
+		Provider string `json:"provider"`
+		Rule     string `json:"rule"`
+	}
+	if err := decodeJSON(w, r, &in, 16<<10); err != nil {
+		return err
+	}
+	res, err := s.audit.RemoveFromFile(r.Context(), in.Provider, in.Rule)
+	if err != nil {
+		return err
+	}
+	s.log.Info("rule removed from file", "file", res.Provider, "rule", truncate(in.Rule, 200))
+	writeJSON(w, http.StatusOK, res)
+	return nil
+}
+
 func (s *Server) handleAuditRun(w http.ResponseWriter, r *http.Request) error {
 	var in struct {
 		Providers []string `json:"providers"`

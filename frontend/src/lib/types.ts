@@ -10,7 +10,7 @@ export interface Exclusion {
 }
 
 export interface Me {
-  user: { username: string; passwordChangedAt: string; mustChangePassword: boolean }
+  user: { username: string; passwordChangedAt: string; mustChangePassword: boolean; totp: boolean; recoveryLeft: number }
   csrf: string
   publicUrl: string
   panelPath: string
@@ -614,4 +614,700 @@ export interface CatalogPreview {
   url: string
   count: number
   sample: string[]
+}
+
+// ---- nodes ------------------------------------------------------------------
+
+export type NodeMode = 'observe' | 'manage'
+
+export interface NodeInfo {
+  hostname: string
+  os: string
+  kernel: string
+  arch: string
+  cpus: number
+  cpuModel?: string
+  /** Physical cores; cpus counts threads. */
+  cpuCores?: number
+  memTotal: number
+  diskTotal: number
+  bootTime?: string
+  agent: string
+  mode: NodeMode
+  targets?: NodeTarget[]
+  xray?: { accessLog?: string; errorLog?: string; note?: string }
+  crowdsec?: { ready: boolean; note?: string; alerts?: boolean; alertsNote?: string }
+  /** The nftables guard of remnanode-tools, when the agent found it. */
+  guard?: GuardStatus
+  /** Public addresses on the node's interfaces. */
+  addrs?: string[]
+  remnanode?: RemnanodeStatus
+  /** How the server is tuned: optimization, sshd, updates. */
+  system?: SystemStatus
+}
+
+/** The tuning for the RAM of the server, as in remnanode-tools optimize.sh. */
+export interface OptimizePlan {
+  memMb: number
+  tier: number
+  sockMax: number
+  sockDef: number
+  backlog: number
+  synBacklog: number
+  timeWait: number
+  conntrack: number
+  journalMb: number
+  swapMb?: number
+  rps?: boolean
+}
+
+export interface SSHStatus {
+  hardened?: boolean
+  foreign?: boolean
+  noInclude?: boolean
+  ports?: number[]
+  managedPorts?: number[]
+  portsFrom?: string
+  passwordAuth?: boolean
+  rootLogin?: string
+  keyUsers?: string[]
+  socket?: boolean
+  note?: string
+}
+
+export interface SystemStatus {
+  virt?: string
+  container?: boolean
+  optimized?: boolean
+  sysctlOk?: number
+  sysctlTotal?: number
+  sysctlBad?: string[]
+  optForeign?: boolean
+  congestion?: string
+  qdisc?: string
+  rps?: boolean
+  plan?: OptimizePlan
+  ssh?: SSHStatus
+  updates?: 'agent' | 'os'
+  rebootRequired?: boolean
+  memory?: MemoryStatus
+  /** CrowdSec runs without the agent's tuning (memory, CPU on one core). */
+  crowdsecUntuned?: boolean
+}
+
+export interface MemoryStatus {
+  total: number
+  available: number
+  cache: number
+  kernel: number
+  top?: { name: string; rss: number; n: number }[]
+}
+
+export interface CleanupSpec {
+  packages?: boolean
+  docker?: boolean
+  caches?: boolean
+}
+
+export interface OptimizeSpec {
+  rollback?: boolean
+  swap?: boolean
+}
+
+export interface SSHSpec {
+  rollback?: boolean
+  keyOnly?: boolean
+  ports?: number[]
+}
+
+/** The node software as the agent sees it. */
+export interface RemnanodeStatus {
+  installed: boolean
+  byAgent?: boolean
+  base?: string
+  domain?: string
+  image?: string
+  state?: string
+  restarts?: number
+  startedAt?: string
+  proxy?: string
+  core?: string
+  stealth?: boolean
+  docker?: string
+  note?: string
+}
+
+export type JobKind = 'install' | 'restart' | 'update' | 'logs' | 'crowdsec' | 'optimize' | 'ssh' | 'updates' | 'cleanup' | 'agent'
+
+export interface JobStep {
+  name: string
+  title: string
+  status: 'wait' | 'run' | 'ok' | 'fail' | 'skip'
+  note?: string
+  started?: string
+  ended?: string
+}
+
+export interface JobState {
+  id: string
+  kind: JobKind
+  status: 'running' | 'done' | 'failed'
+  steps: JobStep[]
+  error?: string
+  output?: string
+  started: string
+  finished?: string
+}
+
+export interface InstallSpec {
+  domain: string
+  certId: string
+  version: string
+  nodePort: number
+  stealth?: boolean
+  baseName?: string
+  stub: 'none' | 'static' | 'service'
+  template?: string
+  uniquify?: boolean
+  service?: string
+  appPort?: number
+  xhttpPath: string
+  grpcPath: string
+  core?: boolean
+  coreTag?: string
+  logs?: boolean
+  logDays?: number
+  firewall?: boolean
+  panelIps?: string[]
+}
+
+export interface NodeJob {
+  id: string
+  node: string
+  kind: JobKind
+  install?: InstallSpec
+  optimize?: OptimizeSpec
+  ssh?: SSHSpec
+  updates?: { off?: boolean }
+  cleanup?: CleanupSpec
+  status: 'queued' | 'running' | 'done' | 'failed'
+  state?: JobState
+  createdAt: string
+  updatedAt: string
+}
+
+export interface InstallOptions {
+  versions: string[]
+  services: { name: string; image: string; port: number; note: string }[]
+  templates: string[]
+  templatesError?: string
+  stealthNames: string[]
+  certs: { id: string; name: string; domains: string[]; notAfter: string; staging?: boolean }[]
+  settings: { secretKeySet: boolean; panelIps: string[]; nodePort: number }
+  defaults: { xhttpPath: string; grpcPath: string; appPort: number; logDays: number }
+  repos: { core: string; templates: string; image: string }
+  mode: NodeMode
+  online: boolean
+}
+
+export interface GuardStatus {
+  table?: string
+  lists?: string[]
+  note?: string
+  /** The agent runs the panel's protection; applied/pending are spec versions. */
+  managed?: boolean
+  applied?: string
+  pending?: string
+  error?: string
+  /** remnanode-tools protects this server. */
+  foreign?: boolean
+}
+
+export interface GuardSettings {
+  features: string[]
+  banTime: string
+  sshRate: number
+  scanRate: number
+  synRate: number
+  connLimit: number
+  whitelist: string[]
+  local: string[]
+  exclude: string[]
+  everyHours: number
+}
+
+export interface BlockList {
+  id: string
+  name: string
+  group: 'key' | 'reputation' | 'own'
+  urls: string[]
+  enabled: boolean
+  builtin?: boolean
+  updated?: string
+  v4: number
+  v6: number
+  version?: string
+  status?: 'ok' | 'fail'
+  error?: string
+}
+
+export interface GuardPage {
+  settings: GuardSettings
+  lists: BlockList[]
+  updating: boolean
+  nodes: { id: string; name: string; online: boolean; mode: NodeMode; protect: boolean; guard?: GuardStatus }[]
+  version: string
+  panelIps: string[]
+  features: string[]
+}
+
+/** A place on a node for certificates; the agent defines the list. */
+export interface NodeTarget {
+  name: string
+  title: string
+  path: string
+  ready: boolean
+  note?: string
+}
+
+/** One sample from the agent; rates are per second. */
+export interface NodeMetrics {
+  at: string
+  cpu: number
+  load: [number, number, number]
+  memUsed: number
+  memTotal: number
+  swapUsed: number
+  swapTotal: number
+  diskUsed: number
+  diskTotal: number
+  rxBps: number
+  txBps: number
+  rxPps: number
+  txPps: number
+  conntrack: number
+  conntrackMax: number
+  tcpEstab: number
+  synCookies: number
+  listenDrops: number
+  /** Packets per second the nftables guard dropped, by counter name. */
+  guard?: Record<string, number>
+  /** What the node's nginx served: requests a second (refused too) and open connections. */
+  http?: { req: number; conns: number }
+  /** CPU time by kind, percent of all cores; irq includes softirq. */
+  cpuParts?: { user: number; nice?: number; system: number; iowait?: number; irq?: number; steal?: number }
+  /** Busy percent of each core. */
+  cores?: number[]
+  /** Page cache and buffers: not in memUsed, the kernel gives it back at once. */
+  memCache?: number
+  /** Bytes a second read from and written to the whole disks. */
+  diskRead?: number
+  diskWrite?: number
+  /** Bytes a second of each physical interface. */
+  ifaces?: Record<string, { rx: number; tx: number }>
+}
+
+export interface NodeView {
+  id: string
+  name: string
+  createdAt: string
+  lastSeen?: string
+  ip?: string
+  online: boolean
+  info: NodeInfo
+  latest?: NodeMetrics
+  protect?: boolean
+  /** A name the panel pointed at the node (A record), and the address. */
+  domain?: string
+  domainIp?: string
+}
+
+export interface NodeList {
+  nodes: NodeView[]
+  agent: { builds: string[]; version: string }
+}
+
+export interface NodeCode {
+  code: string
+  expiresAt: string
+  command: string
+  panel: string
+}
+
+export interface NodeHistory {
+  samples: NodeMetrics[]
+  /** Seconds between samples. */
+  step: number
+}
+
+export interface NodeSettings {
+  secretKeySet: boolean
+  secretKeyHint?: string
+  panelIps: string[]
+  nodePort: number
+  updatedAt?: string
+}
+
+// ---- certificates -------------------------------------------------------------
+
+export interface DNSField {
+  key: string
+  label: string
+  hint?: string
+  secret?: boolean
+  multiline?: boolean
+}
+
+export interface DNSProvider {
+  id: string
+  name: string
+  fields: DNSField[]
+}
+
+export interface DNSAccount {
+  id: string
+  name: string
+  provider: string
+  providerName: string
+  hint?: string
+  createdAt: string
+  certs: number
+}
+
+export interface CertDeploy {
+  node: string
+  target: string
+  fingerprint?: string
+  error?: string
+  at?: string
+  state: 'ok' | 'waiting' | 'error' | 'none'
+}
+
+export interface CertIssued {
+  fingerprint: string
+  serial: string
+  issuer: string
+  domains: string[]
+  notBefore: string
+  notAfter: string
+  issuedAt: string
+  staging?: boolean
+  outdated?: boolean
+}
+
+export type CertStatus = 'issuing' | 'pending' | 'ok' | 'error' | 'expired'
+
+export interface Cert {
+  id: string
+  name: string
+  domains: string[]
+  account: string
+  keyType: 'ec256' | 'rsa2048'
+  createdAt: string
+  updatedAt: string
+  status: CertStatus
+  step?: string
+  error?: string
+  nextAttempt?: string
+  renewAt?: string
+  issued?: CertIssued
+  deploy: CertDeploy[]
+}
+
+export interface CertSettings {
+  email: string
+  staging: boolean
+}
+
+export interface CertsPage {
+  certs: Cert[]
+  accounts: DNSAccount[]
+  providers: DNSProvider[]
+  settings: CertSettings
+  customCA: boolean
+}
+
+export interface CertInput {
+  name: string
+  domains: string[]
+  account: string
+  keyType: string
+  deploy: { node: string; target: string }[]
+}
+
+// ---- node logs ------------------------------------------------------------------
+
+export interface XrayUserRow {
+  user: string
+  conns: number
+  ips: number
+  hosts: number
+  nodes: string[]
+  first: string
+  last: string
+}
+
+export interface XrayHostRow {
+  host: string
+  conns: number
+  users: number
+  last: string
+}
+
+export interface XrayIPRow {
+  ip: string
+  conns: number
+  users?: string[]
+  nodes?: string[]
+  last: string
+}
+
+export interface XrayReport {
+  from: string
+  to: string
+  conns: number
+  users: number
+  ips: number
+  hosts: number
+  rejected: number
+  dropped: number
+  timeline: { at: string; conns: number; users: number }[]
+  topUsers: XrayUserRow[]
+  topHosts: XrayHostRow[]
+  topIps: XrayIPRow[]
+  rejects: XrayIPRow[]
+}
+
+export interface LogLine {
+  at: string
+  level: 'error' | 'warning'
+  text: string
+  node: string
+}
+
+export interface Decision {
+  id: number
+  value: string
+  scope: string
+  type: string
+  origin: string
+  scenario: string
+  until: string
+  node: string
+  seen: string
+  ended?: string
+  /** What the ban closes: every port, or only SSH (the "SSH only" scope of CrowdSec). */
+  ports?: 'all' | 'ssh'
+}
+
+export interface DecisionReport {
+  active: number
+  total: number
+  items: Decision[]
+  scenarios: { name: string; count: number }[]
+  nodes: { name: string; count: number }[]
+  /** node → addresses its agent has yet to lift */
+  unbanning?: Record<string, string[]>
+}
+
+export interface Count {
+  name: string
+  count: number
+}
+
+export interface AlertDetail {
+  k: string
+  v: string
+  n: number
+}
+
+/** A CrowdSec alert: a scenario fired for an address on a node. */
+export interface Alert {
+  id: number
+  scenario: string
+  value: string
+  scope?: string
+  asn?: string
+  asName?: string
+  country?: string
+  events: number
+  start: string
+  stop: string
+  decision?: string
+  /** Seconds. */
+  decisionFor?: number
+  simulated?: boolean
+  details?: AlertDetail[]
+  node: string
+}
+
+export interface AlertReport {
+  total: number
+  events: number
+  sources: number
+  banned: number
+  items: Alert[]
+  scenarios: Count[]
+  nodes: Count[]
+  topIps: Count[]
+  timeline: { at: string; n: number }[]
+  /** Seconds per timeline bar. */
+  step: number
+}
+
+export interface AlertsPage {
+  report: AlertReport
+  countries: Count[]
+  keepDays: number
+}
+
+/** An address in a set of the nftables guard: a ban or a block list hit. */
+export interface GuardRecord {
+  node: string
+  kind: string
+  ip: string
+  first: string
+  until?: string
+  seen: string
+  ended?: string
+}
+
+export interface BlockListsPage {
+  report: {
+    lists: { id: string; ips: number; nodes: Count[]; last: string }[]
+    items: GuardRecord[]
+    total: number
+  }
+  /** Drops by counter: packets per second now, packets over countersSpan seconds. */
+  counters: { name: string; now: number; total: number }[]
+  countersSpan: number
+  nodes: { id: string; name: string; guard?: GuardStatus }[]
+}
+
+/** Map layers, apart as the data is: CrowdSec decisions, nftables bans,
+ * block list addresses that actually knocked, Xray clients. */
+export type MapKind = 'crowdsec' | 'guard' | 'list' | 'client'
+
+/** A place unwanted traffic came from over the heat days. */
+export interface HeatCell {
+  lat: number
+  lon: number
+  place: string
+  exact?: boolean
+  ips: number
+  events: number
+  nodes: number
+  top: string
+  kinds: Partial<Record<MapKind, number>>
+}
+
+/** The look of the map and what it may cost the browser. */
+export interface MapVisual {
+  nightLights: boolean
+  atmosphere: boolean
+  spin: boolean
+  spinSpeed: 1 | 2 | 3
+  arcs: boolean
+  heat: boolean
+  heatDays: 1 | 7 | 30
+  iss: boolean
+  glow: number
+  maxBursts: number
+  economy: boolean
+  /** The look of the lights on arcs; missing: comet. */
+  tracer?: Tracer
+  /** Rare sights: a rocket launch, meteors, storms, a comet. */
+  events?: boolean
+}
+
+export type Tracer = 'comet' | 'pulse' | 'dash' | 'beam'
+
+export interface MapNode {
+  id: string
+  name: string
+  online: boolean
+  lat: number
+  lon: number
+  place?: string
+  placed: boolean
+}
+
+export interface MapPoint {
+  kind: MapKind
+  /** The node it hit most; nodes: all of them, busiest first. */
+  node: string
+  nodes: Count[]
+  lat: number
+  lon: number
+  place: string
+  exact?: boolean
+  n: number
+  ips: number
+  users?: number
+  top: string
+  /** The busiest addresses there, top first (only when there are several). */
+  addrs?: Count[]
+  labels?: Count[]
+  last: string
+}
+
+export interface MapEvent {
+  kind: MapKind
+  node: string
+  ip: string
+  label: string
+  lat: number
+  lon: number
+  place: string
+  at: string
+}
+
+export interface MapData {
+  nodes: MapNode[]
+  points: MapPoint[]
+  recent: MapEvent[]
+  /** All events of the live window; recent lists the newest of them. */
+  recentTotal?: number
+  /** recentTotal by kind. */
+  recentKinds?: Partial<Record<MapKind, number>>
+  totals: Partial<Record<MapKind, number>>
+  unplaced: number
+  geo: 'city' | 'country' | 'off'
+  from: string
+  to: string
+  /** The live window in minutes (0: the whole period). */
+  live: number
+  /** Seconds a source counts as active: arcs and the feed. */
+  recentFor: number
+  heat: HeatCell[]
+}
+
+/** Settings of the map page, kept by the panel. */
+export interface MapSettings {
+  liveOnly: boolean
+  liveMinutes: number
+  visual: MapVisual
+}
+
+/** One block list's word on a node's address or domain. */
+export interface ReputationResult {
+  id: string
+  name: string
+  kind: 'ip' | 'domain'
+  about: string
+  /** How much a listing here hurts the score. */
+  weight: number
+  info?: boolean
+  delist: string
+  status: 'clean' | 'listed' | 'unknown'
+  what?: string
+  note?: string
+  via?: string
+}
+
+export interface ReputationReport {
+  ip?: string
+  domain?: string
+  at: string
+  results: ReputationResult[]
 }

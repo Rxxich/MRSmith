@@ -1,4 +1,4 @@
-import { StrictMode } from 'react'
+import { StrictMode, Suspense, lazy } from 'react'
 import { createRoot } from 'react-dom/client'
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 import '@fontsource-variable/geologica/full.css'
@@ -20,6 +20,17 @@ import { BucketBrowser } from './pages/BucketBrowser'
 import { Settings } from './pages/Settings'
 import { Journal } from './pages/Journal'
 import { Mirrors } from './pages/Mirrors'
+import { Nodes } from './pages/Nodes'
+import { NodeDetail } from './pages/NodeDetail'
+import { NodeSettings } from './pages/NodeSettings'
+import { Certs } from './pages/Certs'
+import { CertDetail } from './pages/CertDetail'
+import { XrayLogs } from './pages/XrayLogs'
+import { Security } from './pages/Security'
+import { Protect } from './pages/Protect'
+
+// The map brings d3-geo and the world outline: it loads only when opened.
+const AttackMap = lazy(() => import('./pages/AttackMap'))
 
 // The server rewrites <base href> to the panel path; routes hang off it.
 const basename = new URL(document.baseURI).pathname.replace(/\/$/, '') || '/'
@@ -43,6 +54,23 @@ function App() {
         <Route path="storage/:bucket" element={<BucketBrowser />} />
         <Route path="settings" element={<Settings />} />
         <Route path="downloads" element={<Journal />} />
+        <Route path="infra" element={<Navigate to="/infra/nodes" replace />} />
+        <Route path="infra/nodes" element={<Nodes />} />
+        <Route path="infra/nodes/:id" element={<NodeDetail />} />
+        <Route path="infra/certs" element={<Certs />} />
+        <Route path="infra/certs/:id" element={<CertDetail />} />
+        <Route path="infra/xray" element={<XrayLogs />} />
+        <Route path="infra/security" element={<Security />} />
+        <Route path="infra/protect" element={<Protect />} />
+        <Route
+          path="infra/map"
+          element={
+            <Suspense fallback={<Loading />}>
+              <AttackMap />
+            </Suspense>
+          }
+        />
+        <Route path="infra/settings" element={<NodeSettings />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Route>
     </Routes>

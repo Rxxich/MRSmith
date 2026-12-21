@@ -17,6 +17,9 @@ type meResponse struct {
 		Username           string    `json:"username"`
 		PasswordChangedAt  time.Time `json:"passwordChangedAt"`
 		MustChangePassword bool      `json:"mustChangePassword"`
+		// TOTP: sign-in codes are on; RecoveryLeft unused recovery codes.
+		TOTP         bool `json:"totp"`
+		RecoveryLeft int  `json:"recoveryLeft"`
 	} `json:"user"`
 	CSRF      string `json:"csrf"`
 	PublicURL string `json:"publicUrl"`
@@ -34,6 +37,7 @@ func (s *Server) me(sess *auth.Session, u *auth.User) meResponse {
 	m.User.Username = u.Username
 	m.User.PasswordChangedAt = u.PasswordChangedAt
 	m.User.MustChangePassword = u.MustChangePassword
+	m.User.TOTP, m.User.RecoveryLeft = u.TOTPSecret != "", len(u.TOTPRecovery)
 	m.CSRF = sess.CSRF
 	m.PublicURL = s.cfg.PublicURL
 	m.PanelPath = s.cfg.PanelPath
@@ -48,6 +52,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) error {
 	var in struct {
 		Username string `json:"username"`
 		Password string `json:"password"`
+		Code     string `json:"code"`
 	}
 	if err := decodeJSON(w, r, &in, 8<<10); err != nil {
 		return err
@@ -58,9 +63,11 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) error {
 			"(он должен передавать X-Forwarded-Proto: https) или, только для теста, задайте MRSMITH_COOKIE_SECURE=false")
 	}
 	ip := s.clientIP(r)
-	token, sess, user, err := s.auth.Login(r.Context(), in.Username, in.Password, ip, r.UserAgent())
+	token, sess, user, err := s.auth.Login(r.Context(), in.Username, in.Password, in.Code, ip, r.UserAgent())
 	if err != nil {
-		s.log.Warn("login failed", "ip", ip, "username", truncate(in.Username, 64))
+		if err != auth.ErrCodeRequired {
+			s.log.Warn("login failed", "ip", ip, "username", truncate(in.Username, 64))
+		}
 		return err
 	}
 	s.log.Info("login", "ip", ip, "username", user.Username)
@@ -167,4 +174,47 @@ func truncate(s string, n int) string {
 		return s[:n]
 	}
 	return s
+}
+
+func (s *Server) handleTOTPSetup(w http.ResponseWriter, r *http.Request) error {
+	if userFrom(r).TOTPSecret != "" {
+		return badRequest("вход по коду уже включён")
+	}
+	setup, err := s.auth.StartTOTP(userFrom(r))
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, setup)
+	return nil
+}
+
+func (s *Server) handleTOTPEnable(w http.ResponseWriter, r *http.Request) error {
+	var in struct {
+		Code string `json:"code"`
+	}
+	if err := decodeJSON(w, r, &in, 4<<10); err != nil {
+		return err
+	}
+	codes, err := s.auth.EnableTOTP(userFrom(r), in.Code)
+	if err != nil {
+		return err
+	}
+	s.log.Info("sign-in codes turned on", "username", userFrom(r).Username, "ip", s.clientIP(r))
+	writeJSON(w, http.StatusOK, map[string]any{"recovery": codes})
+	return nil
+}
+
+func (s *Server) handleTOTPDisable(w http.ResponseWriter, r *http.Request) error {
+	var in struct {
+		Password string `json:"password"`
+	}
+	if err := decodeJSON(w, r, &in, 8<<10); err != nil {
+		return err
+	}
+	if err := s.auth.DisableTOTP(r.Context(), userFrom(r), in.Password); err != nil {
+		return err
+	}
+	s.log.Info("sign-in codes turned off", "username", userFrom(r).Username, "ip", s.clientIP(r))
+	w.WriteHeader(http.StatusNoContent)
+	return nil
 }

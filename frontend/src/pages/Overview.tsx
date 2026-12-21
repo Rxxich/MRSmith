@@ -8,6 +8,7 @@ import type { Overview as OverviewData, Ruleset } from '../lib/types'
 import { BehaviorTag, Empty, Loading, Notice } from '../ui/core'
 import { Temper } from '../ui/temper'
 import { EventList } from './parts'
+import { Roll } from '../ui/counter'
 
 /** How many sets the overview shows before "show all". */
 const SHOWN_SETS = 8
@@ -52,23 +53,33 @@ export function Overview() {
 
       <div className="ledger">
         <div>
-          <b>{fmtNum(o.rulesets.total)}</b>
+          <b>
+            <Roll text={String(fmtNum(o.rulesets.total))} />
+          </b>
           <span>наборов, {o.rulesets.auto} с автообновлением</span>
         </div>
         <div>
-          <b>{fmtNum(o.rulesets.rules)}</b>
+          <b>
+            <Roll text={String(fmtNum(o.rulesets.rules))} />
+          </b>
           <span>{plural(o.rulesets.rules, RULES)} во всех наборах</span>
         </div>
         <div>
-          <b>{fmtNum(o.rulesets.sources)}</b>
+          <b>
+            <Roll text={String(fmtNum(o.rulesets.sources))} />
+          </b>
           <span>источников</span>
         </div>
         <div>
-          <b>{fmtNum(o.storage.objects)}</b>
+          <b>
+            <Roll text={String(fmtNum(o.storage.objects))} />
+          </b>
           <span>файлов в {o.storage.buckets} бакетах</span>
         </div>
         <div>
-          <b>{fmtBytes(o.storage.bytes)}</b>
+          <b>
+            <Roll text={String(fmtBytes(o.storage.bytes))} />
+          </b>
           <span>занято хранилищем</span>
         </div>
       </div>
@@ -107,8 +118,7 @@ export function Overview() {
                 </Link>
               }
             >
-              Добавьте ссылки на списки доменов или IP — панель скачает их, объединит без дублей и выдаст свою ссылку в
-              нужном формате.
+              Добавьте ссылки на списки доменов или IP — панель скачает их, объединит без дублей и выдаст свою ссылку в нужном формате.
             </Empty>
           ) : (
             <div className="rs-list">

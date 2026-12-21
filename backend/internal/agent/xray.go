@@ -1,0 +1,363 @@
+package agent
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"mrsmith/internal/nodeproto"
+)
+
+const (
+	xrayWindow   = 5 * time.Minute
+	xrayPoll     = 2 * time.Second
+	maxConnKeys  = 20000
+	maxDestKeys  = 50000
+	maxWindows   = 72 // six hours while the panel is away
+	maxErrLines  = 200
+	maxLineBytes = 16 << 10
+)
+
+// xrayLine is one parsed line of the access log.
+type xrayLine struct {
+	IP       string
+	Accepted bool
+	Host     string
+	User     string
+}
+
+func cutPort(s string) string {
+	if strings.HasPrefix(s, "[") {
+		if i := strings.IndexByte(s, ']'); i > 0 {
+			return s[1:i]
+		}
+		return strings.Trim(s, "[]")
+	}
+	if i := strings.LastIndexByte(s, ':'); i > 0 && strings.Count(s, ":") == 1 {
+		return s[:i]
+	}
+	return s
+}
+
+func stripNet(s string) string {
+	s = strings.TrimPrefix(s, "tcp:")
+	return strings.TrimPrefix(s, "udp:")
+}
+
+// parseXray reads "2026/12/16 10:00:01.1 from 1.2.3.4:5555 accepted tcp:x.com:443 [IN >> OUT] email: 101",
+// the same way the remnanode-tools log viewer does.
+func parseXray(line string) (xrayLine, bool) {
+	f := strings.Fields(line)
+	if len(f) < 5 || f[2] != "from" {
+		return xrayLine{}, false
+	}
+	var l xrayLine
+	ip := cutPort(stripNet(f[3]))
+	if a, err := netip.ParseAddr(ip); err == nil {
+		ip = a.Unmap().String()
+	} else {
+		return xrayLine{}, false
+	}
+	l.IP = ip
+	switch f[4] {
+	case "accepted":
+		l.Accepted = true
+	case "rejected":
+		return l, true
+	default:
+		return xrayLine{}, false
+	}
+	if len(f) > 5 {
+		host := cutPort(stripNet(f[5]))
+		if a, err := netip.ParseAddr(host); err == nil {
+			host = a.Unmap().String()
+		}
+		l.Host = strings.ToLower(host)
+	}
+	if i := strings.Index(line, " email: "); i >= 0 {
+		l.User = strings.TrimSpace(line[i+8:])
+		if len(l.User) > 100 {
+			l.User = l.User[:100]
+		}
+	}
+	return l, l.Host != ""
+}
+
+// xrayWindowAcc gathers one window.
+type xrayWindowAcc struct {
+	from    time.Time
+	conns   map[[2]string]int // user, ip
+	dests   map[[2]string]int // user, host
+	rejects map[string]int
+	dropped int
+}
+
+func newWindow(from time.Time) *xrayWindowAcc {
+	return &xrayWindowAcc{from: from, conns: map[[2]string]int{}, dests: map[[2]string]int{}, rejects: map[string]int{}}
+}
+
+func (w *xrayWindowAcc) add(l xrayLine) {
+	if !l.Accepted {
+		if _, ok := w.rejects[l.IP]; ok || len(w.rejects) < maxConnKeys {
+			w.rejects[l.IP]++
+		} else {
+			w.dropped++
+		}
+		return
+	}
+	ck, dk := [2]string{l.User, l.IP}, [2]string{l.User, l.Host}
+	if _, ok := w.conns[ck]; ok || len(w.conns) < maxConnKeys {
+		w.conns[ck]++
+	} else {
+		w.dropped++
+	}
+	if _, ok := w.dests[dk]; ok || len(w.dests) < maxDestKeys {
+		w.dests[dk]++
+	} else {
+		w.dropped++
+	}
+}
+
+func (w *xrayWindowAcc) empty() bool {
+	return len(w.conns) == 0 && len(w.rejects) == 0 && w.dropped == 0
+}
+
+func (w *xrayWindowAcc) done() nodeproto.XrayWindow {
+	out := nodeproto.XrayWindow{From: w.from.UTC(), Dropped: w.dropped}
+	for k, n := range w.conns {
+		out.Conns = append(out.Conns, nodeproto.XrayConn{User: k[0], IP: k[1], N: n})
+	}
+	for k, n := range w.dests {
+		out.Dests = append(out.Dests, nodeproto.XrayDest{User: k[0], Host: k[1], N: n})
+	}
+	for ip, n := range w.rejects {
+		out.Rejects = append(out.Rejects, nodeproto.XrayConn{IP: ip, N: n})
+	}
+	sort.Slice(out.Conns, func(i, j int) bool { return out.Conns[i].N > out.Conns[j].N })
+	sort.Slice(out.Dests, func(i, j int) bool { return out.Dests[i].N > out.Dests[j].N })
+	return out
+}
+
+// tailer follows a log file that logrotate may truncate (copytruncate) or
+// replace. It starts at the end: old lines are not counted.
+type tailer struct {
+	path    string
+	f       *os.File
+	fi      os.FileInfo
+	off     int64
+	partial []byte
+}
+
+func (t *tailer) open(fromStart bool) error {
+	f, err := os.Open(t.path)
+	if err != nil {
+		return err
+	}
+	fi, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return err
+	}
+	if t.f != nil {
+		t.f.Close()
+	}
+	t.f, t.fi, t.partial = f, fi, nil
+	t.off = 0
+	if !fromStart {
+		t.off = fi.Size()
+	}
+	return nil
+}
+
+func (t *tailer) close() {
+	if t.f != nil {
+		t.f.Close()
+		t.f = nil
+	}
+}
+
+// poll calls fn for each new complete line.
+func (t *tailer) poll(fn func(string)) {
+	if t.f == nil {
+		if err := t.open(false); err != nil {
+			return
+		}
+	}
+	if fi, err := os.Stat(t.path); err == nil && !os.SameFile(fi, t.fi) {
+		// Replaced by logrotate: finish the old file, then take the new one from its start.
+		t.read(fn)
+		if t.open(true) != nil {
+			return
+		}
+	}
+	if fi, err := t.f.Stat(); err == nil && fi.Size() < t.off {
+		// Truncated (copytruncate): start over.
+		t.off, t.partial = 0, nil
+	}
+	t.read(fn)
+}
+
+func (t *tailer) read(fn func(string)) {
+	buf := make([]byte, 256<<10)
+	for {
+		n, err := t.f.ReadAt(buf, t.off)
+		if n > 0 {
+			t.off += int64(n)
+			data := append(t.partial, buf[:n]...)
+			for {
+				i := bytes.IndexByte(data, '\n')
+				if i < 0 {
+					break
+				}
+				fn(string(bytes.TrimRight(data[:i], "\r")))
+				data = data[i+1:]
+			}
+			if len(data) > maxLineBytes {
+				data = nil // an endless line: drop it
+			}
+			t.partial = append([]byte(nil), data...)
+		}
+		if err != nil || n < len(buf) {
+			if err != nil && err != io.EOF {
+				t.f.Close()
+				t.f = nil
+			}
+			return
+		}
+	}
+}
+
+// xrayLogs follows the access and error logs of Xray.
+type xrayLogs struct {
+	access, errs *tailer
+	now          func() time.Time
+
+	mu      sync.Mutex
+	cur     *xrayWindowAcc
+	ready   []nodeproto.XrayWindow
+	errLine []nodeproto.LogLine
+}
+
+// xrayLogDir finds the Xray logs: agent.yaml, or the remnanode layout.
+func (a *Agent) xrayLogDir() string {
+	if a.cfg.XrayLogDir != "" {
+		return a.cfg.XrayLogDir
+	}
+	return "/var/log/" + remnanodeBase()
+}
+
+func (a *Agent) xrayStatus() *nodeproto.XrayStatus {
+	dir := a.xrayLogDir()
+	st := &nodeproto.XrayStatus{}
+	if exists(filepath.Join(rootDir, dir, "access.log")) {
+		st.AccessLog = filepath.ToSlash(filepath.Join(dir, "access.log"))
+	} else {
+		st.Note = "нет " + dir + "/access.log: включите в Xray access-лог в этот файл"
+	}
+	if exists(filepath.Join(rootDir, dir, "error.log")) {
+		st.ErrorLog = filepath.ToSlash(filepath.Join(dir, "error.log"))
+	}
+	return st
+}
+
+func (x *xrayLogs) line(s string) {
+	l, ok := parseXray(s)
+	if !ok {
+		return
+	}
+	now := x.now()
+	from := now.Truncate(xrayWindow)
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if x.cur == nil || !x.cur.from.Equal(from) {
+		x.closeLocked()
+		x.cur = newWindow(from)
+	}
+	x.cur.add(l)
+}
+
+func (x *xrayLogs) closeLocked() {
+	if x.cur != nil && !x.cur.empty() {
+		x.ready = append(x.ready, x.cur.done())
+		if over := len(x.ready) - maxWindows; over > 0 {
+			x.ready = x.ready[over:]
+		}
+	}
+	x.cur = nil
+}
+
+func (x *xrayLogs) errorLine(s string) {
+	level := ""
+	switch {
+	case strings.Contains(s, "[Error]"):
+		level = "error"
+	case strings.Contains(s, "[Warning]"):
+		level = "warning"
+	default:
+		return
+	}
+	if len(s) > 1000 {
+		s = s[:1000]
+	}
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if len(x.errLine) < maxErrLines {
+		x.errLine = append(x.errLine, nodeproto.LogLine{At: x.now().UTC(), Level: level, Text: s})
+	}
+}
+
+// take hands out finished windows and error lines for a sync; the caller
+// gives them back with putBack when the sync fails.
+func (x *xrayLogs) take() ([]nodeproto.XrayWindow, []nodeproto.LogLine) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if x.cur != nil && x.now().Sub(x.cur.from) >= xrayWindow {
+		x.closeLocked()
+	}
+	w, e := x.ready, x.errLine
+	x.ready, x.errLine = nil, nil
+	return w, e
+}
+
+func (x *xrayLogs) putBack(w []nodeproto.XrayWindow, e []nodeproto.LogLine) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	x.ready = append(w, x.ready...)
+	if over := len(x.ready) - maxWindows; over > 0 {
+		x.ready = x.ready[over:]
+	}
+	if len(x.errLine) < maxErrLines {
+		x.errLine = append(e, x.errLine...)
+		if len(x.errLine) > maxErrLines {
+			x.errLine = x.errLine[:maxErrLines]
+		}
+	}
+}
+
+// run follows the logs until ctx ends. The files may appear later.
+func (x *xrayLogs) run(ctx context.Context) {
+	t := time.NewTicker(xrayPoll)
+	defer t.Stop()
+	for {
+		x.access.poll(x.line)
+		if x.errs != nil {
+			x.errs.poll(x.errorLine)
+		}
+		select {
+		case <-ctx.Done():
+			x.access.close()
+			if x.errs != nil {
+				x.errs.close()
+			}
+			return
+		case <-t.C:
+		}
+	}
+}

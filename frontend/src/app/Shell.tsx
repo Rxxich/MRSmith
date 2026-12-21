@@ -1,14 +1,21 @@
-import { Link, NavLink, Outlet } from 'react-router-dom'
+import { Link, NavLink, Outlet, useLocation } from 'react-router-dom'
 import {
+  IconAdjustments,
   IconArrowsExchange,
+  IconCertificate,
   IconBox,
   IconBrandGithub,
   IconDownload,
   IconLayoutDashboard,
   IconListDetails,
   IconLogout,
+  IconServer2,
+  IconShieldLock,
+  IconFileSearch,
   IconSettings,
   IconStethoscope,
+  IconWorld,
+  IconShieldCheck,
 } from '@tabler/icons-react'
 import { Notice } from '../ui/core'
 import { useAuth } from './auth'
@@ -23,7 +30,7 @@ export function AnvilMark({ size = 26 }: { size?: number }) {
   )
 }
 
-const NAV = [
+const RULES_NAV = [
   { to: '/', label: 'Обзор', icon: IconLayoutDashboard, end: true },
   { to: '/rulesets', label: 'Наборы правил', icon: IconListDetails },
   { to: '/convert', label: 'Конвертер', icon: IconArrowsExchange },
@@ -31,10 +38,23 @@ const NAV = [
   { to: '/storage', label: 'Хранилище', icon: IconBox },
 ]
 
+/** The second part of the panel, the server manager: servers with the agent. */
+const INFRA_NAV = [
+  { to: '/infra/nodes', label: 'Ноды', icon: IconServer2, end: false },
+  { to: '/infra/map', label: 'Карта', icon: IconWorld, end: false },
+  { to: '/infra/certs', label: 'Сертификаты', icon: IconCertificate, end: false },
+  { to: '/infra/xray', label: 'Логи Xray', icon: IconFileSearch, end: false },
+  { to: '/infra/security', label: 'Безопасность', icon: IconShieldLock, end: false },
+  { to: '/infra/protect', label: 'Защита', icon: IconShieldCheck, end: false },
+  { to: '/infra/settings', label: 'Настройки нод', icon: IconAdjustments, end: false },
+]
+
 const REPO = 'https://github.com/Rxxich/MRSmith'
 
 export function Shell() {
   const { me, logout } = useAuth()
+  const infra = useLocation().pathname.startsWith('/infra')
+  const NAV = infra ? INFRA_NAV : RULES_NAV
   return (
     <div className="shell">
       <aside className="sidebar">
@@ -44,21 +64,33 @@ export function Shell() {
             MR<span>S</span>mith
           </span>
         </NavLink>
+        <nav className="area-switch" aria-label="Часть панели">
+          <Link to="/" aria-current={infra ? undefined : 'true'} title="Правила и файлы для mihomo">
+            <IconListDetails size={16} stroke={1.8} aria-hidden />
+            <span>Правила</span>
+          </Link>
+          <Link to="/infra/nodes" aria-current={infra ? 'true' : undefined} title="Менеджер серверов: ноды с агентом MRSmith">
+            <IconServer2 size={16} stroke={1.8} aria-hidden />
+            <span>Менеджер</span>
+          </Link>
+        </nav>
         <nav className="nav" aria-label="Разделы">
           {NAV.map(({ to, label, icon: Icon, end }) => (
-            <NavLink key={to} to={to} end={end} title={label}>
+            <NavLink key={to} to={to} end={end} title={label} viewTransition>
               <Icon size={18} stroke={1.7} aria-hidden />
               <span>{label}</span>
             </NavLink>
           ))}
         </nav>
         <div className="sidebar-foot">
-          <nav className="nav" aria-label="Журнал">
-            <NavLink to="/downloads" title="Загрузки: кто скачивал файлы по ссылкам">
-              <IconDownload size={18} stroke={1.7} aria-hidden />
-              <span>Загрузки</span>
-            </NavLink>
-          </nav>
+          {!infra && (
+            <nav className="nav" aria-label="Журнал">
+              <NavLink to="/downloads" title="Загрузки: кто скачивал файлы по ссылкам">
+                <IconDownload size={18} stroke={1.7} aria-hidden />
+                <span>Загрузки</span>
+              </NavLink>
+            </nav>
+          )}
           <div className="foot-row">
             <nav className="nav" aria-label="Аккаунт">
               <NavLink to="/settings" title="Настройки">

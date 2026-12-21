@@ -19,18 +19,23 @@ import (
 	"mrsmith/internal/auth"
 	"mrsmith/internal/backup"
 	"mrsmith/internal/catalog"
+	"mrsmith/internal/certs"
 	"mrsmith/internal/config"
 	"mrsmith/internal/downloads"
 	"mrsmith/internal/fetch"
+	"mrsmith/internal/guard"
 	"mrsmith/internal/ipinfo"
 	"mrsmith/internal/mirror"
+	"mrsmith/internal/nodes"
 	"mrsmith/internal/notify"
 	"mrsmith/internal/prefs"
 	"mrsmith/internal/rules"
 	"mrsmith/internal/rulesets"
+	"mrsmith/internal/secret"
 	"mrsmith/internal/server"
 	"mrsmith/internal/storage"
 	"mrsmith/internal/store"
+	"mrsmith/internal/telemetry"
 	"mrsmith/internal/version"
 	"mrsmith/internal/webui"
 )
@@ -217,11 +222,68 @@ func serve() error {
 	}
 	go ipi.Run(ctx)
 	cat := catalog.New(fetcher, cfg.GitHubToken, log)
+	box, err := secret.Open(cfg.DataDir)
+	if err != nil {
+		return err
+	}
+	nodeSvc, err := nodes.New(db, box, log)
+	if err != nil {
+		return err
+	}
+	certSvc := certs.New(db, box, log, certs.Options{Directory: cfg.ACMEDirectory, Resolvers: cfg.ACMEResolvers, UserAgent: "MRSmith/" + version.Version})
+	certSvc.NodeExists = func(id string) bool { _, err := nodeSvc.Get(id); return err == nil }
+	certSvc.SingleSlot = func(node, target string) bool {
+		v, err := nodeSvc.Get(node)
+		if err != nil {
+			return target == "remnanode"
+		}
+		for _, t := range v.Info.Targets {
+			if t.Name == target {
+				return !strings.Contains(t.Path, "{name}")
+			}
+		}
+		return target == "remnanode"
+	}
+	if tg != nil {
+		certSvc.Notify = tg.Enqueue
+	}
+	if cfg.ACMEDirectory != "" {
+		log.Warn("сертификаты выпускает не Let's Encrypt, а тестовый центр", "directory", cfg.ACMEDirectory)
+	}
+	go certSvc.Run(ctx)
+	tm, err := telemetry.Open(filepath.Join(cfg.DataDir, "telemetry.db"), cfg.TelemetryDays)
+	if err != nil {
+		return err
+	}
+	defer tm.Close()
+	go func() {
+		t := time.NewTicker(6 * time.Hour)
+		defer t.Stop()
+		for {
+			if err := tm.Prune(); err != nil {
+				log.Warn("старые журналы нод не удалены", "err", err)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+			}
+		}
+	}()
+	guardSvc, err := guard.New(db, fetcher, filepath.Join(cfg.DataDir, "blocklists"), log)
+	if err != nil {
+		return err
+	}
+	go guardSvc.Run(ctx)
+	if err := nodeSvc.OpenHistory(filepath.Join(cfg.DataDir, "nodes-metrics.db")); err != nil {
+		log.Warn("не открыта история графиков нод: графики будут только в памяти", "err", err)
+	}
+	defer nodeSvc.CloseHistory()
 
 	srv, err := server.New(server.Deps{
 		Config: cfg, DB: db, Auth: authSvc, Rulesets: mgr, Storage: st, Fetch: fetcher,
 		Audit:     audit.New(mgr, st, cfg.MaxFetchBytes),
-		Downloads: dl, Telegram: tg, Backups: bk, Mirrors: mirrors, IPInfo: ipi, Catalog: cat,
+		Downloads: dl, Telegram: tg, Backups: bk, Mirrors: mirrors, IPInfo: ipi, Catalog: cat, Nodes: nodeSvc, Certs: certSvc, Guard: guardSvc, Telemetry: tm,
 		Log: log, Version: version.Version, UI: webui.FS(), Ctx: ctx,
 	})
 	if err != nil {

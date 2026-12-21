@@ -33,6 +33,15 @@ type Config struct {
 	GitHubToken string
 	Telegram    Telegram
 	LogLevel    string
+	// AgentDir holds the node agent builds the panel hands out:
+	// mrsmith-agent-linux-amd64 and mrsmith-agent-linux-arm64.
+	AgentDir string
+	// ACMEDirectory replaces Let's Encrypt (a local test CA); ACMEResolvers
+	// check that TXT records are visible (default 1.1.1.1 and 8.8.8.8).
+	ACMEDirectory string
+	ACMEResolvers []string
+	// TelemetryDays is how long Xray summaries and CrowdSec history stay.
+	TelemetryDays int
 }
 
 // Telegram sends change notices to the admins. Empty Token turns it off.
@@ -56,6 +65,8 @@ func Load() (*Config, error) {
 		PanelPath:         env("MRSMITH_PANEL_PATH", "/"),
 		PublicURL:         strings.TrimRight(env("MRSMITH_PUBLIC_URL", ""), "/"),
 		LogLevel:          env("MRSMITH_LOG_LEVEL", "info"),
+		AgentDir:          env("MRSMITH_AGENT_DIR", "/usr/local/share/mrsmith/agent"),
+		ACMEDirectory:     env("MRSMITH_ACME_DIRECTORY", ""),
 		CookieSecure:      true,
 		SessionTTL:        7 * 24 * time.Hour,
 		SessionIdle:       24 * time.Hour,
@@ -121,6 +132,22 @@ func Load() (*Config, error) {
 	if c.GitHubToken != "" && !githubTokenRe.MatchString(c.GitHubToken) {
 		return nil, fmt.Errorf("MRSMITH_GITHUB_TOKEN: это не похоже на токен GitHub (ожидаются латиница, цифры и _, например github_pat_…)")
 	}
+	c.TelemetryDays = 7
+	if v := env("MRSMITH_TELEMETRY_DAYS", ""); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 || n > 90 {
+			return nil, fmt.Errorf("MRSMITH_TELEMETRY_DAYS: число дней от 1 до 90")
+		}
+		c.TelemetryDays = n
+	}
+	for _, r := range strings.Split(env("MRSMITH_ACME_RESOLVERS", ""), ",") {
+		if r = strings.TrimSpace(r); r != "" {
+			if !strings.Contains(r, ":") {
+				r += ":53"
+			}
+			c.ACMEResolvers = append(c.ACMEResolvers, r)
+		}
+	}
 	if c.Telegram, err = loadTelegram(); err != nil {
 		return nil, err
 	}
@@ -134,8 +161,8 @@ func Load() (*Config, error) {
 			return nil, fmt.Errorf("MRSMITH_PANEL_PATH может содержать только латиницу, цифры, - и _")
 		}
 	}
-	if strings.HasPrefix(c.PanelPath, "/r/") || strings.HasPrefix(c.PanelPath, "/f/") || c.PanelPath == "/healthz/" {
-		return nil, fmt.Errorf("MRSMITH_PANEL_PATH не может начинаться с /r/, /f/ или быть /healthz")
+	if strings.HasPrefix(c.PanelPath, "/r/") || strings.HasPrefix(c.PanelPath, "/f/") || strings.HasPrefix(c.PanelPath, "/agent/") || c.PanelPath == "/healthz/" {
+		return nil, fmt.Errorf("MRSMITH_PANEL_PATH не может начинаться с /r/, /f/, /agent/ или быть /healthz")
 	}
 	if c.SessionIdle > c.SessionTTL {
 		c.SessionIdle = c.SessionTTL

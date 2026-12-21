@@ -26,6 +26,7 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 type errorBody struct {
 	Error string `json:"error"`
+	Code  string `json:"code,omitempty"`
 }
 
 // writeError maps errors to HTTP statuses. Unknown errors are logged and
@@ -34,20 +35,20 @@ func (s *Server) writeError(w http.ResponseWriter, r *http.Request, err error) {
 	var blocked *auth.BlockedError
 	if errors.As(err, &blocked) {
 		w.Header().Set("Retry-After", strconv.Itoa(int(blocked.Wait.Seconds())+1))
-		writeJSON(w, http.StatusTooManyRequests, errorBody{blocked.Error()})
+		writeJSON(w, http.StatusTooManyRequests, errorBody{Error: blocked.Error()})
 		return
 	}
 	if e, ok := apperr.As(err); ok {
-		writeJSON(w, e.Status, errorBody{e.Msg})
+		writeJSON(w, e.Status, errorBody{Error: e.Msg, Code: e.Code})
 		return
 	}
 	var mbe *http.MaxBytesError
 	if errors.As(err, &mbe) {
-		writeJSON(w, http.StatusRequestEntityTooLarge, errorBody{"запрос слишком большой"})
+		writeJSON(w, http.StatusRequestEntityTooLarge, errorBody{Error: "запрос слишком большой"})
 		return
 	}
 	s.log.Error("request failed", "method", r.Method, "path", r.URL.Path, "err", err)
-	writeJSON(w, http.StatusInternalServerError, errorBody{"внутренняя ошибка сервера, подробности в логах"})
+	writeJSON(w, http.StatusInternalServerError, errorBody{Error: "внутренняя ошибка сервера, подробности в логах"})
 }
 
 func badRequest(msg string) error { return apperr.New(http.StatusBadRequest, "%s", msg) }
@@ -196,7 +197,7 @@ func (s *Server) withBase(next http.Handler) http.Handler {
 			if rec := recover(); rec != nil {
 				s.log.Error("panic", "path", r.URL.Path, "panic", rec)
 				if sw.status == 0 {
-					writeJSON(sw, http.StatusInternalServerError, errorBody{"внутренняя ошибка сервера"})
+					writeJSON(sw, http.StatusInternalServerError, errorBody{Error: "внутренняя ошибка сервера"})
 				}
 			}
 			level := slog.LevelDebug

@@ -65,24 +65,26 @@ interface Preview {
 }
 
 interface Props {
-  rs: Ruleset
+  rs: Pick<Ruleset, 'id'>
   rule: string | null
+  /** The mode picked when the dialog opens; "exact" by default. */
+  initialMode?: ExcludeMode
   onClose: () => void
   onDone: (rs: Ruleset) => void
 }
 
 /** Asks how to exclude a rule and shows what would change before applying. */
-export function ExcludeDialog({ rs, rule, onClose, onDone }: Props) {
+export function ExcludeDialog({ rs, rule, initialMode = 'exact', onClose, onDone }: Props) {
   const { toast } = useOverlay()
-  const [mode, setMode] = useState<ExcludeMode>('exact')
+  const [mode, setMode] = useState<ExcludeMode>(initialMode)
   const [preview, setPreview] = useState<Preview | null>(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const kind = rule ? ruleKind(rule) : 'domain'
 
   useEffect(() => {
-    setMode('exact')
-  }, [rule])
+    setMode(initialMode)
+  }, [rule, initialMode])
 
   useEffect(() => {
     if (!rule) return

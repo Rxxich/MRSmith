@@ -443,6 +443,10 @@ type geoRecord struct {
 	City struct {
 		Names names `maxminddb:"names,maxsize:16"`
 	} `maxminddb:"city"`
+	Location struct {
+		Latitude  float64 `maxminddb:"latitude"`
+		Longitude float64 `maxminddb:"longitude"`
+	} `maxminddb:"location"`
 }
 
 // ParseNetwork finds an IP address or network in a rule: 1.2.3.0/24,
@@ -527,4 +531,53 @@ func (s *Service) LookupMany(rules []string) []Info {
 		out[i] = s.Lookup(r)
 	}
 	return out
+}
+
+// Place is where an address is on a map.
+type Place struct {
+	Lat         float64 `json:"lat"`
+	Lon         float64 `json:"lon"`
+	Country     string  `json:"country,omitempty"`
+	CountryName string  `json:"countryName,omitempty"`
+	City        string  `json:"city,omitempty"`
+	// Exact: the city database knew the spot; otherwise it is the middle
+	// of the country.
+	Exact bool `json:"exact,omitempty"`
+}
+
+// Locate places an address: the spot from the city database, or the
+// middle of its country. ok is false when the country is unknown too.
+func (s *Service) Locate(a netip.Addr) (Place, bool) {
+	a = a.Unmap()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	geo := s.dbs[City]
+	if geo == nil {
+		geo = s.dbs[Country]
+	}
+	if geo == nil {
+		return Place{}, false
+	}
+	var rec geoRecord
+	res := geo.r.Lookup(a)
+	if !res.Found() || res.Decode(&rec) != nil {
+		return Place{}, false
+	}
+	p := Place{Country: rec.Country.ISO, CountryName: rec.Country.Names.pick(), City: rec.City.Names.pick()}
+	if lat, lon := rec.Location.Latitude, rec.Location.Longitude; lat != 0 || lon != 0 {
+		p.Lat, p.Lon, p.Exact = lat, lon, true
+		return p, true
+	}
+	c, ok := centroids[p.Country]
+	if !ok {
+		return Place{}, false
+	}
+	p.Lat, p.Lon = c[0], c[1]
+	return p, true
+}
+
+// CountryMiddle is the middle of a country by ISO code.
+func CountryMiddle(code string) (lat, lon float64, ok bool) {
+	c, ok := centroids[strings.ToUpper(code)]
+	return c[0], c[1], ok
 }

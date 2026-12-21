@@ -10,6 +10,8 @@ import (
 type Error struct {
 	Status int
 	Msg    string
+	// Code tells the client what to do, e.g. "totp_required".
+	Code string
 }
 
 func (e *Error) Error() string { return e.Msg }

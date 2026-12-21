@@ -1,0 +1,178 @@
+package guard
+
+import (
+	"context"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"mrsmith/internal/fetch"
+	"mrsmith/internal/nodeproto"
+	"mrsmith/internal/store"
+)
+
+func TestParse(t *testing.T) {
+	in := `# comment
+1.2.3.0/24 ; SBL123
+1.2.3.4
+5.6.7.8,AS123,Some Org
+10.0.0.0/8
+192.168.1.1
+100.64.1.1
+3.0.0.0/4
+{"cidr":"9.9.9.0/24","sblid":"SBL1"}
+2001:db8::/32
+fe80::1
+2a00:1450::/19
+2a00:1450::/16
+not an ip
+8.8.8.8/32
+`
+	v4, v6 := Parse(strings.NewReader(in))
+	want4 := []string{"1.2.3.0/24", "5.6.7.8", "8.8.8.8", "9.9.9.0/24"}
+	if !slices.Equal(v4, want4) {
+		t.Fatalf("v4: %v", v4)
+	}
+	if !slices.Equal(v6, []string{"2001:db8::/32", "2a00::/19"}) && !slices.Equal(v6, []string{"2001:db8::/32", "2a00:1450::/19"}) {
+		// 2a00:1450::/19 is masked to 2a00::/19
+		t.Fatalf("v6: %v", v6)
+	}
+}
+
+func newService(t *testing.T) *Service {
+	t.Helper()
+	db, err := store.Open(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	f := fetch.New(10*time.Second, 1<<20, true, nil, "test")
+	s, err := New(db, f, t.TempDir(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func TestSettingsAndSpec(t *testing.T) {
+	s := newService(t)
+	st := s.Settings()
+	if st.BanTime != "1d" || st.SSHRate != 10 || !slices.Contains(st.Features, nodeproto.FeatBL) || slices.Contains(st.Features, nodeproto.FeatConn) {
+		t.Fatalf("defaults: %+v", st)
+	}
+	bad := st
+	bad.BanTime = "forever"
+	if _, err := s.SetSettings(bad); err == nil {
+		t.Fatal("bad ban time accepted")
+	}
+	bad = st
+	bad.Whitelist = []string{"1.2.3.4, nonsense"}
+	if _, err := s.SetSettings(bad); err == nil {
+		t.Fatal("bad whitelist accepted")
+	}
+	st.Whitelist = []string{"203.0.113.10\n198.51.100.0/24", "203.0.113.10"}
+	st.Local = []string{"45.0.0.0/24", "10.1.1.1"}
+	st.Features = append(st.Features, nodeproto.FeatConn, "bogus")
+	got, err := s.SetSettings(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(got.Whitelist, ",") != "203.0.113.10,198.51.100.0/24" || slices.Contains(got.Features, "bogus") {
+		t.Fatalf("saved: %+v", got)
+	}
+	// the local list keeps public networks only
+	b, err := s.Body(LocalID)
+	if err != nil || strings.Join(b.V4, ",") != "45.0.0.0/24" {
+		t.Fatalf("local: %+v %v", b, err)
+	}
+	sp, err := s.Spec()
+	if err != nil || !sp.Enabled || sp.ConnLimit != 1000 || len(sp.Lists) != 1 || sp.Lists[0].ID != LocalID || sp.Version == "" {
+		t.Fatalf("spec: %+v %v", sp, err)
+	}
+	v1 := sp.Version
+	st.BanTime = "7d"
+	s.SetSettings(st)
+	if sp, _ := s.Spec(); sp.Version == v1 {
+		t.Fatal("version did not change with the settings")
+	}
+}
+
+func TestListsAndDownloads(t *testing.T) {
+	var body atomic.Value
+	body.Store("1.1.1.0/24\n2.2.2.2\n")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, body.Load().(string))
+	}))
+	defer srv.Close()
+	s := newService(t)
+
+	lists, _ := s.Lists()
+	if len(lists) != len(presets) || !lists[0].Builtin || lists[0].ID != "gov" {
+		t.Fatalf("presets: %+v", lists)
+	}
+	if _, err := s.SetList(ListInput{ID: "gov", Enabled: false}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetList(ListInput{ID: "mine", Name: "Мой", URLs: []string{"http://example.com/x"}, Enabled: true}); err == nil {
+		t.Fatal("http list accepted")
+	}
+	if err := s.DeleteList("gov"); err == nil {
+		t.Fatal("a preset was deleted")
+	}
+
+	// Presets off, one list of ours on the test server (saved directly: tests have no https).
+	all, _ := s.Lists()
+	for i := range all {
+		all[i].Enabled = false
+	}
+	all = append(all, List{ID: "mine", Name: "Мой", Group: GroupOwn, URLs: []string{srv.URL}, Enabled: true})
+	s.saveLists(all)
+	s.UpdateDue(context.Background(), true)
+	all, _ = s.Lists()
+	mine := all[len(all)-1]
+	if mine.Status != "ok" || mine.V4 != 2 || mine.Version == "" {
+		t.Fatalf("downloaded: %+v", mine)
+	}
+	if b, err := s.Body("mine"); err != nil || len(b.V4) != 2 {
+		t.Fatalf("body: %+v %v", b, err)
+	}
+	sp, _ := s.Spec()
+	if len(sp.Lists) != 1 || sp.Lists[0].ID != "mine" {
+		t.Fatalf("spec lists: %+v", sp.Lists)
+	}
+
+	// a list that shrinks to a tenth keeps the old addresses
+	var many strings.Builder
+	for i := 1; i <= 100; i++ {
+		many.WriteString("5.5.5." + itoa(i) + "\n")
+	}
+	body.Store(many.String())
+	s.UpdateDue(context.Background(), true)
+	body.Store("7.7.7.7\n")
+	s.UpdateDue(context.Background(), true)
+	all, _ = s.Lists()
+	mine = all[len(all)-1]
+	if mine.Status != "fail" || mine.V4 != 100 || !strings.Contains(mine.Error, "сократился") {
+		t.Fatalf("shrunk: %+v", mine)
+	}
+	if err := s.DeleteList("mine"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Body("mine"); err == nil {
+		t.Fatal("deleted list still served")
+	}
+}
+
+func itoa(i int) string {
+	if i < 10 {
+		return string(rune('0' + i))
+	}
+	return itoa(i/10) + string(rune('0'+i%10))
+}

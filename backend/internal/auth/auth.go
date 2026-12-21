@@ -25,6 +25,13 @@ type User struct {
 	PasswordChangedAt time.Time `json:"passwordChangedAt"`
 	// MustChangePassword is set while the password is still the generated one.
 	MustChangePassword bool `json:"mustChangePassword"`
+	// Sign-in codes: the secret (base32), one waiting for confirmation,
+	// hashed recovery codes and the last time step used (no replays).
+	TOTPSecret    string    `json:"totpSecret,omitempty"`
+	TOTPPending   string    `json:"totpPending,omitempty"`
+	TOTPRecovery  []string  `json:"totpRecovery,omitempty"`
+	TOTPLastStep  int64     `json:"totpLastStep,omitempty"`
+	TOTPEnabledAt time.Time `json:"totpEnabledAt,omitzero"`
 }
 
 type Session struct {
@@ -147,7 +154,7 @@ func (s *Service) verify(ctx context.Context, hash, password string) (bool, erro
 
 // Login checks credentials and opens a session. The returned token is only
 // ever stored hashed.
-func (s *Service) Login(ctx context.Context, username, password, ip, ua string) (string, *Session, *User, error) {
+func (s *Service) Login(ctx context.Context, username, password, code, ip, ua string) (string, *Session, *User, error) {
 	displayIP := ip
 	now := time.Now()
 	key := userKey(username)
@@ -173,6 +180,23 @@ func (s *Service) Login(ctx context.Context, username, password, ip, ua string) 
 		s.byIP.fail(ip, now)
 		s.byUser.fail(key, now)
 		return "", nil, nil, ErrInvalidCredentials
+	}
+	// The second step: a code from the app, when the owner turned codes on.
+	if u.TOTPSecret != "" {
+		if strings.TrimSpace(code) == "" {
+			return "", nil, nil, ErrCodeRequired
+		}
+		if len(code) > 64 || !checkCode(&u, code, now) {
+			s.byIP.fail(ip, now)
+			s.byUser.fail(key, now)
+			return "", nil, nil, ErrBadCode
+		}
+		if _, err := store.Modify(s.db, store.Users, key, func(cur *User) error {
+			cur.TOTPLastStep, cur.TOTPRecovery = u.TOTPLastStep, u.TOTPRecovery
+			return nil
+		}); err != nil {
+			return "", nil, nil, err
+		}
 	}
 	s.byIP.success(ip)
 	s.byUser.success(key)
@@ -320,13 +344,15 @@ func (s *Service) ResetPassword(username string, out io.Writer) error {
 		u.PassHash = hash
 		u.PasswordChangedAt = time.Now().UTC()
 		u.MustChangePassword = true
+		// Whoever runs this on the server owns it: a lost phone must not lock them out.
+		u.TOTPSecret, u.TOTPPending, u.TOTPRecovery, u.TOTPLastStep, u.TOTPEnabledAt = "", "", nil, 0, time.Time{}
 		return nil
 	})
 	if err != nil {
 		return fmt.Errorf("пользователь %q не найден", username)
 	}
 	s.revokeAll(u.ID, "")
-	printCredentials(out, "пароль сброшен, все сессии завершены", u.Username, pw)
+	printCredentials(out, "пароль сброшен, вход по коду выключен, все сессии завершены", u.Username, pw)
 	return nil
 }
 

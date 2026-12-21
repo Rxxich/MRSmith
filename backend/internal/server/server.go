@@ -8,21 +8,26 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	"mrsmith/internal/apperr"
 	"mrsmith/internal/audit"
 	"mrsmith/internal/auth"
 	"mrsmith/internal/backup"
 	"mrsmith/internal/catalog"
+	"mrsmith/internal/certs"
 	"mrsmith/internal/config"
 	"mrsmith/internal/downloads"
 	"mrsmith/internal/fetch"
+	"mrsmith/internal/guard"
 	"mrsmith/internal/ipinfo"
 	"mrsmith/internal/mirror"
+	"mrsmith/internal/nodes"
 	"mrsmith/internal/notify"
 	"mrsmith/internal/rulesets"
 	"mrsmith/internal/storage"
 	"mrsmith/internal/store"
+	"mrsmith/internal/telemetry"
 )
 
 type Deps struct {
@@ -44,9 +49,16 @@ type Deps struct {
 	// nil turns their API off.
 	IPInfo  *ipinfo.Service
 	Catalog *catalog.Service
-	Log     *slog.Logger
-	Version string
-	UI      fs.FS
+	// Nodes are servers with the agent; nil turns the agent API off.
+	Nodes *nodes.Service
+	Certs *certs.Service
+	// Guard is the node protection profile and the block lists.
+	Guard *guard.Service
+	// Telemetry keeps Xray summaries and CrowdSec bans from the nodes.
+	Telemetry *telemetry.Store
+	Log       *slog.Logger
+	Version   string
+	UI        fs.FS
 	// Ctx bounds background work started by requests; cancel it on shutdown.
 	Ctx context.Context
 }
@@ -65,6 +77,12 @@ type Server struct {
 	mirrors *mirror.Service
 	ipinfo  *ipinfo.Service
 	catalog *catalog.Service
+	nodes   *nodes.Service
+	certs   *certs.Service
+	guard   *guard.Service
+	tm      *telemetry.Store
+	agents  *auth.Limiter // failed enrollment codes per IP
+	agentFS agentFiles
 	log     *slog.Logger
 	version string
 	bg      context.Context
@@ -72,13 +90,15 @@ type Server struct {
 	spa     *spa
 	handler http.Handler
 	builds  sync.WaitGroup // background builds started by requests
+	rep     repCache       // block list checks of node addresses
 	owners  sync.Map       // ruleset ID -> ownersCache
 }
 
 func New(d Deps) (*Server, error) {
 	s := &Server{
 		cfg: d.Config, db: d.DB, auth: d.Auth, rs: d.Rulesets, st: d.Storage, audit: d.Audit, fetch: d.Fetch,
-		dl: d.Downloads, tg: d.Telegram, bk: d.Backups, mirrors: d.Mirrors, ipinfo: d.IPInfo, catalog: d.Catalog, log: d.Log, version: d.Version, bg: d.Ctx, api: http.NewServeMux(),
+		dl: d.Downloads, tg: d.Telegram, bk: d.Backups, mirrors: d.Mirrors, ipinfo: d.IPInfo, catalog: d.Catalog, nodes: d.Nodes, certs: d.Certs, guard: d.Guard, tm: d.Telemetry, log: d.Log,
+		agents: auth.NewLimiter(10, 15*time.Minute, 5*time.Minute, 24*time.Hour), agentFS: agentFiles{dir: d.Config.AgentDir}, version: d.Version, bg: d.Ctx, api: http.NewServeMux(),
 	}
 	var err error
 	if s.spa, err = newSPA(d.UI, d.Config.PanelPath); err != nil {
@@ -105,6 +125,8 @@ func (s *Server) dispatch(w http.ResponseWriter, r *http.Request) {
 		s.serveRuleset(w, r)
 	case strings.HasPrefix(p, "/f/"):
 		s.serveFile(w, r)
+	case strings.HasPrefix(p, "/agent/"):
+		s.serveAgent(w, r)
 	case strings.HasPrefix(p, panel+"api/"):
 		setAPIHeaders(w.Header())
 		r2 := r.Clone(r.Context())
@@ -217,6 +239,9 @@ func (s *Server) routes() {
 	a.HandleFunc("POST /api/auth/logout", s.authed(s.handleLogout))
 	a.HandleFunc("GET /api/auth/me", s.authed(s.handleMe))
 	a.HandleFunc("POST /api/auth/password", s.authed(s.handlePassword))
+	a.HandleFunc("POST /api/auth/totp/setup", s.authed(s.handleTOTPSetup))
+	a.HandleFunc("POST /api/auth/totp/enable", s.authed(s.handleTOTPEnable))
+	a.HandleFunc("POST /api/auth/totp/disable", s.authed(s.handleTOTPDisable))
 	a.HandleFunc("POST /api/auth/username", s.authed(s.handleUsername))
 	a.HandleFunc("GET /api/auth/sessions", s.authed(s.handleSessions))
 	a.HandleFunc("DELETE /api/auth/sessions/{id}", s.authed(s.handleRevokeSession))
@@ -261,6 +286,7 @@ func (s *Server) routes() {
 
 	a.HandleFunc("GET /api/audit/candidates", s.authed(s.handleAuditCandidates))
 	a.HandleFunc("GET /api/audit/lookup", s.authed(s.handleAuditLookup))
+	a.HandleFunc("POST /api/audit/lookup/remove", s.authed(s.handleAuditLookupRemove))
 	a.HandleFunc("POST /api/audit", s.authed(s.handleAuditRun))
 	a.HandleFunc("GET /api/audit/{id}", s.authed(s.handleAuditReport))
 	a.HandleFunc("GET /api/audit/{id}/findings", s.authed(s.handleAuditFindings))
@@ -281,6 +307,50 @@ func (s *Server) routes() {
 	a.HandleFunc("GET /api/ipinfo/as", s.authed(s.handleFindAS))
 	a.HandleFunc("GET /api/rulesets/{id}/owners", s.authed(s.handleOwners))
 
+	a.HandleFunc("GET /api/nodes", s.authed(s.handleNodes))
+	a.HandleFunc("POST /api/nodes/codes", s.authed(s.handleNodeCode))
+	a.HandleFunc("GET /api/nodes/settings", s.authed(s.handleNodeSettings))
+	a.HandleFunc("PUT /api/nodes/settings", s.authed(s.handleSetNodeSettings))
+	a.HandleFunc("GET /api/nodes/{id}", s.authed(s.handleNode))
+	a.HandleFunc("PATCH /api/nodes/{id}", s.authed(s.handleRenameNode))
+	a.HandleFunc("DELETE /api/nodes/{id}", s.authed(s.handleDeleteNode))
+	a.HandleFunc("GET /api/nodes/{id}/metrics", s.authed(s.handleNodeMetrics))
+	a.HandleFunc("GET /api/nodes/{id}/install", s.authed(s.handleInstallOptions))
+	a.HandleFunc("PUT /api/nodes/{id}/protect", s.authed(s.handleNodeProtect))
+	a.HandleFunc("PUT /api/nodes/{id}/domain", s.authed(s.handleNodeDomain))
+	a.HandleFunc("GET /api/nodes/{id}/reputation", s.authed(s.handleNodeReputation))
+	a.HandleFunc("GET /api/guard", s.authed(s.handleGuard))
+	a.HandleFunc("PUT /api/guard/settings", s.authed(s.handleGuardSettings))
+	a.HandleFunc("PUT /api/guard/lists/{id}", s.authed(s.handleGuardList))
+	a.HandleFunc("DELETE /api/guard/lists/{id}", s.authed(s.handleDeleteGuardList))
+	a.HandleFunc("POST /api/guard/update", s.authed(s.handleGuardUpdate))
+	a.HandleFunc("GET /api/nodes/{id}/jobs", s.authed(s.handleJobs))
+	a.HandleFunc("POST /api/nodes/{id}/jobs", s.authed(s.handleCreateJob))
+	a.HandleFunc("GET /api/nodes/{id}/jobs/{job}", s.authed(s.handleJob))
+
+	a.HandleFunc("GET /api/certs", s.authed(s.handleCerts))
+	a.HandleFunc("POST /api/certs", s.authed(s.handleCreateCert))
+	a.HandleFunc("PUT /api/certs/settings", s.authed(s.handleCertSettings))
+	a.HandleFunc("POST /api/certs/accounts", s.authed(s.handleCreateDNSAccount))
+	a.HandleFunc("DELETE /api/certs/accounts/{id}", s.authed(s.handleDeleteDNSAccount))
+	a.HandleFunc("GET /api/certs/{id}", s.authed(s.handleCert))
+	a.HandleFunc("PUT /api/certs/{id}", s.authed(s.handleUpdateCert))
+	a.HandleFunc("DELETE /api/certs/{id}", s.authed(s.handleDeleteCert))
+	a.HandleFunc("POST /api/certs/{id}/renew", s.authed(s.handleRenewCert))
+	a.HandleFunc("GET /api/certs/{id}/files/{file}", s.authed(s.handleCertFile))
+
+	a.HandleFunc("GET /api/xray", s.authed(s.handleXray))
+	a.HandleFunc("GET /api/xray/errors", s.authed(s.handleXrayErrors))
+	a.HandleFunc("GET /api/security/decisions", s.authed(s.handleDecisions))
+	a.HandleFunc("POST /api/security/unban", s.authed(s.handleUnban))
+	a.HandleFunc("GET /api/security/alerts", s.authed(s.handleAlerts))
+	a.HandleFunc("GET /api/security/lists", s.authed(s.handleBlockLists))
+	a.HandleFunc("GET /api/security/map", s.authed(s.handleMap))
+	a.HandleFunc("GET /api/security/map/settings", s.authed(s.handleMapSettings))
+	a.HandleFunc("PUT /api/security/map/settings", s.authed(s.handleSaveMapSettings))
+	a.HandleFunc("GET /api/security/map/iss", s.authed(s.handleISS))
+	a.HandleFunc("GET /api/security/map/heat", s.authed(s.handleMapHeat))
+
 	a.HandleFunc("GET /api/catalog", s.authed(s.handleCatalog))
 	a.HandleFunc("POST /api/catalog/preview", s.authed(s.handleCatalogPreview))
 
@@ -296,6 +366,6 @@ func (s *Server) routes() {
 	a.HandleFunc("PUT /api/buckets/{name}/text", s.authed(s.handleSaveText))
 
 	a.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusNotFound, errorBody{"нет такого метода API"})
+		writeJSON(w, http.StatusNotFound, errorBody{Error: "нет такого метода API"})
 	})
 }

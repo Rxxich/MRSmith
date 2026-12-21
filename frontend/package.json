@@ -1,7 +1,7 @@
 {
   "name": "mrsmith-frontend",
   "private": true,
-  "version": "1.0.30",
+  "version": "1.1.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -11,14 +11,21 @@
   "dependencies": {
     "@fontsource-variable/geologica": "5.3.0",
     "@fontsource-variable/martian-mono": "5.3.0",
+    "@formkit/auto-animate": "0.11.0",
     "@tabler/icons-react": "3.52.0",
+    "d3-geo": "3.1.1",
     "react": "19.3.1",
     "react-dom": "19.3.1",
-    "react-router-dom": "7.18.6"
+    "react-router-dom": "7.18.6",
+    "satellite.js": "6.0.2",
+    "topojson-client": "3.1.0",
+    "world-atlas": "2.0.2"
   },
   "devDependencies": {
+    "@types/d3-geo": "3.1.0",
     "@types/react": "19.3.0",
     "@types/react-dom": "19.3.0",
+    "@types/topojson-client": "3.1.5",
     "@vitejs/plugin-react": "6.3.0",
     "typescript": "5.9.3",
     "vite": "8.3.8"

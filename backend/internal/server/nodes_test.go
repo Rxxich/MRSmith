@@ -1,0 +1,661 @@
+package server
+
+import (
+	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/hex"
+	"encoding/json"
+	"encoding/pem"
+	"fmt"
+	"io"
+	"math/big"
+	"net/http"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"mrsmith/internal/certs"
+	"mrsmith/internal/nodeproto"
+)
+
+// agentDo calls the agent API the way the agent does: no cookie, no CSRF.
+func (e *env) agentDo(path, token string, body any) (*http.Response, []byte) {
+	e.t.Helper()
+	raw, _ := json.Marshal(body)
+	req, _ := http.NewRequest("POST", e.srv.URL+path, bytes.NewReader(raw))
+	req.Header.Set("Content-Type", "application/json")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer res.Body.Close()
+	b, _ := io.ReadAll(res.Body)
+	return res, b
+}
+
+func TestNodeAgentFlow(t *testing.T) {
+	e := newEnv(t, "/panel/")
+	e.login("/panel/")
+
+	r, b := e.do("POST", "/panel/api/nodes/codes", nil, nil)
+	if r.StatusCode != 200 {
+		t.Fatalf("code: %d %s", r.StatusCode, b)
+	}
+	var code struct{ Code, Command string }
+	json.Unmarshal(b, &code)
+	if !strings.Contains(code.Command, e.srv.URL+"/agent/install.sh | sh -s -- "+code.Code) {
+		t.Fatalf("command: %s", code.Command)
+	}
+
+	// the install script points back at the panel, outside the panel path
+	res, err := http.Get(e.srv.URL + "/agent/install.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	script, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode != 200 || !strings.Contains(string(script), "PANEL='"+e.srv.URL+"'") {
+		t.Fatalf("install.sh: %d %.200s", res.StatusCode, script)
+	}
+
+	// builds: missing, then served with their checksum
+	if res, _ := http.Get(e.srv.URL + "/agent/bin/linux-amd64"); res.StatusCode != 404 {
+		t.Fatalf("missing build = %d", res.StatusCode)
+	}
+	os.MkdirAll(e.cfg.AgentDir, 0o755)
+	bin := []byte("\x7fELF fake agent")
+	os.WriteFile(e.cfg.AgentDir+"/mrsmith-agent-linux-amd64", bin, 0o755)
+	sum := sha256.Sum256(bin)
+	res, _ = http.Get(e.srv.URL + "/agent/bin/linux-amd64.sha256")
+	got, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if !strings.HasPrefix(string(got), hex.EncodeToString(sum[:])) {
+		t.Fatalf("sha256: %s", got)
+	}
+	if res, _ := http.Get(e.srv.URL + "/agent/bin/linux-mips"); res.StatusCode != 404 {
+		t.Fatalf("unknown arch = %d", res.StatusCode)
+	}
+
+	// a wrong code, then the right one; the code works once
+	if r, _ := e.agentDo(nodeproto.PathEnroll, "", nodeproto.EnrollRequest{Code: strings.Repeat("0", 32)}); r.StatusCode != 403 {
+		t.Fatalf("wrong code = %d", r.StatusCode)
+	}
+	info := nodeproto.Info{Hostname: "de-1", OS: "Debian GNU/Linux 13 (trixie)", Arch: "amd64", Agent: "test", Mode: "manage", CPUs: 1}
+	r, b = e.agentDo(nodeproto.PathEnroll, "", nodeproto.EnrollRequest{Code: code.Code, Info: info})
+	if r.StatusCode != 200 {
+		t.Fatalf("enroll: %d %s", r.StatusCode, b)
+	}
+	var enr nodeproto.EnrollResponse
+	json.Unmarshal(b, &enr)
+	if r, _ := e.agentDo(nodeproto.PathEnroll, "", nodeproto.EnrollRequest{Code: code.Code, Info: info}); r.StatusCode != 403 {
+		t.Fatalf("second use of a code = %d", r.StatusCode)
+	}
+
+	sample := nodeproto.Metrics{At: time.Now().Add(-5 * time.Second), CPU: 12.5, MemUsed: 300 << 20, MemTotal: 1 << 30, RxPps: 1500}
+	r, b = e.agentDo(nodeproto.PathSync, enr.Token, nodeproto.SyncRequest{Info: info, Samples: []nodeproto.Metrics{sample}})
+	if r.StatusCode != 200 || !strings.Contains(string(b), `"interval":30`) {
+		t.Fatalf("sync: %d %s", r.StatusCode, b)
+	}
+	if r, _ := e.agentDo(nodeproto.PathSync, "mrn_wrong", nodeproto.SyncRequest{Info: info}); r.StatusCode != 401 {
+		t.Fatalf("sync with a wrong token = %d", r.StatusCode)
+	}
+
+	_, b = e.do("GET", "/panel/api/nodes", nil, nil)
+	var list struct {
+		Nodes []struct {
+			ID     string
+			Name   string
+			Online bool
+			Latest *nodeproto.Metrics
+		}
+		Agent struct{ Builds []string }
+	}
+	json.Unmarshal(b, &list)
+	if len(list.Nodes) != 1 || !list.Nodes[0].Online || list.Nodes[0].Name != "de-1" || list.Nodes[0].Latest == nil || list.Nodes[0].Latest.CPU != 12.5 {
+		t.Fatalf("nodes: %s", b)
+	}
+	if len(list.Agent.Builds) != 1 || list.Agent.Builds[0] != "amd64" {
+		t.Fatalf("builds: %s", b)
+	}
+	id := list.Nodes[0].ID
+	if _, b := e.do("GET", "/panel/api/nodes/"+id+"/metrics", nil, nil); !strings.Contains(string(b), `"cpu":12.5`) {
+		t.Fatalf("metrics: %s", b)
+	}
+	if r, b := e.do("PATCH", "/panel/api/nodes/"+id, map[string]string{"name": "Германия"}, nil); r.StatusCode != 200 || !strings.Contains(string(b), "Германия") {
+		t.Fatalf("rename: %d %s", r.StatusCode, b)
+	}
+
+	// the settings never show the key itself
+	r, b = e.do("PUT", "/panel/api/nodes/settings", map[string]any{"secretKey": "eyJub2RlQ2VydFBlbSI6IkxTMHRMUzFDUlVkSlRpQkRSVkpVU1VaSlEwRlVSUzB0In0=", "panelIps": "198.51.100.7", "nodePort": 2222}, nil)
+	if r.StatusCode != 200 || strings.Contains(string(b), "RlQ2VydF") || !strings.Contains(string(b), `"secretKeySet":true`) {
+		t.Fatalf("settings: %d %s", r.StatusCode, b)
+	}
+
+	if r, _ := e.do("DELETE", "/panel/api/nodes/"+id, nil, nil); r.StatusCode != 204 {
+		t.Fatalf("delete = %d", r.StatusCode)
+	}
+	if r, _ := e.agentDo(nodeproto.PathSync, enr.Token, nodeproto.SyncRequest{Info: info}); r.StatusCode != 401 {
+		t.Fatalf("sync after delete = %d", r.StatusCode)
+	}
+	// the admin API is not reachable without a session
+	res, _ = http.Get(e.srv.URL + "/panel/api/nodes")
+	if res.StatusCode != 401 {
+		t.Fatalf("nodes without session = %d", res.StatusCode)
+	}
+}
+
+// fakeObtain stands in for Let's Encrypt: a self-signed certificate.
+func fakeObtain(c *certs.Cert, _ *certs.Account, _ map[string]string) ([]byte, []byte, bool, error) {
+	pk, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	tpl := &x509.Certificate{SerialNumber: big.NewInt(time.Now().UnixNano()), Subject: pkix.Name{CommonName: c.Domains[0]}, DNSNames: c.Domains,
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(90 * 24 * time.Hour)}
+	der, _ := x509.CreateCertificate(rand.Reader, tpl, tpl, &pk.PublicKey, pk)
+	kd, _ := x509.MarshalECPrivateKey(pk)
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: kd}), true, nil
+}
+
+func (e *env) enrollNode(host string) nodeproto.EnrollResponse {
+	e.t.Helper()
+	_, b := e.do("POST", "/api/nodes/codes", nil, nil)
+	var code struct{ Code string }
+	json.Unmarshal(b, &code)
+	r, b := e.agentDo(nodeproto.PathEnroll, "", nodeproto.EnrollRequest{Code: code.Code, Info: nodeproto.Info{Hostname: host}})
+	if r.StatusCode != 200 {
+		e.t.Fatalf("enroll: %s", b)
+	}
+	var enr nodeproto.EnrollResponse
+	json.Unmarshal(b, &enr)
+	return enr
+}
+
+func TestCertificateToNode(t *testing.T) {
+	e := newEnv(t, "/")
+	e.login("/")
+	de, nl := e.enrollNode("de-1"), e.enrollNode("nl-1")
+
+	r, b := e.do("POST", "/api/certs/accounts", map[string]any{"provider": "cloudflare", "creds": map[string]string{"token": "cf-token-abcdef"}}, nil)
+	if r.StatusCode != 201 || strings.Contains(string(b), "cf-token-abcdef") {
+		t.Fatalf("account: %d %s", r.StatusCode, b)
+	}
+	var acc struct{ ID string }
+	json.Unmarshal(b, &acc)
+	r, b = e.do("POST", "/api/certs", map[string]any{"domains": []string{"*.example.com", "example.com"}, "account": acc.ID,
+		"deploy": []map[string]string{{"node": de.NodeID, "target": "remnanode"}}}, nil)
+	if r.StatusCode != 201 {
+		t.Fatalf("create: %d %s", r.StatusCode, b)
+	}
+	var cert struct{ ID string }
+	json.Unmarshal(b, &cert)
+	if r, _ := e.do("POST", "/api/certs", map[string]any{"domains": []string{"x.org"}, "account": acc.ID,
+		"deploy": []map[string]string{{"node": strings.Repeat("a", 32), "target": "files"}}}, nil); r.StatusCode != 400 {
+		t.Fatalf("unknown node accepted: %d", r.StatusCode)
+	}
+	e.app.certs.CheckNow(context.Background())
+
+	// the node gets the spec in its sync, then the files
+	r, b = e.agentDo(nodeproto.PathSync, de.Token, nodeproto.SyncRequest{})
+	var res nodeproto.SyncResponse
+	json.Unmarshal(b, &res)
+	if len(res.Certs) != 1 || res.Certs[0].Target != "remnanode" || res.Certs[0].Name != "example.com" {
+		t.Fatalf("sync certs: %s", b)
+	}
+	r, b = e.agentDo(nodeproto.PathCert, de.Token, nodeproto.CertRequest{ID: cert.ID})
+	if r.StatusCode != 200 || !strings.Contains(string(b), "PRIVATE KEY") {
+		t.Fatalf("bundle: %d %.100s", r.StatusCode, b)
+	}
+	// another node gets nothing
+	if r, _ := e.agentDo(nodeproto.PathCert, nl.Token, nodeproto.CertRequest{ID: cert.ID}); r.StatusCode != 404 {
+		t.Fatalf("foreign node got the key: %d", r.StatusCode)
+	}
+	_, b = e.agentDo(nodeproto.PathSync, nl.Token, nodeproto.SyncRequest{})
+	if !strings.Contains(string(b), `"certs":[]`) {
+		t.Fatalf("foreign node sync: %s", b)
+	}
+
+	// the report shows on the certificate
+	e.agentDo(nodeproto.PathSync, de.Token, nodeproto.SyncRequest{Certs: []nodeproto.CertStatus{{ID: cert.ID, Target: "remnanode", Fingerprint: res.Certs[0].Fingerprint, At: time.Now()}}})
+	_, b = e.do("GET", "/api/certs/"+cert.ID, nil, nil)
+	if !strings.Contains(string(b), `"state":"ok"`) || !strings.Contains(string(b), `"staging":true`) {
+		t.Fatalf("cert view: %s", b)
+	}
+	if r, b := e.do("GET", "/api/certs/"+cert.ID+"/files/privkey.pem", nil, nil); r.StatusCode != 200 || !strings.Contains(string(b), "PRIVATE KEY") {
+		t.Fatalf("download: %d", r.StatusCode)
+	}
+
+	// deleting the node drops it from the certificate
+	e.do("DELETE", "/api/nodes/"+de.NodeID, nil, nil)
+	_, b = e.do("GET", "/api/certs/"+cert.ID, nil, nil)
+	if !strings.Contains(string(b), `"deploy":[]`) {
+		t.Fatalf("deploy after node delete: %s", b)
+	}
+}
+
+func TestXrayAndCrowdSecFromNode(t *testing.T) {
+	e := newEnv(t, "/")
+	e.login("/")
+	de := e.enrollNode("de-1")
+	now := time.Now().UTC()
+	r, b := e.agentDo(nodeproto.PathSync, de.Token, nodeproto.SyncRequest{
+		Xray: []nodeproto.XrayWindow{{From: now.Add(-5 * time.Minute).Truncate(5 * time.Minute),
+			Conns: []nodeproto.XrayConn{{User: "101", IP: "1.2.3.4", N: 3}},
+			Dests: []nodeproto.XrayDest{{User: "101", Host: "www.x.com", N: 3}}}},
+		XrayErrors: []nodeproto.LogLine{{At: now, Level: "error", Text: "[Error] app/dispatcher: boom"}},
+		CrowdSec:   []nodeproto.Decision{{ID: 7, Value: "6.6.6.6", Scope: "Ip", Type: "ban", Origin: "crowdsec", Scenario: "crowdsecurity/ssh-bf", Until: now.Add(time.Hour)}},
+	})
+	if r.StatusCode != 200 {
+		t.Fatalf("sync: %s", b)
+	}
+	if _, b := e.do("GET", "/api/xray?range=hour&host=x.com", nil, nil); !strings.Contains(string(b), `"user":"101"`) || !strings.Contains(string(b), `"conns":3`) {
+		t.Fatalf("xray: %s", b)
+	}
+	if _, b := e.do("GET", "/api/xray/errors", nil, nil); !strings.Contains(string(b), "boom") {
+		t.Fatalf("errors: %s", b)
+	}
+	if _, b := e.do("GET", "/api/security/decisions", nil, nil); !strings.Contains(string(b), `"active":1`) || !strings.Contains(string(b), "ssh-bf") {
+		t.Fatalf("decisions: %s", b)
+	}
+	// the ban is lifted: an empty list
+	e.agentDo(nodeproto.PathSync, de.Token, nodeproto.SyncRequest{CrowdSecEmpty: true})
+	if _, b := e.do("GET", "/api/security/decisions?range=day", nil, nil); !strings.Contains(string(b), `"active":0`) || !strings.Contains(string(b), `"total":1`) {
+		t.Fatalf("after unban: %s", b)
+	}
+	if r, _ := e.do("GET", "/api/xray?node=bad", nil, nil); r.StatusCode != 400 {
+		t.Fatalf("bad node = %d", r.StatusCode)
+	}
+}
+
+func TestAlertsGuardAndMap(t *testing.T) {
+	e := newEnv(t, "/")
+	e.login("/")
+	de := e.enrollNode("de-1")
+	now := time.Now().UTC()
+	sample := func(at time.Time, scan float64) nodeproto.Metrics {
+		return nodeproto.Metrics{At: at, Guard: map[string]float64{"c_scan": scan, "c_bl_gov": 2, "bad name": 5}}
+	}
+	r, b := e.agentDo(nodeproto.PathSync, de.Token, nodeproto.SyncRequest{
+		Info: nodeproto.Info{Hostname: "de-1", Addrs: []string{"203.0.113.9", "garbage"},
+			Guard: &nodeproto.GuardStatus{Table: "inet remnanode_tools", Lists: []string{"gov", "BAD!"}}},
+		Samples: []nodeproto.Metrics{sample(now.Add(-20*time.Second), 10), sample(now.Add(-10*time.Second), 30)},
+		CrowdSecAlerts: []nodeproto.Alert{{ID: 3, Scenario: "crowdsecurity/ssh-bf", Value: "6.6.6.6", Country: "DE", Lat: 52.5, Lon: 13.4, Events: 6,
+			Start: now.Add(-2 * time.Minute), Stop: now.Add(-time.Minute), Decision: "ban", DecisionFor: 14400,
+			Details: []nodeproto.AlertDetail{{Key: "target_user", Value: "root", N: 5}}}},
+		Guard: &nodeproto.GuardReport{Full: true, Entries: []nodeproto.GuardEntry{
+			{Kind: "ban", IP: "7.7.7.7", First: now.Add(-time.Hour), Until: now.Add(23 * time.Hour)},
+			{Kind: "gov", IP: "95.173.1.1", First: now.Add(-5 * time.Minute), Until: now.Add(24 * time.Hour)},
+			// knocking for hours, the last time two minutes ago: on the map
+			{Kind: "gov", IP: "95.173.1.2", First: now.Add(-3 * time.Hour), Last: now.Add(-2 * time.Minute), Until: now.Add(24 * time.Hour)},
+			// quiet for three hours: off the map
+			{Kind: "gov", IP: "95.173.1.3", First: now.Add(-3 * time.Hour), Until: now.Add(21 * time.Hour)},
+		}},
+	})
+	if r.StatusCode != 200 {
+		t.Fatalf("sync: %s", b)
+	}
+	if _, b := e.do("GET", "/api/security/alerts?range=hour", nil, nil); !strings.Contains(string(b), `"total":1`) || !strings.Contains(string(b), `"root"`) {
+		t.Fatalf("alerts: %s", b)
+	}
+	// the guard ban is listed with the CrowdSec bans
+	if _, b := e.do("GET", "/api/security/decisions", nil, nil); !strings.Contains(string(b), `"origin":"nftables"`) || !strings.Contains(string(b), "7.7.7.7") {
+		t.Fatalf("decisions: %s", b)
+	}
+	_, b = e.do("GET", "/api/security/lists", nil, nil)
+	var lists struct {
+		Report struct {
+			Lists []struct {
+				ID  string `json:"id"`
+				IPs int    `json:"ips"`
+			} `json:"lists"`
+		} `json:"report"`
+		Counters []struct {
+			Name string  `json:"name"`
+			Now  float64 `json:"now"`
+		} `json:"counters"`
+		Nodes []struct {
+			Guard *nodeproto.GuardStatus `json:"guard"`
+		} `json:"nodes"`
+	}
+	if err := json.Unmarshal(b, &lists); err != nil {
+		t.Fatal(err)
+	}
+	if len(lists.Report.Lists) != 1 || lists.Report.Lists[0].ID != "gov" || lists.Report.Lists[0].IPs != 3 || len(lists.Nodes) != 1 || strings.Join(lists.Nodes[0].Guard.Lists, ",") != "gov" {
+		t.Fatalf("lists: %s", b)
+	}
+	// a block list address that keeps knocking counts by its last hit
+	if _, b := e.do("GET", "/api/security/lists?range=hour", nil, nil); !strings.Contains(string(b), `"ips":2`) {
+		t.Fatalf("lists of the hour: %s", b)
+	}
+	byName := map[string]float64{}
+	for _, c := range lists.Counters {
+		byName[c.Name] = c.Now
+	}
+	if byName["c_scan"] != 30 || byName["c_bl_gov"] != 2 || len(byName) != 2 {
+		t.Fatalf("counters: %+v", lists.Counters)
+	}
+	if r, _ := e.do("GET", "/api/security/lists?list=BAD", nil, nil); r.StatusCode != 400 {
+		t.Fatalf("bad list = %d", r.StatusCode)
+	}
+
+	// No IP base here: the alert is placed by CrowdSec's own GeoIP, the rest
+	// waits for the base.
+	_, b = e.do("GET", "/api/security/map?range=hour", nil, nil)
+	var m struct {
+		Nodes []struct {
+			Name   string `json:"name"`
+			Placed bool   `json:"placed"`
+		} `json:"nodes"`
+		Points []struct {
+			Kind   string `json:"kind"`
+			Lat    float64
+			N      int `json:"n"`
+			Top    string
+			Labels []struct{ Name string } `json:"labels"`
+		} `json:"points"`
+		Recent      []struct{ Kind, IP string } `json:"recent"`
+		RecentKinds map[string]int              `json:"recentKinds"`
+		Unplaced    int                         `json:"unplaced"`
+		Geo         string                      `json:"geo"`
+	}
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	// on the map only what was active in the last 15 minutes: the alert and
+	// two block list addresses; the ban of an hour ago and the quiet hit are not
+	if len(m.Nodes) != 1 || m.Nodes[0].Placed || m.Geo != "off" || m.Unplaced != 2 {
+		t.Fatalf("map: %s", b)
+	}
+	if len(m.Points) != 1 || m.Points[0].Kind != "crowdsec" || m.Points[0].Lat != 52.5 || m.Points[0].Top != "6.6.6.6" || m.Points[0].Labels[0].Name != "crowdsecurity/ssh-bf" {
+		t.Fatalf("points: %s", b)
+	}
+	if len(m.Recent) != 1 || m.Recent[0].IP != "6.6.6.6" || m.RecentKinds["crowdsec"] != 1 || len(m.RecentKinds) != 1 {
+		t.Fatalf("recent: %s", b)
+	}
+
+	// map settings: by default only sources active in the last 15 minutes
+	if _, b := e.do("GET", "/api/security/map/settings", nil, nil); !strings.Contains(string(b), `"liveOnly":true`) || !strings.Contains(string(b), `"liveMinutes":15`) {
+		t.Fatalf("default settings: %s", b)
+	}
+	if _, b := e.do("GET", "/api/security/map", nil, nil); !strings.Contains(string(b), `"live":15`) || !strings.Contains(string(b), `"unplaced":2`) {
+		t.Fatalf("live map: %s", b)
+	}
+	if r, _ := e.do("PUT", "/api/security/map/settings", map[string]any{"liveOnly": true, "liveMinutes": 0}, nil); r.StatusCode != 400 {
+		t.Fatalf("zero minutes accepted: %d", r.StatusCode)
+	}
+	if _, b := e.do("PUT", "/api/security/map/settings", map[string]any{"liveOnly": false, "liveMinutes": 30}, nil); !strings.Contains(string(b), `"liveOnly":false`) {
+		t.Fatalf("save settings: %s", b)
+	}
+	// the whole day: the old ban and the quiet address are back
+	if _, b := e.do("GET", "/api/security/map?range=day", nil, nil); !strings.Contains(string(b), `"live":0`) || !strings.Contains(string(b), `"unplaced":4`) {
+		t.Fatalf("day map: %s", b)
+	}
+	if _, b := e.do("GET", "/api/security/map", nil, nil); !strings.Contains(string(b), `"live":0`) {
+		t.Fatalf("saved setting not used: %s", b)
+	}
+	if _, b := e.do("GET", "/api/security/map/heat?days=7", nil, nil); !strings.Contains(string(b), `"heat":[]`) || !strings.Contains(string(b), `"days":7`) {
+		t.Fatalf("heat: %s", b)
+	}
+	if r, _ := e.do("GET", "/api/security/map/heat?days=3", nil, nil); r.StatusCode != 400 {
+		t.Fatalf("heat days=3: %d", r.StatusCode)
+	}
+	if r, _ := e.do("GET", "/api/security/map?live=5000", nil, nil); r.StatusCode != 400 {
+		t.Fatalf("live=5000: %d", r.StatusCode)
+	}
+	// a month comes from the daily history: the alert, the ban and the three addresses
+	if _, b := e.do("GET", "/api/security/map?range=month&heat=30", nil, nil); !strings.Contains(string(b), `"unplaced":4`) || !strings.Contains(string(b), `"heat":[]`) || !strings.Contains(string(b), `"kind":"crowdsec"`) {
+		t.Fatalf("month map: %s", b)
+	}
+	// the look of the map is saved with the rest
+	v := map[string]any{"nightLights": false, "atmosphere": true, "spin": true, "spinSpeed": 3, "arcs": true, "heat": true, "heatDays": 30,
+		"iss": false, "glow": 80, "maxBursts": 20, "economy": true, "events": true}
+	if _, b := e.do("PUT", "/api/security/map/settings", map[string]any{"liveOnly": true, "liveMinutes": 15, "visual": v}, nil); !strings.Contains(string(b), `"economy":true`) || !strings.Contains(string(b), `"heatDays":30`) || !strings.Contains(string(b), `"events":true`) {
+		t.Fatalf("visual: %s", b)
+	}
+	v["heatDays"] = 12
+	if r, _ := e.do("PUT", "/api/security/map/settings", map[string]any{"liveOnly": true, "liveMinutes": 15, "visual": v}, nil); r.StatusCode != 400 {
+		t.Fatalf("heatDays 12 accepted: %d", r.StatusCode)
+	}
+}
+
+func TestValidTLE(t *testing.T) {
+	l1 := "1 25544U 98067A   26354.50000000  .00016717  00000-0  10270-3 0  9002"
+	l2 := "2 25544  51.6416 247.4627 0006703 130.5360 325.0288 15.72125391563537"
+	// the checksum is the last digit; fix it for these sample lines
+	fix := func(l string) string {
+		sum := 0
+		for _, c := range l[:68] {
+			if c >= '0' && c <= '9' {
+				sum += int(c - '0')
+			} else if c == '-' {
+				sum++
+			}
+		}
+		return l[:68] + strconv.Itoa(sum%10)
+	}
+	l1, l2 = fix(l1), fix(l2)
+	if !validTLE(l1, '1') || !validTLE(l2, '2') {
+		t.Fatal("good lines refused")
+	}
+	if validTLE(l1[:68]+"x", '1') || validTLE(l2, '1') || validTLE("1 short", '1') {
+		t.Fatal("bad lines accepted")
+	}
+}
+
+func TestInstallJob(t *testing.T) {
+	e := newEnv(t, "/")
+	e.login("/")
+	de, obs := e.enrollNode("de-1"), e.enrollNode("obs-1")
+	manage := nodeproto.Info{Hostname: "de-1", Mode: nodeproto.ModeManage}
+	e.agentDo(nodeproto.PathSync, de.Token, nodeproto.SyncRequest{Info: manage})
+	e.agentDo(nodeproto.PathSync, obs.Token, nodeproto.SyncRequest{Info: nodeproto.Info{Hostname: "obs-1"}})
+
+	secretKey := "eyJub2RlQ2VydFBlbSI6Ik1JSUJ0ZXN0a2V5In0="
+	if r, b := e.do("PUT", "/api/nodes/settings", map[string]any{"secretKey": secretKey, "panelIps": "203.0.113.10", "nodePort": 2222}, nil); r.StatusCode != 200 {
+		t.Fatalf("settings: %s", b)
+	}
+	_, b := e.do("POST", "/api/certs/accounts", map[string]any{"provider": "cloudflare", "creds": map[string]string{"token": "cf-token-abcdef"}}, nil)
+	var acc struct{ ID string }
+	json.Unmarshal(b, &acc)
+	_, b = e.do("POST", "/api/certs", map[string]any{"domains": []string{"*.example.com"}, "account": acc.ID}, nil)
+	var cert struct{ ID string }
+	json.Unmarshal(b, &cert)
+	e.app.certs.CheckNow(context.Background())
+
+	templateList.Lock()
+	templateList.names, templateList.at, templateList.err = []string{"neon-site", "other"}, time.Now(), ""
+	templateList.Unlock()
+	_, b = e.do("GET", "/api/nodes/"+de.NodeID+"/install", nil, nil)
+	if !strings.Contains(string(b), `"neon-site"`) || !strings.Contains(string(b), cert.ID) || !strings.Contains(string(b), `"secretKeySet":true`) || strings.Contains(string(b), secretKey) {
+		t.Fatalf("options: %s", b)
+	}
+
+	install := map[string]any{"domain": "DE.example.com", "certId": cert.ID, "version": "latest", "stub": "static", "template": "random",
+		"xhttpPath": "xh", "grpcPath": "/gr", "core": true, "logs": true, "firewall": true, "panelIpsText": "203.0.113.10, 198.51.100.0/24"}
+	// a certificate for other names is refused
+	bad := map[string]any{"kind": "install", "install": map[string]any{"domain": "de.other.org", "certId": cert.ID, "stub": "none"}}
+	if r, b := e.do("POST", "/api/nodes/"+de.NodeID+"/jobs", bad, nil); r.StatusCode != 400 || !strings.Contains(string(b), "не подходит") {
+		t.Fatalf("foreign domain: %d %s", r.StatusCode, b)
+	}
+	if r, _ := e.do("POST", "/api/nodes/"+obs.NodeID+"/jobs", map[string]any{"kind": "restart"}, nil); r.StatusCode != 400 {
+		t.Fatalf("observe-mode node took a job: %d", r.StatusCode)
+	}
+	r, b := e.do("POST", "/api/nodes/"+de.NodeID+"/jobs", map[string]any{"kind": "install", "install": install}, nil)
+	if r.StatusCode != 200 || strings.Contains(string(b), secretKey) {
+		t.Fatalf("create: %d %s", r.StatusCode, b)
+	}
+	var job struct{ ID, Status string }
+	json.Unmarshal(b, &job)
+	if job.Status != "queued" {
+		t.Fatalf("job: %s", b)
+	}
+	if r, _ := e.do("POST", "/api/nodes/"+de.NodeID+"/jobs", map[string]any{"kind": "restart"}, nil); r.StatusCode != 409 {
+		t.Fatalf("second job while one waits: %d", r.StatusCode)
+	}
+
+	// the agent gets the job with the secret, and the certificate
+	_, b = e.agentDo(nodeproto.PathSync, de.Token, nodeproto.SyncRequest{Info: manage})
+	var res nodeproto.SyncResponse
+	json.Unmarshal(b, &res)
+	if res.Job == nil || res.Job.ID != job.ID || res.Job.Install == nil {
+		t.Fatalf("sync: %s", b)
+	}
+	sp := res.Job.Install
+	if sp.SecretKey != secretKey || sp.Domain != "de.example.com" || sp.XHTTPPath != "/xh/" || sp.Template != "neon-site" && sp.Template != "other" ||
+		sp.NodePort != 2222 || sp.LogDays != 30 || strings.Join(sp.PanelIPs, ",") != "203.0.113.10,198.51.100.0/24" {
+		t.Fatalf("spec: %+v", sp)
+	}
+	if len(res.Certs) != 1 || res.Certs[0].Target != "remnanode" {
+		t.Fatalf("certificate not assigned: %+v", res.Certs)
+	}
+	if r, b := e.agentDo(nodeproto.PathCert, de.Token, nodeproto.CertRequest{ID: cert.ID}); r.StatusCode != 200 {
+		t.Fatalf("bundle: %s", b)
+	}
+	// it runs: the panel stops sending it and shows the steps
+	running := nodeproto.JobState{ID: job.ID, Kind: "install", Status: "running", Started: time.Now(),
+		Steps: []nodeproto.JobStep{{Name: "check", Title: "Проверка сервера", Status: "ok"}, {Name: "docker", Title: "Docker", Status: "run"}}}
+	_, b = e.agentDo(nodeproto.PathSync, de.Token, nodeproto.SyncRequest{Info: manage, Job: &running})
+	if strings.Contains(string(b), `"job"`) {
+		t.Fatalf("running job sent again: %s", b)
+	}
+	_, b = e.do("GET", "/api/nodes/"+de.NodeID+"/jobs/"+job.ID, nil, nil)
+	if !strings.Contains(string(b), `"status":"running"`) || !strings.Contains(string(b), "Docker") || strings.Contains(string(b), secretKey) {
+		t.Fatalf("job view: %s", b)
+	}
+	done := running
+	done.Status, done.Steps[1].Status, done.Finished = "done", "ok", time.Now()
+	e.agentDo(nodeproto.PathSync, de.Token, nodeproto.SyncRequest{Info: manage, Job: &done})
+	_, b = e.do("GET", "/api/nodes/"+de.NodeID+"/jobs", nil, nil)
+	if !strings.Contains(string(b), `"status":"done"`) || strings.Contains(string(b), secretKey) || strings.Contains(string(b), `"secret"`) {
+		t.Fatalf("jobs: %s", b)
+	}
+	// another node cannot report on it
+	fake := done
+	fake.Status = "failed"
+	e.agentDo(nodeproto.PathSync, obs.Token, nodeproto.SyncRequest{Job: &fake})
+	if _, b := e.do("GET", "/api/nodes/"+de.NodeID+"/jobs/"+job.ID, nil, nil); !strings.Contains(string(b), `"status":"done"`) {
+		t.Fatalf("a foreign report changed the job: %s", b)
+	}
+	// now a restart can go
+	if r, b := e.do("POST", "/api/nodes/"+de.NodeID+"/jobs", map[string]any{"kind": "restart"}, nil); r.StatusCode != 200 {
+		t.Fatalf("restart: %s", b)
+	}
+}
+
+func TestProtectionToNode(t *testing.T) {
+	e := newEnv(t, "/")
+	e.login("/")
+	de, obs := e.enrollNode("de-1"), e.enrollNode("obs-1")
+	manage := nodeproto.Info{Hostname: "de-1", Mode: nodeproto.ModeManage}
+	e.agentDo(nodeproto.PathSync, de.Token, nodeproto.SyncRequest{Info: manage})
+	e.agentDo(nodeproto.PathSync, obs.Token, nodeproto.SyncRequest{Info: nodeproto.Info{Hostname: "obs-1"}})
+
+	if r, _ := e.do("PUT", "/api/nodes/"+obs.NodeID+"/protect", map[string]bool{"on": true}, nil); r.StatusCode != 400 {
+		t.Fatalf("observe node protected: %d", r.StatusCode)
+	}
+	// nothing is said to a node without protection
+	_, b := e.agentDo(nodeproto.PathSync, de.Token, nodeproto.SyncRequest{Info: manage})
+	if strings.Contains(string(b), `"guard"`) {
+		t.Fatalf("unprotected node got a spec: %s", b)
+	}
+	e.do("PUT", "/api/nodes/settings", map[string]any{"panelIps": "198.51.100.7", "nodePort": 2222}, nil)
+	_, b = e.do("GET", "/api/guard", nil, nil)
+	var page struct {
+		Settings map[string]any
+		Lists    []struct{ ID string }
+	}
+	json.Unmarshal(b, &page)
+	settings := page.Settings
+	settings["local"] = []string{"45.1.2.0/24"}
+	if r, b := e.do("PUT", "/api/guard/settings", settings, nil); r.StatusCode != 200 {
+		t.Fatalf("settings: %s", b)
+	}
+	if r, b := e.do("PUT", "/api/nodes/"+de.NodeID+"/protect", map[string]bool{"on": true}, nil); r.StatusCode != 200 || !strings.Contains(string(b), `"protect":true`) {
+		t.Fatalf("protect: %s", b)
+	}
+	_, b = e.agentDo(nodeproto.PathSync, de.Token, nodeproto.SyncRequest{Info: manage})
+	var res nodeproto.SyncResponse
+	json.Unmarshal(b, &res)
+	sp := res.Guard
+	if sp == nil || !sp.Enabled || sp.BanTime != "1d" || !slices.Contains(sp.Whitelist, "198.51.100.7") || len(sp.Lists) != 1 || sp.Lists[0].ID != "local" {
+		t.Fatalf("spec: %s", b)
+	}
+	r, b := e.agentDo(nodeproto.PathList, de.Token, nodeproto.ListRequest{ID: "local"})
+	if r.StatusCode != 200 || !strings.Contains(string(b), "45.1.2.0/24") {
+		t.Fatalf("list: %d %s", r.StatusCode, b)
+	}
+	if r, _ := e.agentDo(nodeproto.PathList, "mrn_wrong", nodeproto.ListRequest{ID: "local"}); r.StatusCode != 401 {
+		t.Fatalf("list without a token: %d", r.StatusCode)
+	}
+	// off: a node that runs the protection is told to take it off
+	e.do("PUT", "/api/nodes/"+de.NodeID+"/protect", map[string]bool{"on": false}, nil)
+	managed := manage
+	managed.Guard = &nodeproto.GuardStatus{Table: nodeproto.ManagedTable, Managed: true, Applied: sp.Version}
+	_, b = e.agentDo(nodeproto.PathSync, de.Token, nodeproto.SyncRequest{Info: managed})
+	if !strings.Contains(string(b), `"guard":{"enabled":false`) {
+		t.Fatalf("not told to take it off: %s", b)
+	}
+	if _, b := e.do("GET", "/api/guard", nil, nil); !strings.Contains(string(b), `"managed":true`) {
+		t.Fatalf("guard page: %.300s", b)
+	}
+}
+
+func TestSystemJobs(t *testing.T) {
+	e := newEnv(t, "/")
+	e.login("/")
+	n := e.enrollNode("de-1")
+	old := nodeproto.Info{Hostname: "de-1", Mode: nodeproto.ModeManage}
+	e.agentDo(nodeproto.PathSync, n.Token, nodeproto.SyncRequest{Info: old})
+	jobs := "/api/nodes/" + n.NodeID + "/jobs"
+	// an agent that does not report the system cannot tune it
+	if r, b := e.do("POST", jobs, map[string]any{"kind": "optimize"}, nil); r.StatusCode != 400 || !strings.Contains(string(b), "обновите") {
+		t.Fatalf("old agent: %d %s", r.StatusCode, b)
+	}
+	info := old
+	info.System = &nodeproto.SystemStatus{Virt: "kvm", Updates: "weird", SSH: &nodeproto.SSHStatus{Ports: []int{22, 0, 70000}, KeyUsers: []string{"root"}}}
+	e.agentDo(nodeproto.PathSync, n.Token, nodeproto.SyncRequest{Info: info})
+	_, b := e.do("GET", "/api/nodes/"+n.NodeID, nil, nil)
+	if !strings.Contains(string(b), `"ports":[22]`) || strings.Contains(string(b), "weird") {
+		t.Fatalf("system info not cleaned: %s", b)
+	}
+	for _, bad := range []map[string]any{
+		{"kind": "ssh"},
+		{"kind": "ssh", "ssh": map[string]any{"ports": []int{22, 443}}},
+		{"kind": "ssh", "ssh": map[string]any{"ports": []int{1, 2, 3, 4, 5}}},
+	} {
+		if r, b := e.do("POST", jobs, bad, nil); r.StatusCode != 400 {
+			t.Fatalf("bad ssh %v: %d %s", bad, r.StatusCode, b)
+		}
+	}
+	r, b := e.do("POST", jobs, map[string]any{"kind": "ssh", "ssh": map[string]any{"keyOnly": true, "ports": []int{2233, 22, 22}}}, nil)
+	if r.StatusCode != 200 {
+		t.Fatalf("ssh: %s", b)
+	}
+	var job struct{ ID string }
+	json.Unmarshal(b, &job)
+	_, b = e.agentDo(nodeproto.PathSync, n.Token, nodeproto.SyncRequest{Info: info})
+	var res nodeproto.SyncResponse
+	json.Unmarshal(b, &res)
+	if res.Job == nil || res.Job.Kind != "ssh" || res.Job.SSH == nil || !res.Job.SSH.KeyOnly || fmt.Sprint(res.Job.SSH.Ports) != "[22 2233]" {
+		t.Fatalf("agent got: %s", b)
+	}
+	done := nodeproto.JobState{ID: job.ID, Kind: "ssh", Status: "done", Started: time.Now(), Finished: time.Now(), Steps: []nodeproto.JobStep{}}
+	e.agentDo(nodeproto.PathSync, n.Token, nodeproto.SyncRequest{Info: info, Job: &done})
+	// a rollback carries nothing else; an optimize rollback makes no swap
+	e.do("POST", jobs, map[string]any{"kind": "optimize", "optimize": map[string]any{"rollback": true, "swap": true}}, nil)
+	_, b = e.agentDo(nodeproto.PathSync, n.Token, nodeproto.SyncRequest{Info: info})
+	res = nodeproto.SyncResponse{}
+	json.Unmarshal(b, &res)
+	if res.Job == nil || res.Job.Optimize == nil || !res.Job.Optimize.Rollback || res.Job.Optimize.Swap {
+		t.Fatalf("optimize rollback: %s", b)
+	}
+}

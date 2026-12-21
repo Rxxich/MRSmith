@@ -1,0 +1,250 @@
+// Package telemetry keeps what node agents report about traffic and
+// attacks: Xray summaries, Xray errors, CrowdSec decisions and alerts, and
+// the sets of the nftables guard. It lives in
+// its own bbolt file next to the main database, stores data by day and
+// drops old days whole; it never goes into backups.
+package telemetry
+
+import (
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strconv"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	bolt "go.etcd.io/bbolt"
+
+	"mrsmith/internal/nodeproto"
+)
+
+var (
+	bXray     = []byte("xray")      // day → "unix|node" → XrayWindow
+	bXrayErr  = []byte("xray_err")  // node → seq → nodeLine
+	bDecision = []byte("decisions") // "node|id" → Decision
+	bAlert    = []byte("alerts")    // day → "unix|node|id" → Alert
+	bGuard    = []byte("guard")     // "node|kind|ip" → GuardRecord
+)
+
+const maxErrPerNode = 1000
+
+type Store struct {
+	db   *bolt.DB
+	now  func() time.Time
+	keep time.Duration
+	mu   sync.Mutex
+	// g mirrors the guard records; gw keeps their writers one at a time.
+	g  guardMem
+	gw sync.Mutex
+	// maxSpan: the longest alert stored (ns), so a window read skips the rest.
+	maxSpan atomic.Int64
+}
+
+// Open opens (or creates) the file; keepDays bounds how long data stays.
+func Open(path string, keepDays int) (*Store, error) {
+	db, err := bolt.Open(path, 0o600, &bolt.Options{Timeout: 3 * time.Second, NoFreelistSync: true})
+	if err != nil {
+		return nil, fmt.Errorf("telemetry: %w", err)
+	}
+	var span time.Duration
+	err = db.Update(func(tx *bolt.Tx) error {
+		for _, b := range [][]byte{bXray, bXrayErr, bDecision, bAlert, bGuard, bHistory} {
+			if _, err := tx.CreateBucketIfNotExists(b); err != nil {
+				return err
+			}
+		}
+		span = findSpan(tx)
+		return backfillHistory(tx)
+	})
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	if keepDays < 1 {
+		keepDays = 7
+	}
+	st := &Store{db: db, now: time.Now, keep: time.Duration(keepDays) * 24 * time.Hour}
+	st.maxSpan.Store(int64(span))
+	return st, nil
+}
+
+func (s *Store) Close() error { return s.db.Close() }
+
+func (s *Store) KeepDays() int { return int(s.keep / (24 * time.Hour)) }
+
+func day(t time.Time) []byte { return []byte(t.UTC().Format(time.DateOnly)) }
+
+// AddXray saves finished windows of a node. A window sent twice (the agent
+// did not get the answer) replaces itself.
+func (s *Store) AddXray(node string, ws []nodeproto.XrayWindow) error {
+	if len(ws) == 0 {
+		return nil
+	}
+	oldest := s.now().Add(-s.keep)
+	return s.db.Update(func(tx *bolt.Tx) error {
+		root := tx.Bucket(bXray)
+		for _, w := range ws {
+			if w.From.Before(oldest) || w.From.After(s.now().Add(time.Hour)) {
+				continue
+			}
+			b, err := root.CreateBucketIfNotExists(day(w.From))
+			if err != nil {
+				return err
+			}
+			raw, err := json.Marshal(w)
+			if err != nil {
+				return err
+			}
+			key := strconv.FormatInt(w.From.Unix(), 10) + "|" + node
+			resent := b.Get([]byte(key)) != nil
+			if err := b.Put([]byte(key), raw); err != nil {
+				return err
+			}
+			if !resent {
+				at := w.From.Add(windowLen)
+				for _, c := range w.Conns {
+					if err := histAdd(tx, at, node, HistClient, c.IP, c.User, c.N); err != nil {
+						return err
+					}
+				}
+			}
+		}
+		return nil
+	})
+}
+
+type nodeLine struct {
+	nodeproto.LogLine
+	Node string `json:"node"`
+}
+
+func (s *Store) AddXrayErrors(node string, lines []nodeproto.LogLine) error {
+	if len(lines) == 0 {
+		return nil
+	}
+	return s.db.Update(func(tx *bolt.Tx) error {
+		b, err := tx.Bucket(bXrayErr).CreateBucketIfNotExists([]byte(node))
+		if err != nil {
+			return err
+		}
+		for _, l := range lines {
+			seq, _ := b.NextSequence()
+			k := make([]byte, 8)
+			binary.BigEndian.PutUint64(k, seq)
+			raw, _ := json.Marshal(nodeLine{LogLine: l, Node: node})
+			if err := b.Put(k, raw); err != nil {
+				return err
+			}
+		}
+		// keep the newest ones
+		over := b.Stats().KeyN - maxErrPerNode
+		c := b.Cursor()
+		for k, _ := c.First(); k != nil && over > 0; k, _ = c.Next() {
+			if err := c.Delete(); err != nil {
+				return err
+			}
+			over--
+		}
+		return nil
+	})
+}
+
+type ErrorLine struct {
+	nodeproto.LogLine
+	Node string `json:"node"`
+}
+
+// XrayErrors returns the newest error lines, of one node or all.
+func (s *Store) XrayErrors(node string, limit int) ([]ErrorLine, error) {
+	var out []ErrorLine
+	err := s.db.View(func(tx *bolt.Tx) error {
+		return tx.Bucket(bXrayErr).ForEachBucket(func(name []byte) error {
+			if node != "" && string(name) != node {
+				return nil
+			}
+			c := tx.Bucket(bXrayErr).Bucket(name).Cursor()
+			n := 0
+			for k, v := c.Last(); k != nil && n < limit; k, v = c.Prev() {
+				var l ErrorLine
+				if json.Unmarshal(v, &l) == nil {
+					out = append(out, l)
+					n++
+				}
+			}
+			return nil
+		})
+	})
+	sortLines(out)
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	if out == nil {
+		out = []ErrorLine{}
+	}
+	return out, err
+}
+
+// ForgetNode drops what a deleted node reported.
+func (s *Store) ForgetNode(node string) error {
+	s.gw.Lock()
+	defer s.gw.Unlock()
+	defer s.g.dropNode(node)
+	return s.db.Update(func(tx *bolt.Tx) error {
+		if err := tx.Bucket(bXrayErr).DeleteBucket([]byte(node)); err != nil && !errors.Is(err, bolt.ErrBucketNotFound) {
+			return err
+		}
+		p := []byte(node + "|")
+		for _, name := range [][]byte{bDecision, bGuard} {
+			c := tx.Bucket(name).Cursor()
+			for k, _ := c.Seek(p); k != nil && len(k) >= len(p) && string(k[:len(p)]) == string(p); k, _ = c.Seek(p) {
+				if err := c.Delete(); err != nil {
+					return err
+				}
+			}
+		}
+		if err := forgetHistory(tx, node); err != nil {
+			return err
+		}
+		return forgetAlerts(tx, node)
+	})
+}
+
+// Prune drops days older than the keep period.
+func (s *Store) Prune() error {
+	cut := string(day(s.now().Add(-s.keep)))
+	s.gw.Lock()
+	defer s.gw.Unlock()
+	var gone []string
+	err := s.db.Update(func(tx *bolt.Tx) error {
+		root := tx.Bucket(bXray)
+		var old [][]byte
+		_ = root.ForEachBucket(func(name []byte) error {
+			if string(name) < cut {
+				old = append(old, append([]byte(nil), name...))
+			}
+			return nil
+		})
+		for _, n := range old {
+			if err := root.DeleteBucket(n); err != nil {
+				return err
+			}
+		}
+		if err := s.pruneAlerts(tx); err != nil {
+			return err
+		}
+		var err error
+		if gone, err = s.pruneGuard(tx); err != nil {
+			return err
+		}
+		if err := s.pruneHistory(tx); err != nil {
+			return err
+		}
+		return s.pruneDecisions(tx)
+	})
+	if err == nil {
+		s.g.apply(nil, gone)
+	}
+	return err
+}

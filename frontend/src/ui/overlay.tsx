@@ -11,10 +11,14 @@ interface ModalProps {
   children: ReactNode
   footer?: ReactNode
   wide?: boolean
+  /** A panel at the right edge, full height: details next to the page. */
+  side?: boolean
+  /** Controls at the head, next to the title. */
+  head?: ReactNode
 }
 
 /** Native <dialog>: focus trapping, Esc and inert background come for free. */
-export function Modal({ open, onClose, title, children, footer, wide }: ModalProps) {
+export function Modal({ open, onClose, title, children, footer, wide, side, head }: ModalProps) {
   const ref = useRef<HTMLDialogElement>(null)
   useEffect(() => {
     const d = ref.current
@@ -25,7 +29,7 @@ export function Modal({ open, onClose, title, children, footer, wide }: ModalPro
   return (
     <dialog
       ref={ref}
-      className={wide ? 'modal wide' : 'modal'}
+      className={side ? 'modal sheet' : wide ? 'modal wide' : 'modal'}
       onCancel={(e) => {
         e.preventDefault()
         onClose()
@@ -38,6 +42,7 @@ export function Modal({ open, onClose, title, children, footer, wide }: ModalPro
         <>
           <div className="modal-head">
             <h2>{title}</h2>
+            {head && <div className="modal-head-tools">{head}</div>}
             <Button variant="ghost" size="sm" iconOnly onClick={onClose} aria-label="Закрыть" icon={<IconX size={16} />} />
           </div>
           <div className="modal-body">{children}</div>

@@ -210,3 +210,46 @@ export function isText(contentType: string) {
 export function isRuleFile(key: string) {
   return /\.(mrs|ya?ml|txt|list|conf)$/i.test(key)
 }
+
+/** Network speed from bytes per second, in bits as providers count it. */
+export function fmtBits(bytesPerSec: number): string {
+  const b = bytesPerSec * 8
+  if (b < 1000) return `${Math.round(b)} бит/с`
+  if (b < 1e6) return `${(b / 1e3).toFixed(b < 1e4 ? 1 : 0)} Кбит/с`
+  if (b < 1e9) return `${(b / 1e6).toFixed(b < 1e7 ? 1 : 0)} Мбит/с`
+  return `${(b / 1e9).toFixed(2)} Гбит/с`
+}
+
+/** A compact count: 950, 1.2K, 34K, 1.5M. */
+export function fmtCompact(n: number): string {
+  if (n < 1000) return n < 10 && n % 1 ? n.toFixed(1) : String(Math.round(n))
+  if (n < 1e6) return `${(n / 1e3).toFixed(n < 1e4 ? 1 : 0)}K`
+  return `${(n / 1e6).toFixed(n < 1e7 ? 1 : 0)}M`
+}
+
+export function fmtPercent(part: number, whole: number): string {
+  if (!whole) return '—'
+  const p = (part / whole) * 100
+  return `${p < 10 ? p.toFixed(1) : Math.round(p)}%`
+}
+
+/** A short time: "18:40" today, "18 дек. 18:40" before. */
+export function fmtClock(iso?: string): string {
+  if (!iso) return '—'
+  const d = new Date(iso)
+  const time = d.toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' })
+  if (d.toDateString() === new Date().toDateString()) return time
+  return `${d.toLocaleDateString('ru', { day: 'numeric', month: 'short' })} ${time}`
+}
+
+/** How long since a moment: "3 д 4 ч", "5 ч 12 мин". */
+export function fmtSince(iso?: string): string {
+  if (!iso) return '—'
+  const s = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000)
+  const d = Math.floor(s / 86400)
+  const h = Math.floor((s % 86400) / 3600)
+  const m = Math.floor((s % 3600) / 60)
+  if (d > 0) return `${d} д ${h} ч`
+  if (h > 0) return `${h} ч ${m} мин`
+  return `${m} мин`
+}
