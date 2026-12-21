@@ -56,6 +56,8 @@ rules.example.com {
 
 **nginx:** готовый конфиг в [`examples/nginx.conf`](examples/nginx.conf). Прокси должен передавать `Host` и `X-Forwarded-Proto`, а для загрузки больших файлов нужен `client_max_body_size 110m`.
 
+Открыть только нужные пути (`/r/`, `/f/`, `/agent/` и секретный путь панели из `MRSMITH_PANEL_PATH`), остальное — 404: [`examples/nginx-paths.conf`](examples/nginx-paths.conf).
+
 **Рядом с Remnawave.** Посмотрите upstream в `nginx.conf` панели:
 - `server remnawave:3000;`: возьмите compose из [`examples/remnawave/`](examples/remnawave/), он подключает MRSmith к сети `remnawave-network`. В nginx укажите `server mrsmith:8080;` (пример в [`examples/remnawave/nginx.conf`](examples/remnawave/nginx.conf)).
 - `server 127.0.0.1:3000;` (nginx в `network_mode: host`): обычный compose, в nginx `server 127.0.0.1:8090;`.
