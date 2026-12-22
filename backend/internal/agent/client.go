@@ -29,7 +29,8 @@ func NewClient(panel, token string) *Client {
 		TLSHandshakeTimeout:   15 * time.Second,
 		ResponseHeaderTimeout: 60 * time.Second,
 		IdleConnTimeout:       90 * time.Second,
-		MaxIdleConns:          2,
+		MaxIdleConns:          4,
+		MaxIdleConnsPerHost:   4,
 	}
 	return &Client{Panel: panel, Token: token, http: &http.Client{Transport: tr, Timeout: 2 * time.Minute}}
 }
@@ -131,6 +132,29 @@ func (c *Client) List(ctx context.Context, id string) (*nodeproto.ListBody, erro
 		return nil, err
 	}
 	return &out, nil
+}
+
+// Wait asks the panel what it wants now; the panel holds the answer.
+func (c *Client) Wait(ctx context.Context, req nodeproto.WaitRequest) (*nodeproto.WaitResponse, error) {
+	var out nodeproto.WaitResponse
+	if err := c.post(ctx, nodeproto.PathWait, req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// Live sends samples of the last seconds; it returns whether to go on.
+func (c *Client) Live(ctx context.Context, ms []nodeproto.Metrics) (bool, error) {
+	var out nodeproto.LiveResponse
+	if err := c.post(ctx, nodeproto.PathLive, nodeproto.LiveReport{Samples: ms}, &out); err != nil {
+		return false, err
+	}
+	return out.More, nil
+}
+
+func (c *Client) Answer(ctx context.Context, a nodeproto.Answer) error {
+	var out struct{}
+	return c.post(ctx, nodeproto.PathAnswer, a, &out)
 }
 
 func (c *Client) Sync(ctx context.Context, req nodeproto.SyncRequest) (*nodeproto.SyncResponse, error) {

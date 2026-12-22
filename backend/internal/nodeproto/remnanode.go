@@ -39,6 +39,7 @@ type Job struct {
 	Install  *InstallSpec  `json:"install,omitempty"`
 	CrowdSec *CrowdSecSpec `json:"crowdsec,omitempty"`
 	Optimize *OptimizeSpec `json:"optimize,omitempty"`
+	Probe    *ProbeSpec    `json:"probe,omitempty"`
 	SSH      *SSHSpec      `json:"ssh,omitempty"`
 	Updates  *UpdatesSpec  `json:"updates,omitempty"`
 	Cleanup  *CleanupSpec  `json:"cleanup,omitempty"`
@@ -51,7 +52,17 @@ type CrowdSecSpec struct {
 	Scope string `json:"scope"`
 	// Whitelist is never banned: the panel addresses and the owner's.
 	Whitelist []string `json:"whitelist,omitempty"`
+	// Enroll is the owner's key of the CrowdSec console: the server joins
+	// their account and gets the lists chosen there. Name is shown there.
+	Enroll string `json:"enroll,omitempty"`
+	Name   string `json:"name,omitempty"`
 }
+
+// EnrollKeyOK: letters, digits and dashes, never something cscli could
+// take for a flag.
+func EnrollKeyOK(k string) bool { return enrollKey.MatchString(k) }
+
+var enrollKey = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{7,99}$`)
 
 // Stub kinds: what a visitor of the domain sees.
 const (

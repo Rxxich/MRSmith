@@ -1,15 +1,23 @@
-import { type ReactNode, useMemo, useState } from 'react'
+import { type ReactNode, useEffect, useMemo, useState } from 'react'
+import { IconChevronLeft, IconChevronRight, IconX, IconZoomOut } from '@tabler/icons-react'
+import { api } from '../lib/api'
 import { fmtBits, fmtBytes, fmtCompact, fmtPercent, fmtSince } from '../lib/format'
-import type { NodeMetrics, NodeView } from '../lib/types'
-import { Segmented } from '../ui/core'
+import type { NodeLive, NodeMetrics, NodeView } from '../lib/types'
+import { Button, Notice, Segmented } from '../ui/core'
 import { Modal } from '../ui/overlay'
-import { LineChart, type Series } from '../ui/chart'
+import { ChartGroup, LineChart, LiveClock, type Series, fmtSpan, fmtStretch } from '../ui/chart'
 import { PROC_NAME } from './NodeSystem'
 
-export type Range = 'hour' | 'day' | 'week' | 'month'
+export type Range = 'minute' | 'hour' | 'day' | 'week' | 'month'
+/** A stretch picked on a chart, ms. */
+export interface Zoom {
+  from: number
+  to: number
+}
 
-export const RANGE_SPAN: Record<Range, number> = { hour: 3600e3, day: 86400e3, week: 7 * 86400e3, month: 30 * 86400e3 }
+export const RANGE_SPAN: Record<Range, number> = { minute: 60e3, hour: 3600e3, day: 86400e3, week: 7 * 86400e3, month: 30 * 86400e3 }
 export const RANGE_OPTIONS: { value: Range; label: string }[] = [
+  { value: 'minute', label: '1 мин' },
   { value: 'hour', label: 'Час' },
   { value: 'day', label: 'Сутки' },
   { value: 'week', label: 'Неделя' },
@@ -33,17 +41,117 @@ interface Ctx {
   pick: (f: (s: NodeMetrics) => number | null | undefined) => (number | null)[]
 }
 
-function useCtx(node: NodeView, samples: NodeMetrics[], step: number, range: Range): Ctx {
+function useCtx(node: NodeView, samples: NodeMetrics[], step: number, range: Range, zoom: Zoom | null, clock?: LiveClock): Ctx {
   const times = useMemo(() => samples.map((s) => new Date(s.at).getTime()), [samples])
-  const now = Date.now()
+  const to = zoom ? zoom.to : clock ? clock.right() : Date.now()
   return {
     node,
     samples,
     times,
     cur: samples.length ? samples[samples.length - 1] : undefined,
-    common: { times, from: now - RANGE_SPAN[range], to: now, step },
+    common: { times, from: zoom ? zoom.from : to - RANGE_SPAN[range], to, step },
     pick: (f) => samples.map((s) => f(s) ?? null),
   }
+}
+
+const LIVE_KEEP = 80e3
+
+/**
+ * Samples of every second while the page looks at them: each request waits
+ * at the panel for the next one. A hidden tab asks for nothing, and the
+ * agent goes back to its usual pace in a few seconds.
+ */
+export function useLive(id: string, active: boolean) {
+  const [samples, setSamples] = useState<NodeMetrics[]>([])
+  const [state, setState] = useState<'wait' | 'on' | 'old' | 'lost'>('wait')
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const clock = useMemo(() => (active ? new LiveClock() : undefined), [id, active])
+  useEffect(() => {
+    if (!active || !clock) return
+    let stop = false
+    let after = ''
+    const pause = (ms: number) => new Promise((r) => window.setTimeout(r, ms))
+    setSamples([])
+    setState('wait')
+    void (async () => {
+      while (!stop) {
+        if (document.hidden) {
+          await pause(500)
+          continue
+        }
+        try {
+          const r = await api.get<NodeLive>(`nodes/${id}/live${after ? `?after=${encodeURIComponent(after)}` : ''}`)
+          if (stop) return
+          setState(r.ready ? 'on' : r.old ? 'old' : 'wait')
+          if (r.samples.length) {
+            after = r.samples[r.samples.length - 1].at
+            const newest = new Date(after).getTime()
+            if (r.ready) clock.sample(newest)
+            setSamples((prev) => {
+              const seen = prev.length ? prev[prev.length - 1].at : ''
+              const next = [...prev, ...r.samples.filter((s) => !seen || new Date(s.at) > new Date(seen))]
+              return next.filter((s) => new Date(s.at).getTime() > newest - LIVE_KEEP)
+            })
+          } else if (!after) {
+            after = new Date(0).toISOString()
+          }
+        } catch {
+          if (stop) return
+          setState('lost')
+          await pause(3000)
+        }
+      }
+    })()
+    return () => {
+      stop = true
+    }
+  }, [id, active, clock])
+  return { samples, state, clock }
+}
+
+/** The picked stretch: earlier, later, wider, back to the whole period. */
+export function ZoomBar({ zoom, step, onZoom }: { zoom: Zoom; step: number; onZoom: (z: Zoom | null) => void }) {
+  const span = zoom.to - zoom.from
+  const move = (by: number) => {
+    const to = Math.min(Date.now(), zoom.to + by)
+    onZoom({ from: to - span, to })
+  }
+  return (
+    <div className="zoombar">
+      <Button size="sm" variant="ghost" iconOnly icon={<IconChevronLeft size={16} />} title="Раньше" aria-label="Раньше" onClick={() => move(-span / 2)} />
+      <span className="zoombar-text">
+        <b>{fmtStretch(zoom.from, zoom.to)}</b>
+        <small>
+          {fmtSpan(span)}, точка — {fmtSpan(step * 1000)}
+        </small>
+      </span>
+      <Button
+        size="sm"
+        variant="ghost"
+        iconOnly
+        icon={<IconChevronRight size={16} />}
+        title="Позже"
+        aria-label="Позже"
+        disabled={zoom.to > Date.now() - 5000}
+        onClick={() => move(span / 2)}
+      />
+      <Button
+        size="sm"
+        variant="ghost"
+        iconOnly
+        icon={<IconZoomOut size={16} />}
+        title="Отдалить вдвое"
+        aria-label="Отдалить вдвое"
+        onClick={() => {
+          const to = Math.min(Date.now(), zoom.to + span / 2)
+          onZoom({ from: to - span * 2, to })
+        }}
+      />
+      <Button size="sm" icon={<IconX size={15} />} onClick={() => onZoom(null)}>
+        Весь период
+      </Button>
+    </div>
+  )
 }
 
 /** "AMD EPYC 7543 · 2 ядра, 4 потока" from what the agent knows. */
@@ -62,19 +170,33 @@ export function NodeCharts({
   step,
   range,
   onRange,
+  zoom,
+  onZoom,
+  clock,
+  live,
 }: {
   node: NodeView
   samples: NodeMetrics[]
   step: number
   range: Range
   onRange: (r: Range) => void
+  zoom: Zoom | null
+  onZoom: (z: Zoom | null) => void
+  clock?: LiveClock
+  /** How the samples of every second are doing (range "minute"). */
+  live?: 'wait' | 'on' | 'old' | 'lost'
 }) {
-  const c = useCtx(node, samples, step, range)
+  const c = useCtx(node, samples, step, range, zoom, clock)
+  const pickStretch = useMemo(() => (from: number, to: number) => onZoom({ from, to }), [onZoom])
   const [open, setOpen] = useState<Sheet | null>(null)
   const { cur, pick, common } = c
 
+  if (clock && live === 'old') {
+    return <Notice tone="warn">Посекундный режим умеет агент версии 1.1.1 и новее. Обновите агента — кнопка вверху страницы.</Notice>
+  }
   if (samples.length === 0) {
-    return <p className="muted">Данных за этот период пока нет: агент присылает их каждые 30 секунд.</p>
+    if (clock) return <p className="muted">{live === 'lost' ? 'Нет связи с панелью, пробую снова…' : 'Жду первые данные от агента…'}</p>
+    return <p className="muted">{zoom ? 'За этот отрезок данных нет.' : 'Данных за этот период пока нет: они появятся через полминуты после подключения агента.'}</p>
   }
   const hasIO = samples.some((s) => s.diskRead !== undefined || s.diskWrite !== undefined || !!s.cpuParts)
   // An HTTP flood on kept-alive connections shows only here: nftables sees few new connections.
@@ -90,7 +212,7 @@ export function NodeCharts({
   const memSub = cur ? `${fmtBytes(cur.memUsed)} из ${fmtBytes(cur.memTotal)}` : undefined
 
   return (
-    <>
+    <ChartGroup onZoom={pickStretch} clock={clock}>
       <div className="chart-grid-2">
         <LineChart
           title="CPU"
@@ -136,6 +258,7 @@ export function NodeCharts({
             ]}
             format={byteRate}
             axisFormat={byteAxis}
+            bytes
             onOpen={() => setOpen('disk')}
             {...common}
           />
@@ -205,12 +328,10 @@ export function NodeCharts({
         side
         title={open ? SHEET_TITLE[open] : ''}
         head={
-          <Segmented
-            label="Период"
-            value={range}
-            onChange={onRange}
-            options={RANGE_OPTIONS}
-          />
+          <div className="sheet-range">
+            <Segmented label="Период" value={range} onChange={onRange} options={RANGE_OPTIONS} />
+            {zoom && <ZoomBar zoom={zoom} step={step} onZoom={onZoom} />}
+          </div>
         }
       >
         {open === 'cpu' && <CPUSheet c={c} />}
@@ -219,7 +340,7 @@ export function NodeCharts({
         {open === 'net' && <NetSheet c={c} />}
         {open === 'conn' && <ConnSheet c={c} />}
       </Modal>
-    </>
+    </ChartGroup>
   )
 }
 
@@ -240,12 +361,21 @@ function Figures({ items }: { items: [string, ReactNode][] }) {
 }
 
 /** Horizontal bars: one per item, share of a whole. */
-function Bars({ items, format }: { items: { name: string; value: number; of: number }[]; format: (v: number, of: number) => string }) {
+function Bars({
+  items,
+  format,
+}: {
+  items: { name: string; note?: string; value: number; of: number }[]
+  format: (v: number, of: number) => string
+}) {
   return (
     <div className="sheet-bars">
       {items.map((it) => (
         <div key={it.name} className="sheet-bar">
-          <span className="sheet-bar-name">{it.name}</span>
+          <span className="sheet-bar-name">
+            {it.name}
+            {it.note && <small>{it.note}</small>}
+          </span>
           <span className="sheet-bar-track">
             <i style={{ width: `${Math.min(100, it.of ? (it.value / it.of) * 100 : 0)}%` }} />
           </span>
@@ -261,12 +391,12 @@ function Old({ what }: { what: string }) {
 }
 
 const PARTS: { key: keyof NonNullable<NodeMetrics['cpuParts']>; name: string; hint: string }[] = [
-  { key: 'user', name: 'Программы', hint: 'user' },
-  { key: 'system', name: 'Ядро ОС', hint: 'system' },
-  { key: 'irq', name: 'Прерывания', hint: 'irq и softirq: обработка сетевых пакетов' },
-  { key: 'iowait', name: 'Ожидание диска', hint: 'iowait' },
-  { key: 'steal', name: 'Отнято хостером', hint: 'steal: время, которое гипервизор отдал другим машинам' },
-  { key: 'nice', name: 'Фоновые', hint: 'nice' },
+  { key: 'user', name: 'user', hint: 'программы: Xray, nginx, CrowdSec' },
+  { key: 'system', name: 'system', hint: 'ядро ОС' },
+  { key: 'irq', name: 'irq', hint: 'прерывания: разбор сетевых пакетов' },
+  { key: 'iowait', name: 'iowait', hint: 'ожидание диска' },
+  { key: 'steal', name: 'steal', hint: 'гипервизор отдал это время соседям' },
+  { key: 'nice', name: 'nice', hint: 'фоновые программы' },
 ]
 
 function CPUSheet({ c }: { c: Ctx }) {
@@ -292,11 +422,11 @@ function CPUSheet({ c }: { c: Ctx }) {
         <section>
           <h3 className="sheet-h">Куда уходит время</h3>
           <Bars
-            items={parts.map((p) => ({ name: p.name, value: cur.cpuParts?.[p.key] || 0, of: 100 }))}
+            items={parts.map((p) => ({ name: p.name, note: p.hint, value: cur.cpuParts?.[p.key] || 0, of: 100 }))}
             format={(v) => pct(v)}
           />
           {(cur.cpuParts.steal || 0) >= 5 && (
-            <p className="small pt-warn">Хостер отнимает {pct(cur.cpuParts.steal || 0)} процессора: сервер делит ядра с соседями.</p>
+            <p className="small pt-warn">steal {pct(cur.cpuParts.steal || 0)}: хостер перепродал ядра, часть времени достаётся соседям.</p>
           )}
         </section>
       )}
@@ -304,10 +434,11 @@ function CPUSheet({ c }: { c: Ctx }) {
         <LineChart
           title="Время процессора"
           sub="доли по видам работы, процент всех ядер"
+          hints={parts.map((p) => p.hint)}
           series={parts.map((p) => ({ name: p.name, values: pick((s) => (s.cpuParts ? s.cpuParts[p.key] || 0 : null)) }))}
           stacked
           format={pct}
-          height={190}
+          height={210}
           {...common}
         />
       ) : (
@@ -376,8 +507,9 @@ function MemSheet({ c }: { c: Ctx }) {
         stacked={hasCache}
         format={(v) => fmtBytes(Math.round(v))}
         axisFormat={byteAxis}
+        bytes
         max={total || undefined}
-        height={190}
+        height={210}
         {...common}
       />
       {mem?.top && mem.top.length > 0 && (
@@ -397,6 +529,7 @@ function MemSheet({ c }: { c: Ctx }) {
           series={[{ name: 'Swap', values: pick((s) => (s.swapTotal ? s.swapUsed : null)) }]}
           format={(v) => fmtBytes(Math.round(v))}
           axisFormat={byteAxis}
+          bytes
           {...common}
         />
       )}
@@ -435,7 +568,8 @@ function DiskSheet({ c }: { c: Ctx }) {
           ]}
           format={byteRate}
           axisFormat={byteAxis}
-          height={180}
+          bytes
+          height={200}
           {...common}
         />
       ) : (
@@ -472,7 +606,7 @@ function NetSheet({ c }: { c: Ctx }) {
         ]}
         format={fmtBits}
         axisFormat={bitsAxis}
-        height={180}
+        height={200}
         {...common}
       />
       <LineChart

@@ -214,10 +214,10 @@ func serve() error {
 	}
 	ipi.Settings = func() ipinfo.Settings {
 		p := prefs.Load(db)
-		return ipinfo.Settings{Enabled: !p.IPInfoOff, Cities: p.IPCities}
+		return ipinfo.Settings{Enabled: !p.IPInfoOff, Cities: p.IPCities, Precise: p.IPPrecise}
 	}
 	ipi.Save = func(in ipinfo.Settings) error {
-		_, err := prefs.Update(db, func(p *prefs.Prefs) { p.IPInfoOff, p.IPCities = !in.Enabled, in.Cities })
+		_, err := prefs.Update(db, func(p *prefs.Prefs) { p.IPInfoOff, p.IPCities, p.IPPrecise = !in.Enabled, in.Cities, in.Precise })
 		return err
 	}
 	go ipi.Run(ctx)

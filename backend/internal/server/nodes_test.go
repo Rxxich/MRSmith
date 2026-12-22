@@ -425,6 +425,39 @@ func TestAlertsGuardAndMap(t *testing.T) {
 	if r, _ := e.do("PUT", "/api/security/map/settings", map[string]any{"liveOnly": true, "liveMinutes": 15, "visual": v}, nil); r.StatusCode != 400 {
 		t.Fatalf("heatDays 12 accepted: %d", r.StatusCode)
 	}
+	// colours of the layers and the lights of each kind
+	v["heatDays"] = 7
+	put := func(k string, val any) (int, string) {
+		old, had := v[k]
+		v[k] = val
+		r, b := e.do("PUT", "/api/security/map/settings", map[string]any{"liveOnly": true, "liveMinutes": 15, "visual": v}, nil)
+		if had {
+			v[k] = old
+		} else {
+			delete(v, k)
+		}
+		return r.StatusCode, string(b)
+	}
+	if code, b := put("colors", map[string]string{"list": "#00b894", "out": "#ff9df0"}); code != 200 || !strings.Contains(b, `"list":"#00b894"`) || !strings.Contains(b, `"out":"#ff9df0"`) {
+		t.Fatalf("colors: %d %s", code, b)
+	}
+	if code, _ := put("colors", map[string]string{"list": "red;}"}); code != 400 {
+		t.Fatalf("bad colour accepted: %d", code)
+	}
+	if code, b := put("clientTracer", "wave"); code != 200 || !strings.Contains(b, `"clientTracer":"wave"`) {
+		t.Fatalf("client tracer: %d %s", code, b)
+	}
+	if code, _ := put("outTracer", "laser"); code != 400 {
+		t.Fatalf("bad tracer accepted: %d", code)
+	}
+	// where the node itself connects to: two addresses for the IP base
+	e.agentDo(nodeproto.PathSync, de.Token, nodeproto.SyncRequest{Out: []nodeproto.OutWindow{{
+		From: now.Truncate(nodeproto.OutWindowLen), At: now,
+		Peers: []nodeproto.OutPeer{{IP: "9.9.9.9", Port: 443, N: 7}, {IP: "1.0.0.1", Port: 53, N: 2}, {IP: "nonsense", Port: 1, N: 1}},
+	}}})
+	if _, b := e.do("GET", "/api/security/map?live=15", nil, nil); !strings.Contains(string(b), `"unplaced":4`) {
+		t.Fatalf("outgoing: %s", b)
+	}
 }
 
 func TestValidTLE(t *testing.T) {
@@ -548,6 +581,42 @@ func TestInstallJob(t *testing.T) {
 	// now a restart can go
 	if r, b := e.do("POST", "/api/nodes/"+de.NodeID+"/jobs", map[string]any{"kind": "restart"}, nil); r.StatusCode != 200 {
 		t.Fatalf("restart: %s", b)
+	}
+	e.agentDo(nodeproto.PathSync, de.Token, nodeproto.SyncRequest{Info: manage})
+	var restart struct {
+		Jobs []struct{ ID, Status, Kind string } `json:"jobs"`
+	}
+	_, b = e.do("GET", "/api/nodes/"+de.NodeID+"/jobs", nil, nil)
+	json.Unmarshal(b, &restart)
+	e.agentDo(nodeproto.PathSync, de.Token, nodeproto.SyncRequest{Info: manage, Job: &nodeproto.JobState{ID: restart.Jobs[0].ID, Kind: "restart", Status: "done"}})
+
+	// the key of the CrowdSec console goes to the agent and nowhere else
+	const enroll = "clabcdef0123456789"
+	csJob := func(key string) (int, string) {
+		r, b := e.do("POST", "/api/nodes/"+de.NodeID+"/jobs", map[string]any{"kind": "crowdsec", "crowdsec": map[string]any{"scope": "ssh", "enroll": key}}, nil)
+		return r.StatusCode, string(b)
+	}
+	if code, _ := csJob("--overwrite"); code != 400 {
+		t.Fatalf("a flag for a key: %d", code)
+	}
+	code, view := csJob(" " + enroll + " ")
+	if code != 200 || strings.Contains(view, enroll) || !strings.Contains(view, `"name":"de-1"`) {
+		t.Fatalf("crowdsec job: %d %s", code, view)
+	}
+	_, b = e.agentDo(nodeproto.PathSync, de.Token, nodeproto.SyncRequest{Info: manage})
+	var cs nodeproto.SyncResponse
+	json.Unmarshal(b, &cs)
+	if cs.Job == nil || cs.Job.CrowdSec == nil || cs.Job.CrowdSec.Enroll != enroll || cs.Job.CrowdSec.Scope != "ssh" {
+		t.Fatalf("job for the agent: %s", b)
+	}
+	manage.CrowdSec = &nodeproto.CrowdSecStatus{Ready: true, Installed: true, Scope: "ssh", Bouncer: true, Community: 3000}
+	e.agentDo(nodeproto.PathSync, de.Token, nodeproto.SyncRequest{Info: manage, Job: &nodeproto.JobState{ID: cs.Job.ID, Kind: "crowdsec", Status: "done"}})
+	if _, b = e.do("GET", "/api/nodes/"+de.NodeID+"/jobs", nil, nil); strings.Contains(string(b), enroll) {
+		t.Fatalf("jobs: %s", b)
+	}
+	// the protection page remembers where CrowdSec blocks
+	if _, b = e.do("GET", "/api/guard", nil, nil); !strings.Contains(string(b), `"scope":"ssh"`) || !strings.Contains(string(b), `"community":3000`) {
+		t.Fatalf("guard page: %s", b)
 	}
 }
 

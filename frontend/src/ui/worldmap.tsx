@@ -16,6 +16,7 @@ import type { GeometryCollection, Topology } from 'topojson-specification'
 import { degreesLat, degreesLong, eciToGeodetic, gstime, propagate, twoline2satrec, type SatRec } from 'satellite.js'
 import worldUrl from 'world-atlas/countries-110m.json?url'
 import type { HeatCell, MapEvent, MapKind, MapNode, MapPoint, MapVisual, Tracer } from '../lib/types'
+import { layerColors } from '../lib/security'
 import cityLights from './citylights.json'
 import { CITY_LIMB, GL_MAX_DEVPX_PER_DEG, GlobeGL, cssRGB } from './globegl'
 import { Sights, callSight } from './sights'
@@ -49,6 +50,8 @@ export const DEFAULT_VISUAL: MapVisual = {
   maxBursts: 40,
   economy: false,
   tracer: 'comet',
+  clientTracer: 'flow',
+  outTracer: 'wave',
   events: false,
 }
 
@@ -58,6 +61,8 @@ export const TRACERS: { value: Tracer; label: string; hint: string }[] = [
   { value: 'pulse', label: 'Импульсы', hint: 'пакеты по три точки' },
   { value: 'dash', label: 'Поток', hint: 'бегущий пунктир по всей дуге' },
   { value: 'beam', label: 'Неон', hint: 'светящийся луч с ореолом' },
+  { value: 'flow', label: 'Обмен', hint: 'пакеты в обе стороны' },
+  { value: 'wave', label: 'Волна', hint: 'мягкая волна света' },
 ]
 
 /** Degrees a second the globe turns by itself: slow, normal, fast. */
@@ -412,9 +417,6 @@ function readColors() {
   const cs = getComputedStyle(document.documentElement)
   const v = (n: string, d: string) => cs.getPropertyValue(n).trim() || d
   return {
-    attack: v('--map-attack', '#e0645a'),
-    client: v('--map-client', '#5b8fd9'),
-    list: v('--map-list', '#2f9f86'),
     sea: v('--map-sea', '#0f1317'),
     land: v('--map-land', '#232b32'),
     border: v('--map-border', '#313b44'),
@@ -439,6 +441,17 @@ function towardWhite(hex: string, t: number) {
   const ch = (v: number) => Math.round(v + (255 - v) * t)
   return `rgb(${ch(n >> 16)}, ${ch((n >> 8) & 255)}, ${ch(n & 255)})`
 }
+
+/** The same, as a hex colour. */
+function lighter(hex: string, t: number) {
+  const n = parseInt(hex.slice(1), 16)
+  const ch = (v: number) =>
+    Math.round(v + (255 - v) * t)
+      .toString(16)
+      .padStart(2, '0')
+  return `#${ch(n >> 16)}${ch((n >> 8) & 255)}${ch(n & 255)}`
+}
+const pales = new Map<string, string>()
 
 function withAlpha(hex: string, a: number) {
   const m = /^#([0-9a-f]{6})$/i.exec(hex)
@@ -637,6 +650,9 @@ interface Hit {
   item: MapItem
 }
 
+/** The layers in the order they are drawn: attacks on top. */
+const KINDS: MapKind[] = ['out', 'client', 'list', 'guard', 'crowdsec']
+
 const pointKey = (p: MapPoint) => `${p.kind}|${p.lat}|${p.lon}`
 const eventKey = (e: MapEvent) => `${e.kind}|${e.node}|${e.ip}|${e.at}`
 
@@ -794,7 +810,7 @@ export function WorldMap({ nodes, points, events, fresh, mode, liveFor, fade, he
     const arcs: Arc[] = []
     // One arc per place and node it hit: a place shared by many nodes is
     // one point with an arc to each.
-    for (const kind of ['client', 'list', 'guard', 'crowdsec'] as MapKind[]) {
+    for (const kind of KINDS) {
       const pairs = points
         .filter((p) => p.kind === kind)
         .flatMap((p) => (p.nodes?.length ? p.nodes : [{ name: p.node, count: p.n }]).map((n) => ({ p, node: n.name, n: n.count })))
@@ -804,6 +820,7 @@ export function WorldMap({ nodes, points, events, fresh, mode, liveFor, fade, he
       const max = Math.max(1, ...pairs.map((x) => x.n))
       for (const { p, node, n } of pairs) {
         const to = at.get(node)!
+        const place: LonLat = [p.lon, p.lat]
         if (Math.abs(p.lon - to[0]) < 0.05 && Math.abs(p.lat - to[1]) < 0.05) continue
         const id = `${kind}|${node}|${p.lat}|${p.lon}|${to[0]}|${to[1]}`
         const weight = Math.sqrt(n / max)
@@ -815,7 +832,7 @@ export function WorldMap({ nodes, points, events, fresh, mode, liveFor, fade, he
           o.pk = pointKey(p)
           arcs.push(o)
         } else {
-          arcs.push(makeArc(id, pointKey(p), kind, [p.lon, p.lat], to, weight, last))
+          arcs.push(makeArc(id, pointKey(p), kind, kind === 'out' ? to : place, kind === 'out' ? place : to, weight, last))
         }
       }
     }
@@ -951,6 +968,7 @@ export function WorldMap({ nodes, points, events, fresh, mode, liveFor, fade, he
     const glowOf = (col: string) => {
       let g = glows.get(col)
       if (!g) {
+        if (glows.size > 40) glows.clear() // shades of a colour being picked
         g = makeSprite(withAlpha(col, 0.9), 48)
         glows.set(col, g)
       }
@@ -1399,10 +1417,19 @@ export function WorldMap({ nodes, points, events, fresh, mode, liveFor, fade, he
           ctx.globalCompositeOperation = 'source-over'
         }
       }
-      const style: Tracer = v.tracer || 'comet'
+      const cols = layerColors(v)
+      const pale = (hex: string) => {
+        let out = pales.get(hex)
+        if (!out) pales.set(hex, (out = lighter(hex, 0.5)))
+        return out
+      }
+      const styleOf = (k: MapKind): Tracer =>
+        k === 'client' ? v.clientTracer || 'flow' : k === 'out' ? v.outTracer || 'wave' : v.tracer || 'comet'
       // One run of a light along an arc: u is where its head is (0..1),
       // k how strong it is (weight and fading), burst a one-off flash.
-      const tracer = (p: Path, u: number, col: string, k: number, size: number, burst: boolean) => {
+      const tracer = (look: Tracer, p: Path, u: number, col: string, k: number, size: number, burst: boolean) => {
+        // the looks of an exchange have no flash of their own
+        const style: Tracer = burst && (look === 'flow' || look === 'wave') ? 'comet' : look
         projectPath(p, view, frameNo)
         const dot = (uu: number, r: number, fill: string) => {
           if (!pathAt(p, view, uu)) return false
@@ -1411,6 +1438,65 @@ export function WorldMap({ nodes, points, events, fresh, mode, liveFor, fade, he
           ctx.fillStyle = fill
           ctx.fill()
           return true
+        }
+        if (style === 'flow') {
+          // packets both ways, as a connection works: three out, two lighter
+          // ones back; each is a short dash that swells out of its end of
+          // the arc and sinks into the other
+          ctx.lineCap = 'round'
+          for (let j = 0; j < 5; j++) {
+            const back = j > 2
+            const run = u - (back ? 0.045 + (j - 3) * 0.075 : j * 0.075)
+            if (run <= 0 || run >= 1) continue
+            const a = k * Math.min(1, Math.sin(Math.PI * run) * 2.2) * (back ? 0.8 : 1)
+            const at = back ? 1 - run : run
+            if (!pathAt(p, view, Math.max(0, at - 0.011))) continue
+            const x0 = PX
+            const y0 = PY
+            if (!pathAt(p, view, Math.min(1, at + 0.011)) || (!globe && Math.abs(PX - x0) > w * 0.4)) continue
+            ctx.beginPath()
+            ctx.moveTo(x0, y0)
+            ctx.lineTo(PX, PY)
+            ctx.strokeStyle = withAlpha(back ? pale(col) : col, Math.min(1, 0.95 * a))
+            ctx.lineWidth = (back ? 1 : 1.5) + size * 1.1
+            ctx.stroke()
+          }
+          return
+        }
+        if (style === 'wave') {
+          // a hump of light with no head: the line itself brightens as it
+          // passes, wide and faint under, thin and clear over
+          const half = 0.17
+          const mid = -half + u * (1 + 2 * half)
+          const N = 14
+          ctx.lineCap = 'butt'
+          let has = false
+          let x0 = 0
+          let y0 = 0
+          for (let j = 0; j <= N; j++) {
+            const uu = mid - half + (2 * half * j) / N
+            if (uu < 0 || uu > 1 || !pathAt(p, view, uu) || (has && !globe && Math.abs(PX - x0) > w * 0.4)) {
+              has = false
+              continue
+            }
+            if (has) {
+              const c1 = Math.cos((Math.PI / 2) * ((2 * (j - 0.5)) / N - 1))
+              ctx.beginPath()
+              ctx.moveTo(x0, y0)
+              ctx.lineTo(PX, PY)
+              ctx.strokeStyle = withAlpha(col, Math.min(1, 0.2 * k * c1 * c1))
+              ctx.lineWidth = 4 + size * 3
+              ctx.stroke()
+              ctx.strokeStyle = withAlpha(col, Math.min(1, k * c1 * c1))
+              ctx.lineWidth = 1 + size * 1.1
+              ctx.stroke()
+            }
+            x0 = PX
+            y0 = PY
+            has = true
+          }
+          ctx.lineCap = 'round'
+          return
         }
         if (style === 'pulse') {
           // three packets one after another, the leader brightest
@@ -1521,7 +1607,7 @@ export function WorldMap({ nodes, points, events, fresh, mode, liveFor, fade, he
 
       // Arcs and their tracers. The lines go out in a few strokes, one per
       // colour and strength, rather than one per arc.
-      const colorOf = (k: MapKind) => (k === 'crowdsec' || k === 'guard' ? c.attack : k === 'list' ? c.list : c.client)
+      const colorOf = (k: MapKind) => cols[k]
       ctx.lineCap = 'round'
       const nowMs = Date.now()
       const sel = s.selected?.type === 'point' ? s.selected.point : null
@@ -1542,7 +1628,7 @@ export function WorldMap({ nodes, points, events, fresh, mode, liveFor, fade, he
         const fade = live ? 1 - age / s.liveFor : 0
         const alpha = live ? (still ? 0.5 : (0.14 + a.weight * 0.22) * (0.4 + 0.6 * fade)) : 0.45
         const width = live ? 0.8 + a.weight * 1.2 : 1.2
-        const base = `${a.kind === 'guard' ? 'crowdsec' : a.kind}|${Math.round(alpha * 60)}|${Math.round(width * 5)}`
+        const base = `${colorOf(a.kind)}|${Math.round(alpha * 60)}|${Math.round(width * 5)}`
         // a stroke of many hundreds of segments drops the browser to a far
         // slower way of drawing it: a few dozen arcs a stroke at most
         let part = 0
@@ -1556,13 +1642,13 @@ export function WorldMap({ nodes, points, events, fresh, mode, liveFor, fade, he
       ctx.lineJoin = 'miter'
       ctx.lineCap = 'butt'
       for (const [gk, list] of groups) {
-        const [, qa, qw] = gk.split('|')
+        const [stroke, qa, qw] = gk.split('|')
         ctx.beginPath()
         for (const a of list) {
           projectPath(a.path, view, frameNo)
           tracePath(ctx, a.path, view)
         }
-        ctx.strokeStyle = withAlpha(colorOf(list[0].kind), Number(qa) / 60)
+        ctx.strokeStyle = withAlpha(stroke, Number(qa) / 60)
         ctx.lineWidth = Number(qw) / 5
         ctx.stroke()
       }
@@ -1592,13 +1678,14 @@ export function WorldMap({ nodes, points, events, fresh, mode, liveFor, fade, he
           if (!a.on) continue
           const col = colorOf(a.kind)
           const glow = 0.12 + 0.88 * fade ** 1.5
-          const k = (0.35 + a.weight * 0.5) * glow * (style === 'comet' ? 1 : 1.3)
+          const look = styleOf(a.kind)
+          const k = (0.35 + a.weight * 0.5) * glow * (look === 'comet' ? 1 : look === 'flow' ? 1.6 : 1.3)
           const u = a.clock / a.period
-          if (u < 1) tracer(a.path, u, col, k, a.weight, false)
+          if (u < 1) tracer(look, a.path, u, col, k, a.weight, false)
           if (f < 0.2) {
             // a second light half a run behind, fading out as the source ages
             const u2 = ((a.clock + a.period / 2) % cycle) / a.period
-            if (u2 < 1) tracer(a.path, u2, col, k * (1 - f / 0.2) * 0.8, a.weight, false)
+            if (u2 < 1) tracer(look, a.path, u2, col, k * (1 - f / 0.2) * 0.8, a.weight, false)
           }
         }
       }
@@ -1606,12 +1693,12 @@ export function WorldMap({ nodes, points, events, fresh, mode, liveFor, fade, he
       // Sources are lights on the ground, like the cities: a soft glow in
       // the colour of the kind, bigger and brighter where more came from,
       // and a small bright core whose shape still tells the source (dot:
-      // CrowdSec, square: nftables ban, diamond: block list, ring: client).
+      // CrowdSec, square: nftables ban, diamond: block list, ring: client,
+      // triangle: where a node connects to).
       // The cores go out in a few paths (one per step of fading), not one
       // per point: a thousand points cost as much as ten.
-      const order: MapKind[] = ['client', 'list', 'guard', 'crowdsec']
       let selXY: [number, number, number] | null = null
-      for (const kind of order) {
+      for (const kind of KINDS) {
         const col = colorOf(kind)
         const core = towardWhite(col, kind === 'client' ? 0.15 : 0.35)
         const glow = glowOf(col)
@@ -1648,6 +1735,11 @@ export function WorldMap({ nodes, points, events, fresh, mode, liveFor, fade, he
             path.lineTo(qx + r * 1.25, qy)
             path.lineTo(qx, qy + r * 1.25)
             path.lineTo(qx - r * 1.25, qy)
+            path.closePath()
+          } else if (kind === 'out') {
+            path.moveTo(qx, qy - r * 1.15)
+            path.lineTo(qx + r * 1.1, qy + r * 0.8)
+            path.lineTo(qx - r * 1.1, qy + r * 0.8)
             path.closePath()
           } else if (kind === 'guard') {
             path.rect(qx - r * 0.85, qy - r * 0.85, r * 1.7, r * 1.7)
@@ -1696,7 +1788,7 @@ export function WorldMap({ nodes, points, events, fresh, mode, liveFor, fade, he
         if (b.path && b.to) {
           const u = Math.min(1, age / BURST_TRAVEL)
           if (u < 1 && !still) {
-            tracer(b.path, u, col, 1, 1, true)
+            tracer(styleOf(b.kind), b.path, u, col, 1, 1, true)
           } else if (u >= 1 && projFront(view, b.to)) {
             const k = Math.min(1, (age - BURST_TRAVEL) / 1.2)
             ctx.beginPath()
@@ -1805,7 +1897,7 @@ export function WorldMap({ nodes, points, events, fresh, mode, liveFor, fade, he
         if (s.issNow && projRad(view, s.issNow.lon * RAD, s.issNow.lat * RAD, lift)) {
           ctx.fillStyle = withAlpha(c.chalk, 0.95)
           ctx.fillRect(PX - 1.6, PY - 1.6, 3.2, 3.2) // the hull
-          ctx.fillStyle = withAlpha(c.client, 0.9)
+          ctx.fillStyle = withAlpha('#5b8fd9', 0.9)
           ctx.fillRect(PX - 7, PY - 1, 4.2, 2) // solar wings
           ctx.fillRect(PX + 2.8, PY - 1, 4.2, 2)
           extra.push({ x: PX, y: PY, r: 9, item: { type: 'iss', iss: s.issNow } })

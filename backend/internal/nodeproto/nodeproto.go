@@ -177,6 +177,8 @@ type SyncRequest struct {
 	Certs []CertStatus `json:"certs,omitempty"`
 	// Xray holds finished 5-minute summaries of the Xray access log.
 	Xray []XrayWindow `json:"xray,omitempty"`
+	// Out says where the server itself connected to.
+	Out []OutWindow `json:"out,omitempty"`
 	// XrayErrors are new warnings and errors from the Xray error log.
 	XrayErrors []LogLine `json:"xrayErrors,omitempty"`
 	// CrowdSec is the full list of active local decisions, sent when it
@@ -296,6 +298,32 @@ type CrowdSecStatus struct {
 	// machine); AlertsNote says why not.
 	Alerts     bool   `json:"alerts,omitempty"`
 	AlertsNote string `json:"alertsNote,omitempty"`
+	// Installed: CrowdSec is on the server, whether read or not. The rest
+	// is known only then.
+	Installed bool   `json:"installed,omitempty"`
+	Version   string `json:"version,omitempty"`
+	// Scope is where its bans work: "ssh" or "all".
+	Scope string `json:"scope,omitempty"`
+	// Bouncer: the service that puts the bans into nftables runs.
+	Bouncer bool `json:"bouncer,omitempty"`
+	// Nginx: it reads the logs of the node's nginx, not only sshd.
+	Nginx       bool     `json:"nginx,omitempty"`
+	Collections []string `json:"collections,omitempty"`
+	// Community is the size of the community blocklist on the server, Lists
+	// are the ones subscribed in the CrowdSec console.
+	Community int            `json:"community,omitempty"`
+	Lists     []CrowdSecList `json:"lists,omitempty"`
+	// Enrolled: the server belongs to an account of the console;
+	// EnrollPending: it asked to, the owner has not accepted it there yet.
+	Enrolled      bool   `json:"enrolled,omitempty"`
+	EnrollPending bool   `json:"enrollPending,omitempty"`
+	Plan          string `json:"plan,omitempty"`
+}
+
+// CrowdSecList is a list of the console and its addresses on the server.
+type CrowdSecList struct {
+	Name  string `json:"name"`
+	Count int    `json:"count"`
 }
 
 // XrayWindow sums up the Xray access log over 5 minutes: who connected from
@@ -321,6 +349,9 @@ type XrayConn struct {
 type XrayDest struct {
 	User string `json:"u,omitempty"`
 	Host string `json:"h"`
+	// Port and Out (the outbound that took it) are missing from old agents.
+	Port int    `json:"p,omitempty"`
+	Out  string `json:"o,omitempty"`
 	N    int    `json:"n"`
 }
 

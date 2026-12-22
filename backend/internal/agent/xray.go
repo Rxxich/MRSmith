@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -30,7 +31,15 @@ type xrayLine struct {
 	IP       string
 	Accepted bool
 	Host     string
+	Port     int
+	Out      string // the tag of the outbound
 	User     string
+}
+
+// destKey is what connections of one window are counted by.
+type destKey struct {
+	User, Host, Out string
+	Port            int
 }
 
 func cutPort(s string) string {
@@ -44,6 +53,36 @@ func cutPort(s string) string {
 		return s[:i]
 	}
 	return s
+}
+
+// portOf is the port of "host:443" or "[::1]:443", or 0.
+func portOf(s string) int {
+	i := strings.LastIndexByte(s, ':')
+	if i < 0 || strings.Count(s, ":") > 1 && !strings.HasPrefix(s, "[") {
+		return 0
+	}
+	n, err := strconv.ParseUint(s[i+1:], 10, 16)
+	if err != nil {
+		return 0
+	}
+	return int(n)
+}
+
+// outTag reads the outbound from "[IN >> OUT]", "[IN -> OUT]" or "[OUT]".
+func outTag(line string) string {
+	i := strings.Index(line, " [")
+	if i < 0 {
+		return ""
+	}
+	in, _, ok := strings.Cut(line[i+2:], "]")
+	f := strings.Fields(in)
+	if !ok || len(f) == 0 {
+		return ""
+	}
+	if t := f[len(f)-1]; len(t) <= 40 {
+		return t
+	}
+	return ""
 }
 
 func stripNet(s string) string {
@@ -75,11 +114,17 @@ func parseXray(line string) (xrayLine, bool) {
 		return xrayLine{}, false
 	}
 	if len(f) > 5 {
-		host := cutPort(stripNet(f[5]))
+		to := stripNet(f[5])
+		host := cutPort(to)
+		l.Port = portOf(to)
 		if a, err := netip.ParseAddr(host); err == nil {
 			host = a.Unmap().String()
 		}
 		l.Host = strings.ToLower(host)
+	}
+	// The tags stand after the destination; an IPv6 one has brackets too.
+	if len(f) > 6 && strings.HasPrefix(f[6], "[") {
+		l.Out = outTag(" " + strings.Join(f[6:], " "))
 	}
 	if i := strings.Index(line, " email: "); i >= 0 {
 		l.User = strings.TrimSpace(line[i+8:])
@@ -94,13 +139,13 @@ func parseXray(line string) (xrayLine, bool) {
 type xrayWindowAcc struct {
 	from    time.Time
 	conns   map[[2]string]int // user, ip
-	dests   map[[2]string]int // user, host
+	dests   map[destKey]int
 	rejects map[string]int
 	dropped int
 }
 
 func newWindow(from time.Time) *xrayWindowAcc {
-	return &xrayWindowAcc{from: from, conns: map[[2]string]int{}, dests: map[[2]string]int{}, rejects: map[string]int{}}
+	return &xrayWindowAcc{from: from, conns: map[[2]string]int{}, dests: map[destKey]int{}, rejects: map[string]int{}}
 }
 
 func (w *xrayWindowAcc) add(l xrayLine) {
@@ -112,7 +157,7 @@ func (w *xrayWindowAcc) add(l xrayLine) {
 		}
 		return
 	}
-	ck, dk := [2]string{l.User, l.IP}, [2]string{l.User, l.Host}
+	ck, dk := [2]string{l.User, l.IP}, destKey{User: l.User, Host: l.Host, Out: l.Out, Port: l.Port}
 	if _, ok := w.conns[ck]; ok || len(w.conns) < maxConnKeys {
 		w.conns[ck]++
 	} else {
@@ -135,7 +180,7 @@ func (w *xrayWindowAcc) done() nodeproto.XrayWindow {
 		out.Conns = append(out.Conns, nodeproto.XrayConn{User: k[0], IP: k[1], N: n})
 	}
 	for k, n := range w.dests {
-		out.Dests = append(out.Dests, nodeproto.XrayDest{User: k[0], Host: k[1], N: n})
+		out.Dests = append(out.Dests, nodeproto.XrayDest{User: k.User, Host: k.Host, Port: k.Port, Out: k.Out, N: n})
 	}
 	for ip, n := range w.rejects {
 		out.Rejects = append(out.Rejects, nodeproto.XrayConn{IP: ip, N: n})

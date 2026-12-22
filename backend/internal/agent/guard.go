@@ -175,7 +175,7 @@ func (g *guard) rates(ctx context.Context) map[string]float64 {
 				if !ok || v < p { // a new counter or the table was made again
 					continue
 				}
-				res[k] = float64(v-p) / dt
+				res[k] = round1(float64(v-p) / dt)
 			}
 		}
 	}

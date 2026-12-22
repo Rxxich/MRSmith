@@ -29,6 +29,8 @@ func (a *Agent) runJob(ctx context.Context, job nodeproto.Job, st *stepper) erro
 		return a.installCrowdSec(ctx, job.CrowdSec, st)
 	case nodeproto.JobOptimize:
 		return a.optimize(ctx, job.Optimize, st)
+	case nodeproto.JobProbe:
+		return a.probe(ctx, job.Probe, st)
 	case nodeproto.JobSSH:
 		return a.hardenSSH(ctx, job.SSH, st)
 	case nodeproto.JobUpdates:

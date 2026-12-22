@@ -4,6 +4,7 @@ package prefs
 
 import (
 	"errors"
+	"regexp"
 
 	"mrsmith/internal/store"
 )
@@ -15,9 +16,11 @@ type Prefs struct {
 	// keep failing after all retries, and when it works again.
 	NotifyErrors bool `json:"notifyErrors"`
 	// IPInfoOff turns off the IP databases (on by default); IPCities
-	// takes the city database instead of the country one.
+	// takes the city database instead of the country one, IPPrecise adds a
+	// second set of databases to it.
 	IPInfoOff bool `json:"ipInfoOff"`
 	IPCities  bool `json:"ipCities"`
+	IPPrecise bool `json:"ipPrecise,omitempty"`
 	// Map holds the settings of the map page.
 	Map MapSettings `json:"map"`
 }
@@ -50,18 +53,45 @@ type MapVisual struct {
 	// Tracer is the look of the lights running along arcs: "comet" (the
 	// default; empty means it too), "pulse", "dash" or "beam".
 	Tracer string `json:"tracer,omitempty"`
+	// ClientTracer and OutTracer are the looks for Xray clients ("flow" by
+	// default) and for what the nodes connect to themselves ("wave").
+	ClientTracer string `json:"clientTracer,omitempty"`
+	OutTracer    string `json:"outTracer,omitempty"`
+	// Colors of the layers; an empty one is the panel's own.
+	Colors MapColors `json:"colors"`
 	// Events: rare sights on the map (a rocket launch, meteors, storms, a
 	// comet). Off unless turned on.
 	Events bool `json:"events,omitempty"`
 }
 
 // Tracers are the looks a tracer may have.
-var Tracers = []string{"comet", "pulse", "dash", "beam"}
+var Tracers = []string{"comet", "pulse", "dash", "beam", "flow", "wave"}
+
+// MapColors are the colours of the map layers, "#rrggbb" or empty.
+type MapColors struct {
+	CrowdSec string `json:"crowdsec,omitempty"`
+	Guard    string `json:"guard,omitempty"`
+	List     string `json:"list,omitempty"`
+	Client   string `json:"client,omitempty"`
+	Out      string `json:"out,omitempty"`
+}
+
+var colorRe = regexp.MustCompile(`^#[0-9a-f]{6}$`)
+
+// OK tells whether every colour is empty or "#rrggbb".
+func (c MapColors) OK() bool {
+	for _, v := range []string{c.CrowdSec, c.Guard, c.List, c.Client, c.Out} {
+		if v != "" && !colorRe.MatchString(v) {
+			return false
+		}
+	}
+	return true
+}
 
 // DefaultVisual is everything on, at normal speed and brightness.
 func DefaultVisual() MapVisual {
 	return MapVisual{NightLights: true, Atmosphere: true, Spin: true, SpinSpeed: 2, Arcs: true, Heat: true, HeatDays: 7,
-		ISS: true, Glow: 100, MaxBursts: 40, Tracer: "comet"}
+		ISS: true, Glow: 100, MaxBursts: 40, Tracer: "comet", ClientTracer: "flow", OutTracer: "wave"}
 }
 
 // VisualOrDefault is the saved look, or the default one.

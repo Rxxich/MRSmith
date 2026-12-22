@@ -16,12 +16,13 @@ import (
 // show a month without keeping every event.
 const HistoryDays = 30
 
-// History kinds: what reached a node.
+// History kinds: what reached a node, and what it reached itself.
 const (
 	HistCrowdSec = "crowdsec" // CrowdSec alerts
 	HistGuard    = "guard"    // nftables bans (scan, SSH brute force)
 	HistList     = "list"     // block list addresses that knocked
 	HistClient   = "client"   // Xray clients
+	HistOut      = "out"      // addresses the node connected to
 )
 
 var (

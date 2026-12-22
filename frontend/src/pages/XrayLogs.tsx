@@ -2,20 +2,21 @@ import { useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { IconAlertTriangle, IconX } from '@tabler/icons-react'
 import { api } from '../lib/api'
-import { dateTime, fmtClock, fmtCompact, fmtNum } from '../lib/format'
+import { count, dateTime, fmtClock, fmtCompact, fmtNum } from '../lib/format'
 import { useAsync, useDebounced, useInterval, useTitle } from '../lib/hooks'
 import type { LogLine, NodeList, XrayReport } from '../lib/types'
 import { Button, Input, Loading, Notice, Segmented, Select } from '../ui/core'
 import { LineChart } from '../ui/chart'
 import { OwnerLine, useIPInfo } from '../ui/ipinfo'
 import { Roll } from '../ui/counter'
+import { Dests, type DestKind } from './XrayDests'
 
 type Range = 'hour' | 'day' | 'week'
 type Kind = 'host' | 'user' | 'ip'
 
 const RANGE_MS: Record<Range, number> = { hour: 3600e3, day: 86400e3, week: 7 * 86400e3 }
 const KIND_HINT: Record<Kind, string> = {
-  host: 'Сайт: x.com найдёт и все его поддомены',
+  host: 'Сайт или IP, куда ходили: x.com найдёт и все его поддомены',
   user: 'ID клиента — то, что в логе после «email:»',
   ip: 'Адрес, с которого подключался клиент',
 }
@@ -26,6 +27,7 @@ export function XrayLogs() {
   const node = params.get('node') || ''
   const range = (params.get('range') as Range) || 'day'
   const kind = (params.get('kind') as Kind) || 'host'
+  const list = (params.get('list') as DestKind) || 'site'
   const [text, setText] = useState(params.get('q') || '')
   const q = useDebounced(text.trim(), 350)
   const set = (patch: Record<string, string>) => {
@@ -90,9 +92,9 @@ export function XrayLogs() {
           value={kind}
           onChange={(v) => set({ kind: v, q: text.trim() })}
           options={[
-            { value: 'host', label: 'Сайт' },
+            { value: 'host', label: 'Куда' },
             { value: 'user', label: 'Клиент' },
-            { value: 'ip', label: 'IP' },
+            { value: 'ip', label: 'IP клиента' },
           ]}
         />
         <div className="xray-search">
@@ -155,12 +157,6 @@ export function XrayLogs() {
             </div>
             <div>
               <b>
-                <Roll text={String(fmtNum(r.hosts))} />
-              </b>
-              <span>сайтов</span>
-            </div>
-            <div>
-              <b>
                 <Roll text={String(fmtNum(r.rejected))} />
               </b>
               <span>отклонено Xray</span>
@@ -183,10 +179,15 @@ export function XrayLogs() {
               height={130}
             />
           )}
-          <div className="grid-2">
-            <TopUsers rows={r.topUsers} nodeName={nodeName} onPick={(u) => drill('user', u)} />
-            <TopHosts rows={r.topHosts} onPick={(h) => drill('host', h)} />
-          </div>
+          <Dests
+            filter={qs}
+            kind={list}
+            onKind={(v) => set({ list: v === 'site' ? '' : v })}
+            nodeName={nodeName}
+            onUser={(u) => drill('user', u)}
+            onHost={(h) => drill('host', h)}
+          />
+          <TopUsers rows={r.topUsers} nodeName={nodeName} onPick={(u) => drill('user', u)} />
           <div className="grid-2">
             <TopIPs title="Адреса клиентов" hint="Откуда подключались" rows={r.topIps} onPick={(ip) => drill('ip', ip)} />
             <TopIPs title="Отклонённые" hint="Неверный ID, сканеры, пробы протокола" rows={r.rejects} onPick={(ip) => drill('ip', ip)} />
@@ -224,7 +225,7 @@ export function XrayLogs() {
   )
 }
 
-function Rows<T>({ title, hint, rows, head, cells }: { title: string; hint: string; rows: T[]; head: string[]; cells: (r: T) => React.ReactNode[] }) {
+function Rows<T>({ title, hint, rows, head, cells, wide }: { title: string; hint: string; /** Takes the whole width: roomier columns. */ wide?: boolean; rows: T[]; head: string[]; cells: (r: T) => React.ReactNode[] }) {
   return (
     <section className="panel">
       <div className="panel-head">
@@ -236,7 +237,7 @@ function Rows<T>({ title, hint, rows, head, cells }: { title: string; hint: stri
       {rows.length === 0 ? (
         <div className="panel-body small muted">Пусто.</div>
       ) : (
-        <div className="xray-table" role="table">
+        <div className={`xray-table ${wide ? 'xray-wide' : ''}`} role="table">
           <div className="xray-tr xray-th" role="row">
             {head.map((h) => (
               <span key={h} role="columnheader">
@@ -271,34 +272,18 @@ function TopUsers({ rows, nodeName, onPick }: { rows: XrayReport['topUsers']; no
   return (
     <Rows
       title="Клиенты"
-      hint="Больше всего подключений"
+      hint="Больше всего подключений. Нажмите ID, чтобы увидеть всё только по нему"
+      wide
       rows={rows}
-      head={['Клиент', 'Подкл.', 'IP', 'Сайтов', 'Когда']}
+      head={['Клиент', 'Подключения', 'Адресов', 'Куда ходил', 'Когда']}
       cells={(u) => [
         u.user ? <Pick onClick={() => onPick(u.user)}>{u.user}</Pick> : <span className="muted">без ID</span>,
         fmtNum(u.conns),
         u.ips,
-        u.hosts,
+        count(u.hosts, ['место', 'места', 'мест']),
         <span className="small muted" title={u.nodes.map(nodeName).join(', ')}>
           {fmtClock(u.last)}
         </span>,
-      ]}
-    />
-  )
-}
-
-function TopHosts({ rows, onPick }: { rows: XrayReport['topHosts']; onPick: (h: string) => void }) {
-  return (
-    <Rows
-      title="Сайты"
-      hint="Куда ходили чаще всего"
-      rows={rows}
-      head={['Сайт', 'Подкл.', 'Клиентов', 'Когда']}
-      cells={(h) => [
-        <Pick onClick={() => onPick(h.host)}>{h.host}</Pick>,
-        fmtNum(h.conns),
-        h.users,
-        <span className="small muted">{fmtClock(h.last)}</span>,
       ]}
     />
   )

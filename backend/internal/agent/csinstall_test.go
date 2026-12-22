@@ -134,6 +134,10 @@ func TestInstallCrowdSec(t *testing.T) {
 	if exists(filepath.Join(rootDir, "etc/crowdsec/acquis.d/mrsmith-sshd.yaml")) {
 		t.Error("sshd logs acquired twice")
 	}
+	// ... and "all ports" after "SSH only" lifts the limit
+	if !strings.Contains(read("etc/crowdsec/bouncers/crowdsec-firewall-bouncer.yaml"), "set-only: false") || sshScoped() {
+		t.Error("still limited to SSH")
+	}
 
 	// a bouncer that does not come up in set-only: back to all ports
 	h.bouncerUp = false

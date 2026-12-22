@@ -46,18 +46,17 @@ func TestXrayQuery(t *testing.T) {
 
 	// who went to x.com: the name and its subdomains, on both nodes
 	x, _ := s.QueryXray(XrayQuery{From: now.Add(-time.Hour), To: *now, Host: "x.com"})
-	if len(x.TopUsers) != 2 || x.Conns != 7 || len(x.TopHosts) != 2 {
+	if len(x.TopUsers) != 2 || x.Conns != 7 {
 		t.Fatalf("host: %+v", x)
 	}
-	for _, h := range x.TopHosts {
-		if h.Host == "google.com" {
-			t.Fatal("other sites leak into a host query")
-		}
+	d, _ := s.QueryDests(DestQuery{XrayQuery: XrayQuery{From: now.Add(-time.Hour), To: *now, Host: "x.com"}, Kind: DestSite})
+	if len(d.Rows) != 1 || d.Rows[0].Key != "x.com" || d.Rows[0].Conns != 7 || d.Rows[0].Names != 2 {
+		t.Fatalf("other sites leak into a host query: %+v", d)
 	}
 
 	// one user: their sites and addresses
 	u, _ := s.QueryXray(XrayQuery{From: now.Add(-time.Hour), To: *now, User: "101"})
-	if len(u.TopUsers) != 1 || len(u.TopHosts) != 3 || len(u.TopIPs) != 2 {
+	if len(u.TopUsers) != 1 || u.TopUsers[0].Hosts != 3 || len(u.TopIPs) != 2 {
 		t.Fatalf("user: %+v", u)
 	}
 

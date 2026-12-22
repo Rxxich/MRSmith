@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { IconDeviceFloppy, IconPlus, IconRefresh, IconShieldCheck, IconTrash } from '@tabler/icons-react'
+import { IconDeviceFloppy, IconPlus, IconRefresh, IconTrash } from '@tabler/icons-react'
 import { api, errorText } from '../lib/api'
 import { count, fmtNum, relTime } from '../lib/format'
 import { useAsync, useInterval, useNow, useTitle } from '../lib/hooks'
 import type { BlockList, GuardPage, GuardSettings } from '../lib/types'
 import { Button, Field, Input, Loading, Notice, Segmented, Select, Switch, Textarea } from '../ui/core'
 import { Modal, useOverlay } from '../ui/overlay'
+import { crowdsecLine } from './NodeCrowdSec'
 
 /** What each feature does, in the words of remnanode-tools. */
 const FEATURES: { id: string; title: string; hint: (s: GuardSettings) => string }[] = [
@@ -59,7 +60,6 @@ export function Protect() {
   const [form, setForm] = useState<(GuardSettings & { whitelistText: string; localText: string; excludeText: string }) | null>(null)
   const [saving, setSaving] = useState(false)
   const [adding, setAdding] = useState(false)
-  const [crowdsec, setCrowdsec] = useState<string | null>(null)
 
   useEffect(() => {
     if (d && !form)
@@ -162,6 +162,7 @@ export function Protect() {
           <div className="xray-table" role="table">
             {d.nodes.map((n) => {
               const st = nodeState(n, d.version)
+              const cs = crowdsecLine(n.crowdsec)
               return (
                 <div key={n.id} className="xray-tr pt-tr" role="row">
                   <span role="cell" className="truncate">
@@ -179,9 +180,9 @@ export function Protect() {
                     />
                   </span>
                   <span role="cell">
-                    <Button size="sm" variant="ghost" disabled={n.mode !== 'manage' || !n.online} onClick={() => setCrowdsec(n.id)}>
-                      CrowdSec
-                    </Button>
+                    <Link to={`/infra/nodes/${n.id}?tab=protect`} className="pt-cs small" title="CrowdSec этой ноды: состояние и настройка">
+                      CrowdSec <span className={`pt-${n.online ? cs.tone : 'muted'}`}>{cs.text}</span>
+                    </Link>
                   </span>
                 </div>
               )
@@ -327,7 +328,6 @@ export function Protect() {
       </section>
 
       <AddList open={adding} onClose={() => setAdding(false)} onDone={() => void page.reload()} />
-      <CrowdSecDialog node={d.nodes.find((n) => n.id === crowdsec) || null} onClose={() => setCrowdsec(null)} />
     </div>
   )
 }
@@ -378,67 +378,6 @@ function AddList({ open, onClose, onDone }: { open: boolean; onClose: () => void
         <Field label="Ссылки" hint="https://, по одной в строке: по IP или сети в строке, CSV или JSON Spamhaus">
           {(fid) => <Textarea id={fid} rows={3} value={urls} onChange={(e) => setUrls(e.target.value)} />}
         </Field>
-      </div>
-    </Modal>
-  )
-}
-
-function CrowdSecDialog({ node, onClose }: { node: GuardPage['nodes'][number] | null; onClose: () => void }) {
-  const { toast } = useOverlay()
-  const [scope, setScope] = useState<'ssh' | 'all'>('ssh')
-  const [busy, setBusy] = useState(false)
-  const submit = async () => {
-    if (!node) return
-    setBusy(true)
-    try {
-      await api.post(`nodes/${node.id}/jobs`, { kind: 'crowdsec', crowdsec: { scope } })
-      toast(
-        <>
-          Установка CrowdSec началась — ход на <Link to={`/infra/nodes/${node.id}`}>странице ноды</Link>
-        </>,
-      )
-      onClose()
-    } catch (e) {
-      toast(errorText(e), 'error')
-    } finally {
-      setBusy(false)
-    }
-  }
-  return (
-    <Modal
-      open={!!node}
-      onClose={onClose}
-      title={`CrowdSec на ${node?.name || ''}`}
-      footer={
-        <>
-          <Button variant="ghost" onClick={onClose}>
-            Отмена
-          </Button>
-          <Button variant="primary" icon={<IconShieldCheck size={16} />} busy={busy} onClick={submit}>
-            Установить
-          </Button>
-        </>
-      }
-    >
-      <div className="stack">
-        <p className="small muted">
-          CrowdSec разбирает логи sshd и nginx ноды, банит атакующих и получает общий список вредоносных адресов от сообщества. Ставится из
-          репозитория CrowdSec, ключ проверяется по полному отпечатку. Адреса белого списка и панели Remnawave не банятся.
-        </p>
-        <Segmented
-          label="Где блокировать"
-          value={scope}
-          onChange={setScope}
-          options={[
-            { value: 'ssh', label: 'Только SSH' },
-            { value: 'all', label: 'Все порты' },
-          ]}
-        />
-        <p className="small muted">
-          {scope === 'ssh'
-            ? 'Рекомендуется: мобильные операторы держат тысячи абонентов за одним IP, бан на всех портах задел бы клиентов.'
-            : 'Строже, но возможны ложные баны клиентов за общими адресами операторов.'}
-        </p>
       </div>
     </Modal>
   )

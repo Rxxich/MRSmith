@@ -60,6 +60,8 @@ type guardNode struct {
 	Mode    string                 `json:"mode"`
 	Protect bool                   `json:"protect"`
 	Guard   *nodeproto.GuardStatus `json:"guard,omitempty"`
+	// CrowdSec is shown next to it: the other half of the protection.
+	CrowdSec *nodeproto.CrowdSecStatus `json:"crowdsec,omitempty"`
 }
 
 func (s *Server) handleGuard(w http.ResponseWriter, r *http.Request) error {
@@ -76,7 +78,7 @@ func (s *Server) handleGuard(w http.ResponseWriter, r *http.Request) error {
 	}
 	ns := make([]guardNode, 0, len(views))
 	for _, v := range views {
-		ns = append(ns, guardNode{ID: v.ID, Name: v.Name, Online: v.Online, Mode: v.Info.Mode, Protect: v.Protect, Guard: v.Info.Guard})
+		ns = append(ns, guardNode{ID: v.ID, Name: v.Name, Online: v.Online, Mode: v.Info.Mode, Protect: v.Protect, Guard: v.Info.Guard, CrowdSec: v.Info.CrowdSec})
 	}
 	sp, _ := s.guardSpec()
 	version := ""

@@ -263,9 +263,11 @@ func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) error {
 		Kind     string        `json:"kind"`
 		Install  *installInput `json:"install"`
 		CrowdSec *struct {
-			Scope string `json:"scope"`
+			Scope  string `json:"scope"`
+			Enroll string `json:"enroll"`
 		} `json:"crowdsec"`
 		Optimize *nodeproto.OptimizeSpec `json:"optimize"`
+		Probe    *nodeproto.ProbeSpec    `json:"probe"`
 		SSH      *nodeproto.SSHSpec      `json:"ssh"`
 		Updates  *nodeproto.UpdatesSpec  `json:"updates"`
 		Cleanup  *nodeproto.CleanupSpec  `json:"cleanup"`
@@ -294,7 +296,7 @@ func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) error {
 	var cs *nodeproto.CrowdSecSpec
 	if in.Kind == nodeproto.JobCrowdSec && in.CrowdSec != nil {
 		// Never banned: the protection whitelist and the Remnawave panel.
-		cs = &nodeproto.CrowdSecSpec{Scope: in.CrowdSec.Scope}
+		cs = &nodeproto.CrowdSecSpec{Scope: in.CrowdSec.Scope, Enroll: strings.TrimSpace(in.CrowdSec.Enroll)}
 		if s.guard != nil {
 			cs.Whitelist = append(cs.Whitelist, s.guard.Settings().Whitelist...)
 		}
@@ -302,7 +304,7 @@ func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) error {
 			cs.Whitelist = append(cs.Whitelist, st.PanelIPs...)
 		}
 	}
-	job, err := s.nodes.CreateJob(id, nodes.JobRequest{Kind: in.Kind, Install: spec, CrowdSec: cs, Optimize: in.Optimize, SSH: in.SSH, Updates: in.Updates, Cleanup: in.Cleanup})
+	job, err := s.nodes.CreateJob(id, nodes.JobRequest{Kind: in.Kind, Install: spec, CrowdSec: cs, Optimize: in.Optimize, Probe: in.Probe, SSH: in.SSH, Updates: in.Updates, Cleanup: in.Cleanup})
 	if err != nil {
 		return err
 	}

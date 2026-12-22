@@ -42,6 +42,7 @@ func (a *Agent) installCrowdSec(ctx context.Context, sp *nodeproto.CrowdSecSpec,
 			return fmt.Errorf("белый список: %q — не адрес и не сеть", e)
 		}
 	}
+	_, there := lookPath("cscli")
 	l, state := currentLayout()
 	hasNginx := state != nil || containerState(ctx, l.NginxName) != ""
 	steps := [][2]string{
@@ -53,10 +54,16 @@ func (a *Agent) installCrowdSec(ctx context.Context, sp *nodeproto.CrowdSecSpec,
 	}
 	if sp.Scope == "ssh" {
 		steps = append(steps, [2]string{"scope", "Блокировать только на SSH"})
+	} else {
+		steps = append(steps, [2]string{"scope", "Блокировать на всех портах"})
 	}
 	if hasNginx {
 		steps = append(steps, [2]string{"nginx", "Логи nginx ноды"})
 	}
+	if sp.Enroll != "" {
+		steps = append(steps, [2]string{"enroll", "Подключение к консоли CrowdSec"})
+	}
+	defer a.cs.dirty.Store(true)
 	st.plan(steps...)
 	if err := st.do("repo", func() (string, error) { return crowdsecRepo(ctx) }); err != nil {
 		return err
@@ -75,6 +82,14 @@ func (a *Agent) installCrowdSec(ctx context.Context, sp *nodeproto.CrowdSecSpec,
 		// As in the script: if the SSH scope does not come up, CrowdSec
 		// keeps working on all ports, and the step says so.
 		_ = st.do("scope", func() (string, error) { return crowdsecScopeSSH(ctx, sp.Whitelist) })
+	} else if err := st.do("scope", func() (string, error) {
+		if !sshScoped() {
+			return "", nil
+		}
+		crowdsecUnscope(ctx)
+		return "ограничение «только SSH» снято", nil
+	}); err != nil {
+		return err
 	}
 	if hasNginx {
 		_ = st.do("nginx", func() (string, error) {
@@ -85,6 +100,14 @@ func (a *Agent) installCrowdSec(ctx context.Context, sp *nodeproto.CrowdSecSpec,
 			}
 			return crowdsecNginx(ctx, spec, l)
 		})
+	}
+	if sp.Enroll != "" {
+		if err := st.do("enroll", func() (string, error) { return crowdsecEnroll(ctx, sp.Enroll, sp.Name) }); err != nil {
+			return err
+		}
+	}
+	if there {
+		return nil
 	}
 	// The agent reads bans and alerts with keys it makes itself; a new
 	// CrowdSec numbers its alerts from one again.
@@ -103,6 +126,9 @@ func crowdsecRepo(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("ключ CrowdSec недоступен: %v", err)
 	}
+	if err := ensureGPG(ctx); err != nil {
+		return "", err
+	}
 	if err := importPinnedKey(ctx, key, crowdsecKeyFP, csKeyring); err != nil {
 		return "", err
 	}
@@ -120,6 +146,18 @@ func crowdsecRepo(ctx context.Context) (string, error) {
 	}
 	_ = os.Remove(rooted(csList))
 	return "", errors.New("репозиторий CrowdSec не отвечает")
+}
+
+// ensureGPG installs gpg: a clean Debian 13 has none.
+func ensureGPG(ctx context.Context) error {
+	if _, ok := lookPath("gpg"); ok {
+		return nil
+	}
+	_, _ = runCmd(ctx, 5*time.Minute, "apt-get", append(aptOpts, "update")...)
+	if _, err := runCmd(ctx, 5*time.Minute, "apt-get", append(append(aptOpts, "install", "--no-install-recommends"), "gnupg")...); err != nil {
+		return fmt.Errorf("gpg не ставится, ключ репозитория не проверить: %v", err)
+	}
+	return nil
 }
 
 // importPinnedKey checks a repository key against its fingerprint and
@@ -154,20 +192,31 @@ func importPinnedKey(ctx context.Context, key []byte, fp, keyring string) error 
 	return nil
 }
 
-func crowdsecPackages(ctx context.Context) (string, error) {
+func crowdsecApt(ctx context.Context) error {
 	for _, pkg := range []string{"crowdsec", "crowdsec-firewall-bouncer-nftables"} {
 		if _, err := runCmd(ctx, 15*time.Minute, "apt-get", append(append(aptOpts, "install", "--no-install-recommends"), pkg)...); err != nil {
-			return "", err
+			return err
 		}
 	}
 	_, _ = runCmd(ctx, 3*time.Minute, "cscli", "hub", "update")
+	return nil
+}
+
+func crowdsecPackages(ctx context.Context) (string, error) {
+	// A change of settings is no reason to upgrade the packages.
+	note := ""
+	if _, ok := lookPath("cscli"); ok && exists(rooted(csBouncerYAML)) {
+		note = "уже установлены"
+	} else if err := crowdsecApt(ctx); err != nil {
+		return "", err
+	}
 	_, _ = runCmd(ctx, 3*time.Minute, "cscli", "collections", "install", "crowdsecurity/linux", "crowdsecurity/sshd")
 	// Without /var/log/auth.log sshd logs only to journald. CrowdSec 1.8
 	// sets that up itself ("cscli setup"): a second source would count
 	// every line twice.
 	if sshAcquired() {
 		_ = os.Remove(rooted(csAcqSSH))
-		return "", nil
+		return note, nil
 	}
 	if fi, err := os.Stat(rooted("/var/log/auth.log")); err != nil || fi.Size() == 0 {
 		acq := "source: journalctl\njournalctl_filter:\n  - \"_SYSTEMD_UNIT=ssh.service\"\nlabels:\n  type: syslog\n"
@@ -176,7 +225,7 @@ func crowdsecPackages(ctx context.Context) (string, error) {
 		}
 		return "логи sshd из journald", nil
 	}
-	return "", nil
+	return note, nil
 }
 
 func crowdsecWhitelist(list []string) (string, error) {
@@ -215,7 +264,7 @@ func crowdsecWhitelist(list []string) (string, error) {
 	if err := putFile(csWhitelist, []byte(b.String()), 0o644); err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("%d записей", len(ips)+len(cidrs)), nil
+	return fmt.Sprintf("записей: %d", len(ips)+len(cidrs)), nil
 }
 
 func crowdsecReload(ctx context.Context) error {
@@ -361,8 +410,14 @@ WantedBy=multi-user.target
 	return "", crowdsecScopeAll(ctx, errors.New("bouncer не поднялся в режиме set-only"))
 }
 
-// crowdsecScopeAll returns the bouncer to blocking on all ports.
+// crowdsecScopeAll gives up the SSH scope and says why.
 func crowdsecScopeAll(ctx context.Context, why error) error {
+	crowdsecUnscope(ctx)
+	return fmt.Errorf("%v — CrowdSec блокирует на всех портах", why)
+}
+
+// crowdsecUnscope returns the bouncer to blocking on all ports.
+func crowdsecUnscope(ctx context.Context) {
 	t4, t6, _, _ := bouncerNames()
 	_, _ = runCmd(ctx, time.Minute, "systemctl", "stop", "crowdsec-firewall-bouncer")
 	_ = setBouncerSetOnly(false)
@@ -373,7 +428,6 @@ func crowdsecScopeAll(ctx context.Context, why error) error {
 	_, _ = runCmd(ctx, 15*time.Second, "nft", "delete", "table", "ip", t4)
 	_, _ = runCmd(ctx, 15*time.Second, "nft", "delete", "table", "ip6", t6)
 	_, _ = runCmd(ctx, time.Minute, "systemctl", "start", "crowdsec-firewall-bouncer")
-	return fmt.Errorf("%v — CrowdSec блокирует на всех портах", why)
 }
 
 // sshAcquired: some other acquisition of CrowdSec reads the sshd logs.

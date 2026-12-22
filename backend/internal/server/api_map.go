@@ -57,7 +57,7 @@ func (s *Server) mapHeat(node string, days int) ([]heatCell, error) {
 	pl := s.newPlacer()
 	cells := map[string]*heatCell{}
 	err := s.tm.EachHistory(now.Add(-time.Duration(days)*24*time.Hour), now, node, func(n, kind, ip string, h telemetry.HistRow) {
-		if kind == telemetry.HistClient {
+		if kind == telemetry.HistClient || kind == telemetry.HistOut {
 			return
 		}
 		p := pl.place(ip)
@@ -135,6 +135,8 @@ func (s *Server) handleMapSettings(w http.ResponseWriter, r *http.Request) error
 	return nil
 }
 
+func tracerOK(t string) bool { return t == "" || slices.Contains(prefs.Tracers, t) }
+
 func (s *Server) handleSaveMapSettings(w http.ResponseWriter, r *http.Request) error {
 	var in struct {
 		LiveOnly    bool             `json:"liveOnly"`
@@ -157,8 +159,10 @@ func (s *Server) handleSaveMapSettings(w http.ResponseWriter, r *http.Request) e
 			return apperr.Bad("яркость эффектов: от 30 до 150 процентов")
 		case v.MaxBursts < 5 || v.MaxBursts > 100:
 			return apperr.Bad("вспышек одновременно: от 5 до 100")
-		case v.Tracer != "" && !slices.Contains(prefs.Tracers, v.Tracer):
-			return apperr.Bad("вид огней: comet, pulse, dash или beam")
+		case !tracerOK(v.Tracer) || !tracerOK(v.ClientTracer) || !tracerOK(v.OutTracer):
+			return apperr.Bad("вид огней: %s", strings.Join(prefs.Tracers, ", "))
+		case !v.Colors.OK():
+			return apperr.Bad("цвет слоя: в виде #1a2b3c")
 		}
 	}
 	p, err := prefs.Update(s.db, func(p *prefs.Prefs) {

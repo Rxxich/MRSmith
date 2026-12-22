@@ -80,6 +80,15 @@ type View struct {
 	Protect   bool               `json:"protect,omitempty"`
 	Domain    string             `json:"domain,omitempty"`
 	DomainIP  string             `json:"domainIp,omitempty"`
+	// Spark is the last hour in short, for the list of nodes.
+	Spark *Spark `json:"spark,omitempty"`
+}
+
+// Spark holds an average a minute for the last hour, oldest first.
+type Spark struct {
+	CPU []float64 `json:"cpu"` // percent
+	Mem []float64 `json:"mem"` // percent
+	Net []float64 `json:"net"` // bytes a second, both ways
 }
 
 type enrollCode struct {
@@ -96,6 +105,7 @@ type live struct {
 	tiers     [len(tiers)]series
 	lastAt    time.Time // the newest sample, to drop repeats
 	infoDirty bool
+	link      link
 }
 
 type Service struct {
@@ -268,6 +278,19 @@ func cleanInfo(in nodeproto.Info) nodeproto.Info {
 	in.Addrs = addrs
 	if cs := in.CrowdSec; cs != nil {
 		cs.Note, cs.AlertsNote = clip(cs.Note, 300), clip(cs.AlertsNote, 300)
+		cs.Version, cs.Plan = clip(cs.Version, 40), clip(cs.Plan, 40)
+		if cs.Scope != "ssh" && cs.Scope != "all" {
+			cs.Scope = ""
+		}
+		cs.Community = max(cs.Community, 0)
+		cs.Collections = cs.Collections[:min(len(cs.Collections), 60)]
+		for i := range cs.Collections {
+			cs.Collections[i] = clip(cs.Collections[i], 80)
+		}
+		cs.Lists = cs.Lists[:min(len(cs.Lists), 40)]
+		for i := range cs.Lists {
+			cs.Lists[i].Name, cs.Lists[i].Count = clip(cs.Lists[i].Name, 80), max(cs.Lists[i].Count, 0)
+		}
 	}
 	if r := in.Remnanode; r != nil {
 		r.Base, r.Domain, r.Image, r.State = clip(r.Base, 40), clip(r.Domain, 253), clip(r.Image, 200), clip(r.State, 40)
@@ -294,6 +317,31 @@ func cleanInfo(in nodeproto.Info) nodeproto.Info {
 		}
 		if sy.Updates != "agent" && sy.Updates != "os" {
 			sy.Updates = ""
+		}
+		if p := sy.Plan; p != nil {
+			p.TCPMem = clip(p.TCPMem, 60)
+			if len(p.Notes) > 12 {
+				p.Notes = p.Notes[:12]
+			}
+			for i := range p.Notes {
+				p.Notes[i].What, p.Notes[i].Why = clip(p.Notes[i].What, 120), clip(p.Notes[i].Why, 300)
+			}
+		}
+		now := map[string]string{}
+		for k, v := range sy.Now {
+			if len(now) < 20 {
+				now[clip(k, 80)] = clip(v, 80)
+			}
+		}
+		sy.Now = now
+		for _, pr := range []*nodeproto.Probe{sy.Probe, sy.Before} {
+			if pr == nil {
+				continue
+			}
+			pr.Congestion = clip(pr.Congestion, 40)
+			if pr.Net != nil {
+				pr.Net.Error = clip(pr.Net.Error, 200)
+			}
 		}
 		if m := sy.Memory; m != nil {
 			if len(m.Top) > 8 {
@@ -347,6 +395,15 @@ func cleanGuard(m map[string]float64) map[string]float64 {
 	return out
 }
 
+// saneMetrics drops counters no server can have.
+func saneMetrics(m *nodeproto.Metrics) bool {
+	m.Guard = cleanGuard(m.Guard)
+	if h := m.HTTP; h != nil && (h.Req < 0 || h.Req > 1e8 || h.Conns > 1e8) {
+		m.HTTP = nil
+	}
+	return m.CPU >= 0 && m.CPU <= 100
+}
+
 // Sync takes a report from the agent of node id.
 func (s *Service) Sync(id string, req nodeproto.SyncRequest, ip string) (*nodeproto.SyncResponse, error) {
 	if len(req.Samples) > nodeproto.MaxSamples {
@@ -369,13 +426,15 @@ func (s *Service) Sync(id string, req nodeproto.SyncRequest, ip string) (*nodepr
 		if m.At.After(now.Add(5*time.Minute)) || m.At.Before(now.Add(-recentKeep)) || !m.At.After(l.lastAt) {
 			continue
 		}
-		m.Guard = cleanGuard(m.Guard)
-		if h := m.HTTP; h != nil && (h.Req < 0 || h.Req > 1e8 || h.Conns > 1e8) {
-			m.HTTP = nil
-		}
+		saneMetrics(&m)
 		pts = append(pts, l.add(m)...)
 	}
 	l.trim(now)
+	l.link.sync = false
+	interval := SyncInterval
+	if l.link.view.After(now) {
+		interval = viewInterval
+	}
 	persist := now.Sub(l.saved) >= persistEvery
 	if persist {
 		l.saved = now
@@ -398,7 +457,7 @@ func (s *Service) Sync(id string, req nodeproto.SyncRequest, ip string) (*nodepr
 		}
 		return nil, err
 	}
-	res := &nodeproto.SyncResponse{Interval: int(SyncInterval / time.Second)}
+	res := &nodeproto.SyncResponse{Interval: int(interval / time.Second)}
 	if info.Mode == nodeproto.ModeManage {
 		res.Job = s.jobForAgent(id, req.Job)
 	}
@@ -504,6 +563,16 @@ func Average(ms []nodeproto.Metrics) nodeproto.Metrics {
 		a.Ifaces[k] = nodeproto.IfaceRate{Rx: math.Round(v.Rx), Tx: math.Round(v.Tx)}
 	}
 	a.DiskRead, a.DiskWrite = math.Round(a.DiskRead), math.Round(a.DiskWrite)
+	// Rounded, a point takes half the room on disk and on the wire.
+	a.RxBps, a.TxBps, a.RxPps, a.TxPps = math.Round(a.RxBps), math.Round(a.TxBps), math.Round(a.RxPps), math.Round(a.TxPps)
+	r2 := func(v float64) float64 { return math.Round(v*100) / 100 }
+	a.CPU, a.SynCookies, a.ListenDrops = r2(a.CPU), r2(a.SynCookies), r2(a.ListenDrops)
+	for i := range a.Load {
+		a.Load[i] = r2(a.Load[i])
+	}
+	for k, v := range a.Guard {
+		a.Guard[k] = r2(v)
+	}
 	return a
 }
 
@@ -531,7 +600,9 @@ func (s *Service) List() ([]View, error) {
 	}
 	out := make([]View, 0, len(list))
 	for _, n := range list {
-		out = append(out, s.view(n))
+		v := s.view(n)
+		v.Spark = s.spark(n.ID)
+		out = append(out, v)
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Name != out[j].Name {
@@ -540,6 +611,34 @@ func (s *Service) List() ([]View, error) {
 		return out[i].ID < out[j].ID
 	})
 	return out, nil
+}
+
+func (s *Service) spark(id string) *Spark {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	l := s.live[id]
+	if l == nil {
+		return nil
+	}
+	pts := l.tiers[0].points
+	since := s.now().Add(-time.Hour)
+	for len(pts) > 0 && pts[0].At.Before(since) {
+		pts = pts[1:]
+	}
+	if len(pts) < 2 {
+		return nil
+	}
+	sp := &Spark{}
+	for _, m := range pts {
+		mem := 0.0
+		if m.MemTotal > 0 {
+			mem = math.Round(float64(m.MemUsed)/float64(m.MemTotal)*1000) / 10
+		}
+		sp.CPU = append(sp.CPU, math.Round(m.CPU*10)/10)
+		sp.Mem = append(sp.Mem, mem)
+		sp.Net = append(sp.Net, math.Round(m.RxBps+m.TxBps))
+	}
+	return sp
 }
 
 func (s *Service) get(id string) (*Node, error) {
@@ -565,7 +664,6 @@ func (s *Service) Get(id string) (*View, error) {
 	return &v, nil
 }
 
-// SetProtect turns the panel's protection on or off for a node.
 // Domain returns the domain of a node, its DNS access and address.
 func (s *Service) Domain(id string) (domain, account, ip string, err error) {
 	n, err := s.get(id)
@@ -608,6 +706,7 @@ func PublicIPv4(v View) string {
 	return ""
 }
 
+// SetProtect turns the panel's protection on or off for a node.
 func (s *Service) SetProtect(id string, on bool) (*View, error) {
 	if !store.IsID(id) {
 		return nil, ErrNotFound
@@ -625,6 +724,7 @@ func (s *Service) SetProtect(id string, on bool) (*View, error) {
 	if err != nil {
 		return nil, err
 	}
+	s.Kick(id)
 	v := s.view(*n)
 	return &v, nil
 }
@@ -656,6 +756,10 @@ func (s *Service) Unban(id, ip string) error {
 		return apperr.Bad("слишком много адресов ждут разбана: подождите, пока нода их снимет")
 	}
 	m[a.Unmap().String()] = s.now()
+	if l := s.linkOf(id); l != nil {
+		l.sync = true
+		l.wake()
+	}
 	return nil
 }
 
@@ -740,6 +844,9 @@ func (s *Service) Delete(id string) error {
 	}
 	s.mu.Lock()
 	delete(s.byHash, n.TokenHash)
+	if l := s.linkOf(id); l != nil {
+		l.wake()
+	}
 	delete(s.live, id)
 	s.mu.Unlock()
 	s.forgetJobs(id)

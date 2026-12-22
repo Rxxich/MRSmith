@@ -52,7 +52,7 @@ func (c *nginxCounter) sample(ctx context.Context, now time.Time) *nodeproto.HTT
 	// A restarted nginx counts from zero: that sample has no rate.
 	if c.ok && total >= c.prev {
 		if dt := now.Sub(c.at).Seconds(); dt > 0 {
-			st.Req = float64(total-c.prev) / dt
+			st.Req = round1(float64(total-c.prev) / dt)
 		}
 	}
 	c.prev, c.at, c.ok = total, now, true

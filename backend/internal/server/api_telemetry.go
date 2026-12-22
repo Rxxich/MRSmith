@@ -60,6 +60,73 @@ func (s *Server) handleXray(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+// destQuery reads the filters of the destination lists.
+func (s *Server) destQuery(r *http.Request) (telemetry.DestQuery, error) {
+	if err := s.telemetryOn(); err != nil {
+		return telemetry.DestQuery{}, err
+	}
+	node, err := queryNode(r)
+	if err != nil {
+		return telemetry.DestQuery{}, err
+	}
+	q := r.URL.Query()
+	now := time.Now().UTC()
+	out := telemetry.DestQuery{
+		XrayQuery: telemetry.XrayQuery{
+			Node: node, From: now.Add(-span(r, 24*time.Hour)), To: now,
+			User: truncate(q.Get("user"), 100), IP: truncate(q.Get("ip"), 60), Host: truncate(q.Get("host"), 200), Limit: PageSize,
+		},
+		Kind: q.Get("kind"), Text: truncate(q.Get("q"), 100), Sort: q.Get("sort"), Offset: pageOffset(r),
+	}
+	switch out.Kind {
+	case telemetry.DestSite, telemetry.DestIP, telemetry.DestNet:
+	default:
+		return out, badRequest("неизвестный вид списка")
+	}
+	if s.ipinfo != nil && s.ipinfo.Ready() {
+		memo := map[string]telemetry.AddrInfo{}
+		out.Info = func(addr string) telemetry.AddrInfo {
+			in, ok := memo[addr]
+			if !ok {
+				i := s.ipinfo.Lookup(addr)
+				in = telemetry.AddrInfo{ASN: i.ASN, Org: i.Org, Country: i.Country, CountryName: i.CountryName, City: i.City}
+				memo[addr] = in
+			}
+			return in
+		}
+	}
+	return out, nil
+}
+
+// handleXrayDests lists where clients went: sites, addresses or networks.
+func (s *Server) handleXrayDests(w http.ResponseWriter, r *http.Request) error {
+	q, err := s.destQuery(r)
+	if err != nil {
+		return err
+	}
+	rep, err := s.tm.QueryDests(q)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"report": rep, "owners": q.Info != nil})
+	return nil
+}
+
+// handleXrayDest tells the names and clients of one row of that list.
+func (s *Server) handleXrayDest(w http.ResponseWriter, r *http.Request) error {
+	q, err := s.destQuery(r)
+	if err != nil {
+		return err
+	}
+	q.Limit = 200
+	d, err := s.tm.Dest(q, truncate(r.URL.Query().Get("key"), 255))
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, d)
+	return nil
+}
+
 func (s *Server) handleXrayErrors(w http.ResponseWriter, r *http.Request) error {
 	if err := s.telemetryOn(); err != nil {
 		return err

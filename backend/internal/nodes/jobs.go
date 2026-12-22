@@ -18,11 +18,13 @@ type Job struct {
 	Install  *nodeproto.InstallSpec  `json:"install,omitempty"`
 	CrowdSec *nodeproto.CrowdSecSpec `json:"crowdsec,omitempty"`
 	Optimize *nodeproto.OptimizeSpec `json:"optimize,omitempty"`
+	Probe    *nodeproto.ProbeSpec    `json:"probe,omitempty"`
 	SSH      *nodeproto.SSHSpec      `json:"ssh,omitempty"`
 	Updates  *nodeproto.UpdatesSpec  `json:"updates,omitempty"`
 	Cleanup  *nodeproto.CleanupSpec  `json:"cleanup,omitempty"`
-	// Secret is the sealed SECRET_KEY of an install; it never leaves the
-	// panel except to the agent.
+	// Secret is the sealed SECRET_KEY of an install or the key of the
+	// CrowdSec console; it never leaves the panel except to the agent, and
+	// goes when the job ends.
 	Secret    string              `json:"secret,omitempty"`
 	Status    string              `json:"status"` // queued, running, done, failed
 	State     *nodeproto.JobState `json:"state,omitempty"`
@@ -96,6 +98,7 @@ type JobRequest struct {
 	Install  *nodeproto.InstallSpec
 	CrowdSec *nodeproto.CrowdSecSpec
 	Optimize *nodeproto.OptimizeSpec
+	Probe    *nodeproto.ProbeSpec
 	SSH      *nodeproto.SSHSpec
 	Updates  *nodeproto.UpdatesSpec
 	Cleanup  *nodeproto.CleanupSpec
@@ -113,7 +116,7 @@ func (s *Service) CreateJob(node string, req JobRequest) (*Job, error) {
 	kind, spec, cs := req.Kind, req.Install, req.CrowdSec
 	switch kind {
 	case nodeproto.JobInstall, nodeproto.JobRestart, nodeproto.JobUpdate, nodeproto.JobLogs, nodeproto.JobCrowdSec, nodeproto.JobAgent:
-	case nodeproto.JobOptimize, nodeproto.JobSSH, nodeproto.JobUpdates, nodeproto.JobCleanup:
+	case nodeproto.JobOptimize, nodeproto.JobSSH, nodeproto.JobUpdates, nodeproto.JobCleanup, nodeproto.JobProbe:
 		if n.Info.System == nil {
 			return nil, apperr.Bad("агент этой ноды не умеет настраивать сервер: обновите его")
 		}
@@ -151,7 +154,15 @@ func (s *Service) CreateJob(node string, req JobRequest) (*Job, error) {
 		if cs == nil || (cs.Scope != "ssh" && cs.Scope != "all") {
 			return nil, apperr.Bad("выберите, где блокировать: только SSH или все порты")
 		}
-		j.CrowdSec = cs
+		sp := *cs
+		if sp.Enroll != "" {
+			if !nodeproto.EnrollKeyOK(sp.Enroll) {
+				return nil, apperr.Bad("ключ подключения к консоли CrowdSec: только латиница, цифры и дефис")
+			}
+			j.Secret = s.box.Seal([]byte(sp.Enroll), "job/"+j.ID)
+			sp.Enroll, sp.Name = "", clip(n.Name, 60)
+		}
+		j.CrowdSec = &sp
 	}
 	switch kind {
 	case nodeproto.JobOptimize:
@@ -163,6 +174,13 @@ func (s *Service) CreateJob(node string, req JobRequest) (*Job, error) {
 			sp.Swap = false
 		}
 		j.Optimize = &sp
+	case nodeproto.JobProbe:
+		sp := nodeproto.ProbeSpec{}
+		if req.Probe != nil {
+			sp.Network = req.Probe.Network
+		}
+		sp.ConntrackPeak = s.conntrackPeak(node)
+		j.Probe = &sp
 	case nodeproto.JobSSH:
 		if req.SSH == nil {
 			return nil, apperr.Bad("нет параметров SSH")
@@ -195,8 +213,23 @@ func (s *Service) CreateJob(node string, req JobRequest) (*Job, error) {
 		}
 	}
 	s.log.Info("node job queued", "node", node, "kind", kind, "job", j.ID)
+	s.Kick(node)
 	v := j.view()
 	return &v, nil
+}
+
+// conntrackPeak is the most connections the node had in the last month.
+func (s *Service) conntrackPeak(node string) int {
+	now := s.now()
+	list, _, err := s.Window(node, now.Add(-30*24*time.Hour), now)
+	if err != nil {
+		return 0
+	}
+	peak := 0
+	for i := range list {
+		peak = max(peak, int(list[i].Conntrack))
+	}
+	return peak
 }
 
 // Jobs lists the jobs of a node, newest first.
@@ -246,6 +279,9 @@ func (s *Service) jobForAgent(node string, report *nodeproto.JobState) *nodeprot
 			case nodeproto.JobRunning, nodeproto.JobDone, nodeproto.JobFailed:
 				j.Status = st.Status
 			}
+			if j.Status != nodeproto.JobRunning && j.Status != JobQueued {
+				j.Secret = ""
+			}
 			return nil
 		})
 	}
@@ -257,7 +293,7 @@ func (s *Service) jobForAgent(node string, report *nodeproto.JobState) *nodeprot
 		if j.Status != JobQueued {
 			continue
 		}
-		out := &nodeproto.Job{ID: j.ID, Kind: j.Kind, CrowdSec: j.CrowdSec, Optimize: j.Optimize, SSH: j.SSH, Updates: j.Updates, Cleanup: j.Cleanup}
+		out := &nodeproto.Job{ID: j.ID, Kind: j.Kind, CrowdSec: j.CrowdSec, Optimize: j.Optimize, Probe: j.Probe, SSH: j.SSH, Updates: j.Updates, Cleanup: j.Cleanup}
 		if j.Install != nil {
 			key, err := s.box.Open(j.Secret, "job/"+j.ID)
 			if err != nil {
@@ -267,6 +303,16 @@ func (s *Service) jobForAgent(node string, report *nodeproto.JobState) *nodeprot
 			sp := *j.Install
 			sp.SecretKey = string(key)
 			out.Install = &sp
+		}
+		if j.CrowdSec != nil && j.Secret != "" {
+			key, err := s.box.Open(j.Secret, "job/"+j.ID)
+			if err != nil {
+				s.log.Warn("job secret unreadable", "job", j.ID, "err", err)
+				return nil
+			}
+			sp := *j.CrowdSec
+			sp.Enroll = string(key)
+			out.CrowdSec = &sp
 		}
 		return out
 	}

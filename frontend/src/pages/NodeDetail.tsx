@@ -26,9 +26,11 @@ import { useAsync, useInterval, useNow, useTitle } from '../lib/hooks'
 import type { CertsPage, NodeHistory, NodeView, ReputationReport, ReputationResult } from '../lib/types'
 import { Button, CopyField, Field, Input, Loading, Notice, Segmented, Select } from '../ui/core'
 import { Modal, useOverlay } from '../ui/overlay'
+import { Containers } from './NodeContainers'
+import { CrowdSecCard } from './NodeCrowdSec'
 import { JobCard, type JobGroup, type NodeJobs, ProtectCard, RemnanodePanel, covers, jobGroup, jobTitle, useNodeJobs } from './NodeRemnanode'
 import { SystemPanel } from './NodeSystem'
-import { NodeCharts, RANGE_OPTIONS, type Range, cpuLine } from './NodeCharts'
+import { NodeCharts, RANGE_OPTIONS, type Range, type Zoom, ZoomBar, cpuLine, useLive } from './NodeCharts'
 
 const MODE_LABEL = { manage: 'управление', observe: 'только наблюдение' }
 
@@ -70,15 +72,19 @@ function NodePage({ node: n, reload, setNode }: { node: NodeView; reload: () => 
   const asked = params.get('tab')
   const tab: Tab = TABS.some((t) => t.id === asked) ? (asked as Tab) : 'charts'
   const setTab = (t: Tab) => setParams(t === 'charts' ? {} : { tab: t }, { replace: true })
-  const [range, setRange] = useState<Range>('hour')
-  const hist = useAsync(() => api.get<NodeHistory>(`nodes/${n.id}/metrics${range === 'hour' ? '' : `?range=${range}`}`), [n.id, range])
-  useInterval(
-    () => {
-      void reload()
-      void hist.reload()
-    },
-    range === 'hour' ? 10_000 : 60_000,
-  )
+  const [range, setRangeOnly] = useState<Range>('hour')
+  const [zoom, setZoom] = useState<Zoom | null>(null)
+  const setRange = (r: Range) => {
+    setZoom(null)
+    setRangeOnly(r)
+  }
+  const live = useLive(n.id, tab === 'charts' && range === 'minute' && n.online)
+  // The minute lives on its own; its charts still open from the last hour.
+  const query = zoom ? `?from=${Math.round(zoom.from)}&to=${Math.round(zoom.to)}` : range === 'hour' || range === 'minute' ? '' : `?range=${range}`
+  const hist = useAsync(() => api.get<NodeHistory>(`nodes/${n.id}/metrics${query}`), [n.id, query])
+  const near = range === 'hour' || range === 'minute'
+  useInterval(() => void reload(), near ? 10_000 : 60_000)
+  useInterval(() => void hist.reload(), near ? 10_000 : 60_000, tab === 'charts' && range !== 'minute' && (!zoom || zoom.to > Date.now() - 60_000))
   const changed = useCallback(() => void reload(), [reload])
   const jobs = useNodeJobs(n, changed)
   const [renaming, setRenaming] = useState(false)
@@ -167,12 +173,10 @@ function NodePage({ node: n, reload, setNode }: { node: NodeView; reload: () => 
           ))}
         </div>
         {tab === 'charts' && (
-          <Segmented
-            label="Период"
-            value={range}
-            onChange={setRange}
-            options={RANGE_OPTIONS}
-          />
+          <div className="node-period">
+            {zoom && <ZoomBar zoom={zoom} step={hist.data?.step ?? 10} onZoom={setZoom} />}
+            <Segmented label="Период" value={range} onChange={setRange} options={RANGE_OPTIONS} />
+          </div>
         )}
       </div>
 
@@ -185,15 +189,39 @@ function NodePage({ node: n, reload, setNode }: { node: NodeView; reload: () => 
 
       <div className="tab-pane" key={tab}>
         {tab === 'charts' &&
-          (hist.error ? (
+          (range === 'minute' && !n.online ? (
+            <Notice>Нода не на связи: смотреть по секундам нечего. Прошлое — в «Час» и дальше.</Notice>
+          ) : range === 'minute' ? (
+            <NodeCharts
+              node={n}
+              samples={live.samples}
+              step={5}
+              range={range}
+              onRange={setRange}
+              zoom={null}
+              onZoom={setZoom}
+              clock={live.clock}
+              live={live.state}
+            />
+          ) : hist.error ? (
             <Notice tone="error">{hist.error.message}</Notice>
           ) : hist.data ? (
-            <NodeCharts node={n} samples={hist.data.samples} step={hist.data.step} range={range} onRange={setRange} />
+            <NodeCharts node={n} samples={hist.data.samples} step={hist.data.step} range={range} onRange={setRange} zoom={zoom} onZoom={setZoom} />
           ) : (
             <Loading />
           ))}
-        {tab === 'remnanode' && <RemnanodePanel node={n} jobs={jobs} />}
-        {tab === 'protect' && <ProtectCard node={n} jobs={jobs} onChanged={changed} />}
+        {tab === 'remnanode' && (
+          <div className="stack">
+            <RemnanodePanel node={n} jobs={jobs} />
+            <Containers node={n} jobs={jobs} />
+          </div>
+        )}
+        {tab === 'protect' && (
+          <div className="stack">
+            <ProtectCard node={n} onChanged={changed} />
+            <CrowdSecCard node={n} jobs={jobs} />
+          </div>
+        )}
         {tab === 'server' && (
           <div className="stack">
             <SystemPanel node={n} jobs={jobs} />

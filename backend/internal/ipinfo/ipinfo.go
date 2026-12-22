@@ -2,7 +2,8 @@
 // the autonomous system (ASN) with its organisation, the country and,
 // optionally, the city. It reads the free DB-IP Lite databases (CC BY 4.0,
 // no account or key), keeps them in the data folder and downloads the new
-// ones each month. Lookups never leave the server.
+// ones each month; a second set (mirror.go) makes the answers surer.
+// Lookups never leave the server.
 package ipinfo
 
 import (
@@ -34,13 +35,14 @@ const (
 	City    Kind = "city"
 )
 
-var kinds = []Kind{ASN, Country, City}
+var kinds = []Kind{ASN, Country, City, GeoCity4, GeoCity6, GeoASN, BGPASN}
 
 // dbipName is the file name DB-IP publishes a database under.
 var dbipName = map[Kind]string{ASN: "dbip-asn-lite", Country: "dbip-country-lite", City: "dbip-city-lite"}
 
 // dbType is the start of the database type each file must declare.
-var dbType = map[Kind]string{ASN: "DBIP-ASN", Country: "DBIP-Country", City: "DBIP-City"}
+var dbType = map[Kind]string{ASN: "DBIP-ASN", Country: "DBIP-Country", City: "DBIP-City",
+	GeoCity4: "city ipv4", GeoCity6: "city ipv6", GeoASN: "ASN", BGPASN: "ASN"}
 
 const (
 	// maxPacked and maxUnpacked bound a download: the city database is
@@ -51,22 +53,29 @@ const (
 	retryAfter = 6 * time.Hour
 )
 
-// Attribution is what the DB-IP licence asks to show next to the data.
-const Attribution = "IP Geolocation by DB-IP"
+// Credit is what the licence of a database asks to show next to the data.
+type Credit struct {
+	Text string `json:"text"`
+	URL  string `json:"url"`
+}
 
-// AttributionURL is the page the attribution links to.
-const AttributionURL = "https://db-ip.com"
+var (
+	creditDBIP    = Credit{"IP Geolocation by DB-IP", "https://db-ip.com"}
+	creditMaxMind = Credit{"GeoLite2 Data created by MaxMind", "https://www.maxmind.com"}
+)
 
 // Settings are what the owner chooses in the panel.
 type Settings struct {
 	Enabled bool `json:"enabled"`
 	Cities  bool `json:"cities"`
+	// Precise adds the second set of databases; it goes with Cities.
+	Precise bool `json:"precise"`
 }
 
 // Base is one database on the server.
 type Base struct {
 	Kind  Kind      `json:"kind"`
-	Month string    `json:"month"` // 2026-12
+	Month string    `json:"month"` // 2026-12, or the day for those that come out more often
 	Built time.Time `json:"built"`
 	Size  int64     `json:"size"`
 }
@@ -78,9 +87,7 @@ type Status struct {
 	Updating  bool      `json:"updating"`
 	Error     string    `json:"error,omitempty"`
 	CheckedAt time.Time `json:"checkedAt,omitzero"`
-	// Attribution and AttributionURL credit DB-IP, as its licence asks.
-	Attribution    string `json:"attribution"`
-	AttributionURL string `json:"attributionUrl"`
+	Credits   []Credit  `json:"credits"`
 }
 
 type db struct {
@@ -96,6 +103,8 @@ type Service struct {
 	log   *slog.Logger
 	// Base is where DB-IP publishes the files; tests point it elsewhere.
 	Base string
+	// Mirror is where the second set comes from: checksum/ and latest/.
+	Mirror string
 	// Settings and Save read and store the owner's choice.
 	Settings func() Settings
 	Save     func(Settings) error
@@ -109,6 +118,7 @@ type Service struct {
 	lastErr  string
 	checked  time.Time
 	failedAt time.Time
+	mirrorAt time.Time // the last look at the second set
 	wake     chan struct{}
 	wg       sync.WaitGroup
 }
@@ -120,6 +130,7 @@ func New(dir string, f *fetch.Client, log *slog.Logger) (*Service, error) {
 	}
 	s := &Service{
 		dir: dir, fetch: f, log: log, Base: "https://download.db-ip.com/free/",
+		Mirror:   "https://github.com/sapics/ip-location-db/releases/download/",
 		Settings: func() Settings { return Settings{Enabled: true} },
 		Save:     func(Settings) error { return nil },
 		Now:      time.Now,
@@ -169,12 +180,16 @@ func openDB(k Kind, path, month string) (*db, error) {
 
 // Status reports the settings and the databases on the server.
 func (s *Service) Status() Status {
-	st := Status{Settings: s.Settings(), Attribution: Attribution, AttributionURL: AttributionURL}
+	st := Status{Settings: s.Settings(), Credits: []Credit{creditDBIP}}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	for _, k := range kinds {
 		if d := s.dbs[k]; d != nil {
-			st.Bases = append(st.Bases, Base{Kind: k, Month: d.month, Built: d.r.Metadata.BuildTime(), Size: d.size})
+			month, _, _ := strings.Cut(d.month, ".")
+			if k == GeoCity4 {
+				st.Credits = append(st.Credits, creditMaxMind)
+			}
+			st.Bases = append(st.Bases, Base{Kind: k, Month: month, Built: d.r.Metadata.BuildTime(), Size: d.size})
 		}
 	}
 	if st.Bases == nil {
@@ -193,11 +208,12 @@ func (s *Service) Ready() bool {
 
 // SetSettings saves the owner's choice and brings the databases in line.
 func (s *Service) SetSettings(in Settings) error {
+	in.Precise = in.Precise && in.Cities
 	if err := s.Save(in); err != nil {
 		return err
 	}
 	s.mu.Lock()
-	s.failedAt = time.Time{} // a new choice deserves a try right away
+	s.failedAt, s.mirrorAt = time.Time{}, time.Time{} // a new choice deserves a try right away
 	s.mu.Unlock()
 	s.Wake()
 	return nil
@@ -248,7 +264,8 @@ func want(st Settings) map[Kind]bool {
 	if !st.Enabled {
 		return map[Kind]bool{}
 	}
-	return map[Kind]bool{ASN: true, Country: !st.Cities, City: st.Cities}
+	more := st.Cities && st.Precise
+	return map[Kind]bool{ASN: true, Country: !st.Cities, City: st.Cities, GeoCity4: more, GeoCity6: more, GeoASN: more, BGPASN: more}
 }
 
 // Update downloads what the settings ask for and is missing or older than
@@ -267,6 +284,10 @@ func (s *Service) Update(ctx context.Context, force bool) {
 			s.drop(k)
 		}
 	}
+	mirrors := force || s.Now().Sub(s.mirrorAt) >= 24*time.Hour
+	if mirrors {
+		s.mirrorAt = s.Now()
+	}
 	s.mu.Unlock()
 
 	month := s.Now().UTC().Format("2006-01")
@@ -278,10 +299,19 @@ func (s *Service) Update(ctx context.Context, force bool) {
 		s.mu.RLock()
 		d := s.dbs[k]
 		s.mu.RUnlock()
-		if d != nil && d.month >= month {
-			continue
+		var err error
+		if mirrorName[k] != "" {
+			if d != nil && (!mirrors || !force && s.Now().Sub(d.r.Metadata.BuildTime()) < mirrorAge) {
+				continue
+			}
+			err = s.refreshMirror(ctx, k, d)
+		} else {
+			if d != nil && d.month >= month {
+				continue
+			}
+			err = s.download(ctx, k, month, d)
 		}
-		if err := s.download(ctx, k, month, d); err != nil {
+		if err != nil {
 			errs = append(errs, err.Error())
 			s.log.Warn("ipinfo: download failed", "base", k, "err", err)
 		}
@@ -306,7 +336,7 @@ func (s *Service) drop(k Kind) {
 	d.r.Close()
 	_ = os.Remove(d.path)
 	delete(s.dbs, k)
-	if k == ASN {
+	if k == ASN || k == GeoASN || k == BGPASN {
 		s.dir2 = nil
 	}
 }
@@ -335,6 +365,10 @@ func label(k Kind) string {
 		return "база владельцев сетей"
 	case Country:
 		return "база стран"
+	case GeoCity4, GeoCity6:
+		return "вторая база городов"
+	case GeoASN, BGPASN:
+		return "вторая база владельцев"
 	}
 	return "база городов"
 }
@@ -369,16 +403,21 @@ func (s *Service) fetchMonth(ctx context.Context, k Kind, month string) error {
 	if n > maxUnpacked {
 		return errors.New("файл больше ожидаемого")
 	}
-	final := filepath.Join(s.dir, fileName(k, month))
+	return s.install(k, tmp.Name(), month)
+}
+
+// install takes a downloaded file into use in place of the old one.
+func (s *Service) install(k Kind, tmp, version string) error {
+	final := filepath.Join(s.dir, fileName(k, version))
 	// A new name, never the open file: Windows cannot replace a file that
 	// is mapped into memory, and a mapped file must not change underfoot.
 	if _, err := os.Stat(final); err == nil {
-		final = filepath.Join(s.dir, fileName(k, month+"."+s.Now().Format("150405")))
+		final = filepath.Join(s.dir, fileName(k, version+"."+s.Now().Format("150405")))
 	}
-	if err := os.Rename(tmp.Name(), final); err != nil {
+	if err := os.Rename(tmp, final); err != nil {
 		return err
 	}
-	d, err := openDB(k, final, month)
+	d, err := openDB(k, final, version)
 	if err != nil {
 		_ = os.Remove(final)
 		return err
@@ -392,7 +431,7 @@ func (s *Service) fetchMonth(ctx context.Context, k Kind, month string) error {
 		_ = os.Remove(final)
 	}
 	s.mu.Unlock()
-	s.log.Info("ipinfo: database updated", "base", k, "month", month)
+	s.log.Info("ipinfo: database updated", "base", k, "version", version)
 	return nil
 }
 
@@ -410,6 +449,8 @@ type Info struct {
 	CountryName string `json:"countryName,omitempty"`
 	Region      string `json:"region,omitempty"`
 	City        string `json:"city,omitempty"`
+	// Doubt: the two city databases do not confirm each other.
+	Doubt bool `json:"doubt,omitempty"`
 	// Owners counts the autonomous systems inside a network that is not
 	// one owner's (0 or 1 otherwise); Many: more than could be counted.
 	Owners int  `json:"owners,omitempty"`
@@ -482,7 +523,7 @@ func (s *Service) Lookup(rule string) Info {
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if d := s.dbs[ASN]; d != nil {
+	for _, d := range s.asns() {
 		res := d.r.Lookup(p.Addr())
 		var rec asnRecord
 		if res.Found() && res.Decode(&rec) == nil {
@@ -506,20 +547,12 @@ func (s *Service) Lookup(rule string) Info {
 				info.Owners = len(seen)
 			}
 		}
-	}
-	geo := s.dbs[City]
-	if geo == nil {
-		geo = s.dbs[Country]
-	}
-	if geo != nil {
-		var rec geoRecord
-		if res := geo.r.Lookup(p.Addr()); res.Found() && res.Decode(&rec) == nil {
-			info.Country, info.CountryName = rec.Country.ISO, rec.Country.Names.pick()
-			info.City = rec.City.Names.pick()
-			if len(rec.Subdivisions) > 0 {
-				info.Region = rec.Subdivisions[0].Names.pick()
-			}
+		if info.ASN != 0 || info.Owners > 0 {
+			break
 		}
+	}
+	if g, ok := s.geoAt(p.Addr()); ok {
+		info.Country, info.CountryName, info.Region, info.City, info.Doubt = g.iso, g.country, g.region, g.city, g.doubt
 	}
 	return info
 }
@@ -551,21 +584,13 @@ func (s *Service) Locate(a netip.Addr) (Place, bool) {
 	a = a.Unmap()
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	geo := s.dbs[City]
-	if geo == nil {
-		geo = s.dbs[Country]
-	}
-	if geo == nil {
+	g, ok := s.geoAt(a)
+	if !ok {
 		return Place{}, false
 	}
-	var rec geoRecord
-	res := geo.r.Lookup(a)
-	if !res.Found() || res.Decode(&rec) != nil {
-		return Place{}, false
-	}
-	p := Place{Country: rec.Country.ISO, CountryName: rec.Country.Names.pick(), City: rec.City.Names.pick()}
-	if lat, lon := rec.Location.Latitude, rec.Location.Longitude; lat != 0 || lon != 0 {
-		p.Lat, p.Lon, p.Exact = lat, lon, true
+	p := Place{Country: g.iso, CountryName: g.country, City: g.city}
+	if g.exact {
+		p.Lat, p.Lon, p.Exact = g.lat, g.lon, true
 		return p, true
 	}
 	c, ok := centroids[p.Country]

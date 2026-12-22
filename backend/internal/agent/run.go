@@ -28,14 +28,18 @@ type Agent struct {
 	log    *slog.Logger
 	now    func() time.Time
 
+	mu       sync.Mutex          // guards pending
 	pending  []nodeproto.Metrics // samples the panel has not got yet
 	unbanned []string            // lifted bans the panel has not heard of
+	wake     chan struct{}       // the panel asks for a sync now
+	liveOn   atomic.Bool         // samples of every second are going
 
 	certState map[string]nodeproto.CertStatus // "id/target" → last outcome
 	certDirty map[string]bool                 // outcomes not reported yet
 	certTried map[string]time.Time            // last failed attempt
 
 	xray    *xrayLogs
+	out     *outbound
 	cs      *crowdsec
 	guard   *guard
 	jobs    *jobs
@@ -44,7 +48,6 @@ type Agent struct {
 	// runCtx lives as long as the agent: jobs outlast a sync.
 	runCtx context.Context
 
-	nginx    nginxCounter
 	virt     string
 	virtOnce sync.Once
 	sys      *nodeproto.SystemStatus
@@ -61,6 +64,7 @@ type Agent struct {
 func New(cfg *Config, log *slog.Logger) *Agent {
 	a := &Agent{
 		cfg: cfg, client: NewClient(cfg.Panel, cfg.Token), col: &Collector{Mode: cfg.Mode}, log: log, now: time.Now,
+		wake:      make(chan struct{}, 1),
 		certState: map[string]nodeproto.CertStatus{}, certDirty: map[string]bool{}, certTried: map[string]time.Time{},
 	}
 	a.cs = newCrowdSec(cfg, a.now, log)
@@ -68,20 +72,32 @@ func New(cfg *Config, log *slog.Logger) *Agent {
 	a.jobs = newJobs(cfg.Mode == nodeproto.ModeManage, a.now, log)
 	a.jobs.run = a.runJob
 	a.watch = &nodeWatch{}
+	a.out = newOutbound(cfg.Panel, a.now)
 	a.protect = newProtector(a)
 	a.runCtx = context.Background()
 	return a
 }
 
-func (a *Agent) sample() {
-	m := a.col.Sample(a.now())
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	m.Guard = a.guard.rates(ctx)
-	m.HTTP = a.nginx.sample(ctx, a.now())
-	cancel()
-	pctx, pcancel := context.WithTimeout(context.Background(), 30*time.Second)
-	a.protect.syncPorts(pctx)
-	pcancel()
+// sampleLoop takes a sample every 10 seconds whatever else the agent does:
+// a sync that takes its time must not leave gaps in the charts.
+func (a *Agent) sampleLoop(ctx context.Context) {
+	s := a.newSampler()
+	s.take(ctx) // the first sample only primes the rates
+	tick := time.NewTicker(sampleEvery)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			a.addSample(s.take(ctx))
+		}
+	}
+}
+
+func (a *Agent) addSample(m nodeproto.Metrics) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	a.pending = append(a.pending, m)
 	// Keep the last hour while the panel is away.
 	if over := len(a.pending) - nodeproto.MaxSamples; over > 0 {
@@ -89,11 +105,25 @@ func (a *Agent) sample() {
 	}
 }
 
+// delivered drops the samples the panel has got.
+func (a *Agent) delivered(ms []nodeproto.Metrics) {
+	if len(ms) == 0 {
+		return
+	}
+	last := ms[len(ms)-1].At
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	i := 0
+	for i < len(a.pending) && !a.pending[i].At.After(last) {
+		i++
+	}
+	a.pending = append([]nodeproto.Metrics(nil), a.pending[i:]...)
+}
+
 // sync sends what has gathered and returns when to sync next.
 func (a *Agent) sync(ctx context.Context, failures *int) time.Duration {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	sent := len(a.pending)
 	info := a.col.Info()
 	info.Targets = a.targetInfo()
 	info.Xray = a.xrayStatus()
@@ -107,11 +137,14 @@ func (a *Agent) sync(ctx context.Context, failures *int) time.Duration {
 	csCtx, csCancel = context.WithTimeout(ctx, 20*time.Second)
 	a.cs.syncFull(csCtx)
 	csCancel()
-	st := a.cs.status
-	st.Alerts, st.AlertsNote = a.cs.alertsOK, a.cs.alertsNote
+	csCtx, csCancel = context.WithTimeout(ctx, 30*time.Second)
+	a.cs.facts(csCtx)
+	csCancel()
+	st := a.cs.full()
 	info.CrowdSec = &st
 	decisions, noDecisions, csHash := a.cs.report()
 	alerts := a.cs.takeAlerts()
+	a.guard.rates(ctx) // finds the table and its lists
 	a.guard.poll(ctx)
 	if !a.guard.off {
 		gs := a.guard.status
@@ -135,10 +168,14 @@ func (a *Agent) sync(ctx context.Context, failures *int) time.Duration {
 	if a.xray != nil {
 		windows, xerrs = a.xray.take()
 	}
+	a.mu.Lock()
+	samples := append([]nodeproto.Metrics(nil), a.pending...)
+	a.mu.Unlock()
+	outs := a.out.report()
 	res, err := a.client.Sync(ctx, nodeproto.SyncRequest{
-		Info: info, Samples: a.pending, Certs: report, Xray: windows, XrayErrors: xerrs,
+		Info: info, Samples: samples, Certs: report, Xray: windows, XrayErrors: xerrs,
 		CrowdSec: decisions, CrowdSecEmpty: noDecisions, CrowdSecAlerts: alerts, Guard: guard, Job: job,
-		Unbanned: a.unbanned,
+		Unbanned: a.unbanned, Out: outs,
 	})
 	if err != nil {
 		if a.xray != nil {
@@ -156,7 +193,7 @@ func (a *Agent) sync(ctx context.Context, failures *int) time.Duration {
 			wait = maxBackoff
 		}
 		if *failures == 1 || *failures%10 == 0 {
-			a.log.Warn("панель недоступна, данные копятся", "err", err, "samples", len(a.pending), "retry", wait)
+			a.log.Warn("панель недоступна, данные копятся", "err", err, "samples", len(samples), "retry", wait)
 		}
 		return wait
 	}
@@ -164,8 +201,9 @@ func (a *Agent) sync(ctx context.Context, failures *int) time.Duration {
 		a.log.Info("связь с панелью восстановлена", "after", *failures)
 	}
 	*failures = 0
-	a.pending = append([]nodeproto.Metrics(nil), a.pending[sent:]...)
+	a.delivered(samples)
 	a.cs.sent(csHash)
+	a.out.sent(outs)
 	a.unbanned = a.unban(ctx, res.Unban)
 	a.guard.sent(guard)
 	a.jobs.sent(job)
@@ -206,16 +244,19 @@ func (a *Agent) sync(ctx context.Context, failures *int) time.Duration {
 func (a *Agent) Run(ctx context.Context) error {
 	a.log.Info("агент запущен", "panel", a.cfg.Panel, "node", a.cfg.NodeID, "mode", a.cfg.Mode)
 	a.runCtx = ctx
-	a.col.Sample(a.now()) // the first sample only primes the rates
 	dir := a.xrayLogDir()
 	a.xray = &xrayLogs{
 		access: &tailer{path: rooted(dir + "/access.log")},
 		errs:   &tailer{path: rooted(dir + "/error.log")},
 		now:    a.now,
 	}
+	probeLeftovers()
 	go a.xray.run(ctx)
-	tick := time.NewTicker(sampleEvery)
-	defer tick.Stop()
+	go a.sampleLoop(ctx)
+	go a.waitLoop(ctx)
+	go a.out.run(ctx)
+	ports := time.NewTicker(sampleEvery)
+	defer ports.Stop()
 	// The first report goes out soon, so the node shows up at once.
 	next := time.NewTimer(sampleEvery + time.Second)
 	defer next.Stop()
@@ -224,8 +265,12 @@ func (a *Agent) Run(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return nil
-		case <-tick.C:
-			a.sample()
+		case <-ports.C:
+			pctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			a.protect.syncPorts(pctx)
+			cancel()
+		case <-a.wake:
+			next.Reset(0)
 		case <-next.C:
 			next.Reset(a.sync(ctx, &failures))
 			if a.restart {

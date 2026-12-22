@@ -6,6 +6,7 @@ const (
 	JobOptimize = "optimize" // sysctl, limits, journal, RPS, fq, swap; or their rollback
 	JobSSH      = "ssh"      // sshd limits, key-only login, ports; or rollback
 	JobUpdates  = "updates"  // automatic security updates on or off
+	JobProbe    = "probe"    // measures the server, so the tuning fits it
 	JobCleanup  = "cleanup"  // package cache, journal, old logs, temp files; Docker and memory caches on request
 )
 
@@ -66,7 +67,13 @@ type SystemStatus struct {
 	RPS        bool   `json:"rps,omitempty"`
 	// Plan is what an apply would set on this server.
 	Plan *OptimizePlan `json:"plan,omitempty"`
-	SSH  *SSHStatus    `json:"ssh,omitempty"`
+	// Now are the kernel values the plan is about, as they are.
+	Now map[string]string `json:"now,omitempty"`
+	// Probe is the last check of the server; Before the last one made before
+	// the optimization, to compare with.
+	Probe  *Probe     `json:"probe,omitempty"`
+	Before *Probe     `json:"before,omitempty"`
+	SSH    *SSHStatus `json:"ssh,omitempty"`
 	// Updates: "" off, "agent" set up by the agent, "os" on as the image has it.
 	Updates        string `json:"updates,omitempty"`
 	RebootRequired bool   `json:"rebootRequired,omitempty"`
@@ -134,12 +141,26 @@ type OptimizePlan struct {
 	SwapMB int `json:"swapMb,omitempty"`
 	// RPS: packets get spread over the cores (more cores than NIC queues).
 	RPS bool `json:"rps,omitempty"`
+	// TCPMem is net.ipv4.tcp_mem in pages ("" leaves the kernel's own).
+	TCPMem string `json:"tcpMem,omitempty"`
+	// Budget is net.core.netdev_budget: packets taken from the card at once.
+	Budget int `json:"budget"`
+	// Notes say what the check of the server changed and why.
+	Notes []PlanNote `json:"notes,omitempty"`
+}
+
+// PlanNote is one decision taken from the numbers of the check.
+type PlanNote struct {
+	What string `json:"what"`
+	Why  string `json:"why"`
+	// Changed: the value differs from the one for the amount of RAM.
+	Changed bool `json:"changed,omitempty"`
 }
 
 // PlanFor is the tuning for memMB of RAM (swapMB of swap now, cpus cores,
 // rxQueues receive queues of the main interface).
 func PlanFor(memMB, swapMB, cpus, rxQueues int, container bool) OptimizePlan {
-	p := OptimizePlan{MemMB: memMB}
+	p := OptimizePlan{MemMB: memMB, Budget: 600}
 	switch {
 	case memMB <= 1200:
 		p.Tier, p.SockMax, p.SockDef, p.Backlog, p.SynBacklog, p.TimeWait = 1, 16<<20, 256<<10, 16384, 8192, 262144

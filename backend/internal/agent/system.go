@@ -12,6 +12,13 @@ import (
 // (and at once after a job).
 const systemEvery = 5 * time.Minute
 
+// planKeys are the values the panel shows next to the plan.
+var planKeys = []string{
+	"net.ipv4.tcp_congestion_control", "net.core.default_qdisc", "net.ipv4.tcp_wmem", "net.ipv4.tcp_rmem", "net.core.somaxconn",
+	"net.core.netdev_max_backlog", "net.ipv4.tcp_max_syn_backlog", "net.netfilter.nf_conntrack_max", "net.ipv4.tcp_slow_start_after_idle",
+	"net.ipv4.tcp_fastopen", "net.ipv4.tcp_mtu_probing",
+}
+
 // systemInfo says how the server is tuned: optimization, sshd, updates.
 func (a *Agent) systemInfo(ctx context.Context) *nodeproto.SystemStatus {
 	if a.sys != nil && !a.sysDirty.Swap(false) && a.now().Sub(a.sysAt) < systemEvery {
@@ -27,6 +34,13 @@ func (a *Agent) systemInfo(ctx context.Context) *nodeproto.SystemStatus {
 	}
 	st.Congestion, _ = sysctlGet("net.ipv4.tcp_congestion_control")
 	st.Qdisc, _ = sysctlGet("net.core.default_qdisc")
+	st.Now = map[string]string{}
+	for _, k := range planKeys {
+		if v, ok := sysctlGet(k); ok {
+			st.Now[k] = v
+		}
+	}
+	st.Probe, st.Before = readProbe(optProbe), readProbe(optProbeBefore)
 	if raw, err := os.ReadFile(rooted(optSysctl)); err == nil {
 		st.Optimized = true
 		st.SysctlOK, st.SysctlTotal, st.SysctlBad = verifySysctl(string(raw))

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"mrsmith/internal/nodeproto"
@@ -41,6 +42,12 @@ type crowdsec struct {
 	started bool
 	active  map[int64]nodeproto.Decision
 	status  nodeproto.CrowdSecStatus
+	// about is the part of the status read with cscli (see csstate.go);
+	// dirty: a job changed something, read it now.
+	about     nodeproto.CrowdSecStatus
+	aboutAt   time.Time
+	changedAt time.Time
+	dirty     atomic.Bool
 
 	sentHash string
 	sentAt   time.Time

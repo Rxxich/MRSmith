@@ -229,12 +229,14 @@ func listIDOK(v string) bool {
 
 // Map kinds, apart as they are apart in the data: what CrowdSec decided,
 // what the nftables guard banned, block list addresses that actually
-// knocked (not the lists themselves) and Xray clients.
+// knocked (not the lists themselves), Xray clients and, the other way
+// round, what the nodes connected to themselves.
 const (
 	kindCrowdSec = telemetry.HistCrowdSec
 	kindGuard    = telemetry.HistGuard
 	kindList     = telemetry.HistList
 	kindClient   = telemetry.HistClient
+	kindOut      = telemetry.HistOut
 	// liveFor: how long a source counts as active when the map shows a
 	// whole period (arcs, the feed).
 	liveFor         = 15 * time.Minute
@@ -305,11 +307,19 @@ func (b *mapBuilder) add(kind, node, ip, label string, n int, at time.Time, user
 		return nil
 	}
 	key := fmt.Sprintf("%s|%.1f|%.1f", kind, p.Lat, p.Lon)
+	if p.City != "" {
+		// two databases put the middle of a city a little differently; the
+		// cell keeps apart towns of one name in one country
+		key = fmt.Sprintf("%s|%s|%s|%.0f|%.0f", kind, p.Country, p.City, p.Lat/3, p.Lon/3)
+	}
 	pt := b.points[key]
 	if pt == nil {
 		pt = &mapPoint{Kind: kind, Lat: p.Lat, Lon: p.Lon, Place: placeText(p), Exact: p.Exact,
 			ipCount: map[string]int{}, users: map[string]bool{}, labels: map[string]int{}, nodes: map[string]int{}}
 		b.points[key] = pt
+	}
+	if p.Lat < pt.Lat || p.Lat == pt.Lat && p.Lon < pt.Lon {
+		pt.Lat, pt.Lon = p.Lat, p.Lon // the same spot whatever came first
 	}
 	pt.N += n
 	pt.nodes[node] += n
@@ -452,6 +462,18 @@ func (s *Server) handleMap(w http.ResponseWriter, r *http.Request) error {
 				}
 				b.add(kindClient, n, c.IP, "", c.N, at, c.User)
 			}
+		})
+		if err != nil {
+			return err
+		}
+	}
+	if !hist {
+		err = s.tm.EachOut(from, now, node, func(n string, at time.Time, p nodeproto.OutPeer) {
+			label := ""
+			if p.Port > 0 {
+				label = strconv.Itoa(p.Port)
+			}
+			b.add(kindOut, n, p.IP, label, p.N, at, "")
 		})
 		if err != nil {
 			return err

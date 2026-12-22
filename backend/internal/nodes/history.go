@@ -4,18 +4,22 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
 	bolt "go.etcd.io/bbolt"
 
+	"mrsmith/internal/apperr"
 	"mrsmith/internal/nodeproto"
 )
 
 // The charts of a node: raw samples for the last hour and averages over a
 // minute (a day), ten minutes (a week) and an hour (a month). Every point is
 // written to its own bbolt file as it comes, so a restart, an update or a
-// crash of the panel does not blank the charts.
+// crash of the panel does not blank the charts. On disk the finer levels
+// live longer than in memory: a stretch picked on a chart is read from there
+// (Window).
 
 // Range is a period of the charts.
 type Range string
@@ -30,17 +34,24 @@ const (
 type tier struct {
 	key  byte
 	step time.Duration
-	keep time.Duration
+	keep time.Duration // in memory
+	disk time.Duration // in the file
 }
 
 // recentKey marks raw samples; tiers average the level before them.
 const recentKey = 'r'
 
 var tiers = [...]tier{
-	{'m', time.Minute, 24 * time.Hour},
-	{'t', 10 * time.Minute, 7 * 24 * time.Hour},
-	{'h', time.Hour, 30 * 24 * time.Hour},
+	{'m', time.Minute, 24 * time.Hour, 7 * 24 * time.Hour},
+	{'t', 10 * time.Minute, 7 * 24 * time.Hour, 30 * 24 * time.Hour},
+	{'h', time.Hour, 30 * 24 * time.Hour, 30 * 24 * time.Hour},
 }
+
+// rawTier are the samples as they come.
+var rawTier = tier{recentKey, 10 * time.Second, recentKeep, 24 * time.Hour}
+
+// levels are all of them, finest first.
+var levels = append([]tier{rawTier}, tiers[:]...)
 
 // RangeStep is the seconds between points of a range.
 func RangeStep(r Range) int {
@@ -194,6 +205,12 @@ func (s *Service) OpenHistory(path string) error {
 				gone = append(gone, append([]byte(nil), k...)) // a deleted node
 				return nil
 			}
+			at := time.Unix(0, int64(binary.BigEndian.Uint64(rest[1:])))
+			for _, t := range levels {
+				if t.key == rest[0] && at.Before(now.Add(-t.keep)) {
+					return nil // stays on disk only
+				}
+			}
 			var m nodeproto.Metrics
 			if json.Unmarshal(v, &m) != nil {
 				gone = append(gone, append([]byte(nil), k...))
@@ -269,11 +286,9 @@ func (s *Service) write(node string, pts []point, now time.Time) {
 				return err
 			}
 		}
-		levels := []tier{{key: recentKey, keep: recentKeep}}
-		levels = append(levels, tiers[:]...)
 		c := b.Cursor()
 		for _, t := range levels {
-			from, to := histKey(node, t.key, time.Unix(0, 0)), histKey(node, t.key, now.Add(-t.keep))
+			from, to := histKey(node, t.key, time.Unix(0, 0)), histKey(node, t.key, now.Add(-t.disk))
 			for k, _ := c.Seek(from); k != nil && bytes.Compare(k, to) < 0; k, _ = c.Seek(from) {
 				if err := c.Delete(); err != nil {
 					return err
@@ -285,6 +300,81 @@ func (s *Service) write(node string, pts []point, now time.Time) {
 	if err != nil {
 		s.log.Warn("графики ноды не записаны", "node", node, "err", err)
 	}
+}
+
+// maxWindow is how many points a picked stretch may have.
+const maxWindow = 1500
+
+// windowTier is the finest level that still holds the moment from and does
+// not give too many points for the stretch.
+func windowTier(from, to, now time.Time) tier {
+	for _, t := range levels {
+		if !from.Before(now.Add(-t.disk)) && to.Sub(from)/t.step <= maxWindow {
+			return t
+		}
+	}
+	return levels[len(levels)-1]
+}
+
+// Window returns the points of a picked stretch and the seconds between them.
+func (s *Service) Window(id string, from, to time.Time) ([]nodeproto.Metrics, int, error) {
+	if _, err := s.get(id); err != nil {
+		return nil, 0, err
+	}
+	now := s.now()
+	if to.After(now) {
+		to = now
+	}
+	if !from.Before(to) {
+		return nil, 0, apperr.Bad("неверный отрезок времени")
+	}
+	t := windowTier(from, to, now)
+	// A point stands at the start of its period: the one that began just
+	// before the stretch belongs to it too.
+	lo := from.Add(-t.step)
+	out := []nodeproto.Metrics{}
+	s.mu.Lock()
+	l, db := s.live[id], s.hist
+	if l == nil {
+		s.mu.Unlock()
+		return out, int(t.step / time.Second), nil
+	}
+	var mem []nodeproto.Metrics
+	switch t.key {
+	case recentKey:
+		mem = append(mem, l.recent...)
+	default:
+		for r, i := range map[Range]int{RangeDay: 0, RangeWeek: 1, RangeMonth: 2} {
+			if tiers[i].key == t.key {
+				mem = l.history(r)
+			}
+		}
+	}
+	s.mu.Unlock()
+	if db != nil {
+		err := db.View(func(tx *bolt.Tx) error {
+			c := tx.Bucket(histBucket).Cursor()
+			end := histKey(id, t.key, to)
+			for k, v := c.Seek(histKey(id, t.key, lo)); k != nil && bytes.Compare(k, end) <= 0; k, v = c.Next() {
+				var m nodeproto.Metrics
+				if json.Unmarshal(v, &m) == nil {
+					out = append(out, m)
+				}
+			}
+			return nil
+		})
+		if err != nil && !errors.Is(err, bolt.ErrDatabaseNotOpen) {
+			return nil, 0, err
+		}
+	}
+	// What the file does not have yet: the period at hand.
+	for _, m := range mem {
+		if m.At.Before(lo) || m.At.After(to) || len(out) > 0 && !m.At.After(out[len(out)-1].At) {
+			continue
+		}
+		out = append(out, m)
+	}
+	return out, int(t.step / time.Second), nil
 }
 
 // forgetHistory removes the charts of a deleted node.

@@ -539,7 +539,7 @@ export interface MirrorPreview {
   hasPrerelease?: boolean
 }
 
-// ---- IP information (DB-IP Lite) ---------------------------------------------
+// ---- IP information -----------------------------------------------------------
 
 /** What is known about one address or network. */
 export interface IPInfo {
@@ -551,6 +551,8 @@ export interface IPInfo {
   countryName?: string
   region?: string
   city?: string
+  /** The two city databases do not confirm each other. */
+  doubt?: boolean
   /** Autonomous systems inside a network that is not one owner's. */
   owners?: number
   many?: boolean
@@ -558,7 +560,8 @@ export interface IPInfo {
 }
 
 export interface IPBase {
-  kind: 'asn' | 'country' | 'city'
+  kind: 'asn' | 'country' | 'city' | 'geolite4' | 'geolite6' | 'geoasn' | 'bgpasn'
+  /** 2026-12, or 2026-12-20 for those that come out more often. */
   month: string
   built: string
   size: number
@@ -567,12 +570,12 @@ export interface IPBase {
 export interface IPInfoStatus {
   enabled: boolean
   cities: boolean
+  precise: boolean
   bases: IPBase[]
   updating: boolean
   error?: string
   checkedAt?: string
-  attribution: string
-  attributionUrl: string
+  credits: { text: string; url: string }[]
 }
 
 export interface OwnerShare {
@@ -636,7 +639,7 @@ export interface NodeInfo {
   mode: NodeMode
   targets?: NodeTarget[]
   xray?: { accessLog?: string; errorLog?: string; note?: string }
-  crowdsec?: { ready: boolean; note?: string; alerts?: boolean; alertsNote?: string }
+  crowdsec?: CrowdSecStatus
   /** The nftables guard of remnanode-tools, when the agent found it. */
   guard?: GuardStatus
   /** Public addresses on the node's interfaces. */
@@ -659,6 +662,31 @@ export interface OptimizePlan {
   journalMb: number
   swapMb?: number
   rps?: boolean
+  budget?: number
+  tcpMem?: string
+  /** What the check of the server changed and why. */
+  notes?: { what: string; why: string; changed?: boolean }[]
+}
+
+/** What a check of the server measured; speeds in bits a second. */
+export interface Probe {
+  at: string
+  optimized?: boolean
+  congestion?: string
+  cpu?: { aesCore: number; aesAll: number; chacha: number; steal: number }
+  disk?: { writeBps: number; syncMs: number }
+  net?: { down: number; up: number; rttMs: number; capped?: boolean; error?: string }
+  clients?: { conns: number; rttMs: number; rtt90Ms: number; retrans: number; sndLimited: number }
+  kernel?: {
+    uptime: number
+    retrans: number
+    listenDrops: number
+    softnetDrops: number
+    squeezed: number
+    conntrackDrops: number
+    conntrackPeak: number
+    memPressure: number
+  }
 }
 
 export interface SSHStatus {
@@ -687,6 +715,11 @@ export interface SystemStatus {
   qdisc?: string
   rps?: boolean
   plan?: OptimizePlan
+  /** The kernel values the plan is about, as they are now. */
+  now?: Record<string, string>
+  probe?: Probe
+  /** The last check made before the optimization. */
+  before?: Probe
   ssh?: SSHStatus
   updates?: 'agent' | 'os'
   rebootRequired?: boolean
@@ -737,7 +770,7 @@ export interface RemnanodeStatus {
   note?: string
 }
 
-export type JobKind = 'install' | 'restart' | 'update' | 'logs' | 'crowdsec' | 'optimize' | 'ssh' | 'updates' | 'cleanup' | 'agent'
+export type JobKind = 'install' | 'restart' | 'update' | 'logs' | 'crowdsec' | 'optimize' | 'probe' | 'ssh' | 'updates' | 'cleanup' | 'agent'
 
 export interface JobStep {
   name: string
@@ -851,11 +884,33 @@ export interface BlockList {
   error?: string
 }
 
+/** CrowdSec on a node, as its agent sees it. */
+export interface CrowdSecStatus {
+  /** The agent reads it. */
+  ready: boolean
+  note?: string
+  alerts?: boolean
+  alertsNote?: string
+  /** The rest comes from agents of 1.1.1 on. */
+  installed?: boolean
+  version?: string
+  scope?: 'ssh' | 'all'
+  bouncer?: boolean
+  nginx?: boolean
+  collections?: string[]
+  /** Addresses of the community blocklist on the server. */
+  community?: number
+  lists?: { name: string; count: number }[]
+  enrolled?: boolean
+  enrollPending?: boolean
+  plan?: string
+}
+
 export interface GuardPage {
   settings: GuardSettings
   lists: BlockList[]
   updating: boolean
-  nodes: { id: string; name: string; online: boolean; mode: NodeMode; protect: boolean; guard?: GuardStatus }[]
+  nodes: { id: string; name: string; online: boolean; mode: NodeMode; protect: boolean; guard?: GuardStatus; crowdsec?: CrowdSecStatus }[]
   version: string
   panelIps: string[]
   features: string[]
@@ -920,6 +975,8 @@ export interface NodeView {
   /** A name the panel pointed at the node (A record), and the address. */
   domain?: string
   domainIp?: string
+  /** An average a minute for the last hour (only in the list): percent, percent, bytes a second. */
+  spark?: { cpu: number[]; mem: number[]; net: number[] }
 }
 
 export interface NodeList {
@@ -938,6 +995,33 @@ export interface NodeHistory {
   samples: NodeMetrics[]
   /** Seconds between samples. */
   step: number
+}
+
+/** Samples of every second, as they come. */
+export interface NodeLive {
+  samples: NodeMetrics[]
+  /** The agent sends them already. */
+  ready: boolean
+  /** The agent of this node cannot do it. */
+  old?: boolean
+}
+
+export interface NodeContainer {
+  name: string
+  image: string
+  state: string
+  status?: string
+  created?: string
+  /** Percent of one core. */
+  cpu: number
+  mem: number
+  role?: 'node' | 'nginx'
+}
+
+export interface ContainerLine {
+  at?: string
+  err?: boolean
+  text: string
 }
 
 export interface NodeSettings {
@@ -1047,11 +1131,55 @@ export interface XrayUserRow {
   last: string
 }
 
-export interface XrayHostRow {
-  host: string
+export interface AddrInfo {
+  asn?: number
+  org?: string
+  country?: string
+  countryName?: string
+  city?: string
+}
+
+/** One destination: a site, an address or a network owner. */
+export interface DestRow extends AddrInfo {
+  key: string
+  /** The readable name when the key is punycode. */
+  title?: string
   conns: number
   users: number
+  /** Subdomains of a site or addresses of a network. */
+  names: number
+  ports?: number[]
+  /** The outbounds Xray sent it to. */
+  outs?: string[]
+  nodes: string[]
+  first: string
   last: string
+  spark: number[]
+}
+
+export interface DestReport {
+  rows: DestRow[]
+  total: number
+  conns: number
+  sites: number
+  ips: number
+  nets: number
+}
+
+export interface DestPart extends AddrInfo {
+  name: string
+  conns: number
+  users?: number
+  ports?: number[]
+  last: string
+}
+
+export interface DestDetail {
+  row: DestRow
+  names: DestPart[]
+  userList: DestPart[]
+  moreNames?: number
+  moreUsers?: number
 }
 
 export interface XrayIPRow {
@@ -1068,12 +1196,10 @@ export interface XrayReport {
   conns: number
   users: number
   ips: number
-  hosts: number
   rejected: number
   dropped: number
   timeline: { at: string; conns: number; users: number }[]
   topUsers: XrayUserRow[]
-  topHosts: XrayHostRow[]
   topIps: XrayIPRow[]
   rejects: XrayIPRow[]
 }
@@ -1186,7 +1312,7 @@ export interface BlockListsPage {
 
 /** Map layers, apart as the data is: CrowdSec decisions, nftables bans,
  * block list addresses that actually knocked, Xray clients. */
-export type MapKind = 'crowdsec' | 'guard' | 'list' | 'client'
+export type MapKind = 'crowdsec' | 'guard' | 'list' | 'client' | 'out'
 
 /** A place unwanted traffic came from over the heat days. */
 export interface HeatCell {
@@ -1216,11 +1342,16 @@ export interface MapVisual {
   economy: boolean
   /** The look of the lights on arcs; missing: comet. */
   tracer?: Tracer
+  /** The same for Xray clients (missing: flow) and outgoing connections (wave). */
+  clientTracer?: Tracer
+  outTracer?: Tracer
+  /** Colours of the layers, "#rrggbb"; missing ones are the panel's own. */
+  colors?: Partial<Record<MapKind, string>>
   /** Rare sights: a rocket launch, meteors, storms, a comet. */
   events?: boolean
 }
 
-export type Tracer = 'comet' | 'pulse' | 'dash' | 'beam'
+export type Tracer = 'comet' | 'pulse' | 'dash' | 'beam' | 'flow' | 'wave'
 
 export interface MapNode {
   id: string

@@ -94,15 +94,30 @@ export function decisionText(type?: string, sec?: number) {
   return len ? `${what} на ${len}` : what
 }
 
-/** Map layers. Colours mean the kind of traffic (checked for colour-blind
- * separation on the dark surface); the shape tells the source, so CrowdSec
- * and nftables share the attack colour as circle and square. */
-export const MAP_KINDS: { kind: MapKind; label: string; color: string; unit: [string, string, string] }[] = [
-  { kind: 'crowdsec', label: 'CrowdSec', color: 'var(--map-attack)', unit: ['алерт', 'алерта', 'алертов'] },
-  { kind: 'guard', label: 'nftables: баны', color: 'var(--map-attack)', unit: ['бан', 'бана', 'банов'] },
-  { kind: 'list', label: 'Блок-листы: стучались', color: 'var(--map-list)', unit: ['адрес', 'адреса', 'адресов'] },
-  { kind: 'client', label: 'Клиенты Xray', color: 'var(--map-client)', unit: ['подключение', 'подключения', 'подключений'] },
+/** Map layers. The colour tells the kind, the shape tells it once more
+ * (dot, square, diamond, ring, triangle), so no layer depends on colour alone. */
+export const MAP_KINDS: { kind: MapKind; label: string; unit: [string, string, string] }[] = [
+  { kind: 'crowdsec', label: 'CrowdSec', unit: ['алерт', 'алерта', 'алертов'] },
+  { kind: 'guard', label: 'nftables: баны', unit: ['бан', 'бана', 'банов'] },
+  { kind: 'list', label: 'Блок-листы: стучались', unit: ['адрес', 'адреса', 'адресов'] },
+  { kind: 'client', label: 'Клиенты Xray', unit: ['подключение', 'подключения', 'подключений'] },
+  { kind: 'out', label: 'Куда ходят ноды', unit: ['соединение', 'соединения', 'соединений'] },
 ]
+
+const colors = (crowdsec: string, guard: string, list: string, client: string, out: string): Record<MapKind, string> => ({ crowdsec, guard, list, client, out })
+
+/** Ready colour sets, checked for contrast on the dark map. */
+export const COLOR_PRESETS: { id: string; label: string; hint: string; colors: Record<MapKind, string> }[] = [
+  { id: 'std', label: 'Обычные', hint: 'цвета панели', colors: colors('#e0645a', '#e8b04a', '#2f9f86', '#5b8fd9', '#d3b6f2') },
+  { id: 'vivid', label: 'Контрастные', hint: 'различаются и при дальтонизме', colors: colors('#ff4d5e', '#ffe14d', '#00b894', '#3f7dff', '#ff9df0') },
+  { id: 'calm', label: 'Спокойные', hint: 'приглушённые', colors: colors('#c4645c', '#dcc27e', '#3f8f7c', '#5a7cc4', '#cfc4ea') },
+  { id: 'warm', label: 'Тревожные', hint: 'всё враждебное — тёплым, остальное — холодным', colors: colors('#ff4b3c', '#ff9a2e', '#ffe45c', '#4aa3ff', '#7be0d0') },
+]
+
+/** The colour of every layer with the owner's choice applied. */
+export function layerColors(v: { colors?: Partial<Record<MapKind, string>> }): Record<MapKind, string> {
+  return { ...COLOR_PRESETS[0].colors, ...Object.fromEntries(Object.entries(v.colors || {}).filter(([, c]) => c)) }
+}
 
 export function kindCount(kind: MapKind, n: number) {
   const k = MAP_KINDS.find((m) => m.kind === kind)!

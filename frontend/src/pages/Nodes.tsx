@@ -1,20 +1,22 @@
-import { useEffect, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { IconCircleCheck, IconPlus, IconServer2, IconTerminal2 } from '@tabler/icons-react'
+import { IconArrowDown, IconArrowUp, IconCircleCheck, IconPlus, IconServer2, IconTerminal2 } from '@tabler/icons-react'
 import { api, errorText } from '../lib/api'
-import { fmtBits, fmtPercent, relTime } from '../lib/format'
+import { fmtBits, fmtBytes, relTime } from '../lib/format'
 import { useAsync, useInterval, useNow, useTitle } from '../lib/hooks'
 import type { NodeCode, NodeList, NodeView } from '../lib/types'
 import { Button, CopyButton, Empty, Loading, Notice, Segmented } from '../ui/core'
 import { Modal } from '../ui/overlay'
 import { Roll } from '../ui/counter'
+import { Sparkline, levelOf } from '../ui/chart'
 import { useListMotion } from '../ui/motion'
 
 export function Nodes() {
   const listRef = useListMotion<HTMLDivElement>()
   useTitle('Ноды')
   useNow()
-  const list = useAsync(() => api.get<NodeList>('nodes'), [])
+  // view=1: the page is open, the agents report every 10 seconds.
+  const list = useAsync(() => api.get<NodeList>('nodes?view=1'), [])
   useInterval(() => void list.reload(), 10_000)
   const [adding, setAdding] = useState(false)
   const nodes = list.data?.nodes || []
@@ -82,7 +84,7 @@ export function Nodes() {
                 <span>CPU</span>
                 <span>Память</span>
                 <span>Диск</span>
-                <span>Сеть ↓ / ↑</span>
+                <span>Сеть</span>
               </div>
               {nodes.map((n) => (
                 <NodeRow key={n.id} n={n} version={list.data!.agent.version} />
@@ -114,20 +116,63 @@ function NodeRow({ n, version }: { n: NodeView; version: string }) {
           </div>
         </div>
       </div>
-      <Cell label="CPU">{m ? `${Math.round(m.cpu)}%` : '—'}</Cell>
-      <Cell label="Память">{m ? fmtPercent(m.memUsed, m.memTotal) : '—'}</Cell>
-      <Cell label="Диск">{m ? fmtPercent(m.diskUsed, m.diskTotal) : '—'}</Cell>
-      <Cell label="Сеть">{m ? `${fmtBits(m.rxBps)} / ${fmtBits(m.txBps)}` : '—'}</Cell>
+      <Gauge label="CPU" pct={m?.cpu} sub={m && `${n.info.cpus} vCPU · load ${m.load[0].toFixed(2)}`} hour={n.spark?.cpu} />
+      <Gauge label="Память" pct={share(m?.memUsed, m?.memTotal)} sub={m && ofTotal(m.memUsed, m.memTotal)} warn={80} hour={n.spark?.mem} />
+      <Gauge label="Диск" pct={share(m?.diskUsed, m?.diskTotal)} sub={m && ofTotal(m.diskUsed, m.diskTotal)} warn={80} />
+      <div className="gauge">
+        <span className="gauge-label">Сеть</span>
+        {m ? (
+          <>
+            <div className="gauge-net">
+              <span title="Входящий трафик">
+                <IconArrowDown size={14} aria-label="Входящий" />
+                <Roll text={fmtBits(m.rxBps)} />
+              </span>
+              <span title="Исходящий трафик">
+                <IconArrowUp size={14} aria-label="Исходящий" />
+                <Roll text={fmtBits(m.txBps)} />
+              </span>
+            </div>
+            {n.spark && <Sparkline values={n.spark.net} least={125_000} color="var(--series-2)" label="Трафик за час" />}
+          </>
+        ) : (
+          <b className="gauge-none">—</b>
+        )}
+      </div>
     </Link>
   )
 }
 
-function Cell({ label, children }: { label: string; children: string }) {
+const share = (part?: number, whole?: number) => (part === undefined || !whole ? undefined : (part / whole) * 100)
+const ofTotal = (part: number, whole: number) => `${fmtBytes(part)} из ${fmtBytes(whole)}`
+const LEVEL_WORD = { ok: '', warn: ', многовато', bad: ', на пределе' }
+
+/** A share of a whole: the figure, a bar that changes colour as it fills, the last hour. */
+function Gauge({ label, pct, sub, warn = 70, hour }: { label: string; pct?: number; sub?: ReactNode; warn?: number; hour?: number[] }) {
+  if (pct === undefined) {
+    return (
+      <div className="gauge">
+        <span className="gauge-label">{label}</span>
+        <b className="gauge-none">—</b>
+      </div>
+    )
+  }
+  const level = levelOf(pct, warn)
+  const text = `${pct < 10 ? pct.toFixed(1) : Math.round(pct)}%`
   return (
-    <span className="node-cell">
-      <small className="muted">{label}</small>
-      <Roll text={children} />
-    </span>
+    <div className={`gauge gauge-${level}`} title={`${label}: ${text}${LEVEL_WORD[level]}`}>
+      <span className="gauge-label">{label}</span>
+      <div className="gauge-top">
+        <b>
+          <Roll text={text} />
+        </b>
+        <small>{sub}</small>
+      </div>
+      <div className="gauge-track">
+        <i style={{ width: `${Math.min(100, Math.max(1, pct))}%` }} />
+      </div>
+      {hour && <Sparkline values={hour} max={100} color="var(--gauge)" label={`${label} за час`} />}
+    </div>
   )
 }
 

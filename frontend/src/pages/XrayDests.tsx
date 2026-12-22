@@ -1,0 +1,351 @@
+import { Fragment, useEffect, useState } from 'react'
+import { IconChevronDown, IconFilter, IconWorld, IconNetwork, IconServer2 } from '@tabler/icons-react'
+import { api } from '../lib/api'
+import { count, dateTime, flagOf, fmtNum, relTime } from '../lib/format'
+import { useAsync, useDebounced, useInterval } from '../lib/hooks'
+import type { AddrInfo, DestDetail, DestPart, DestReport, DestRow } from '../lib/types'
+import { Button, Loading, Notice, Pager, SearchBox, Segmented, Select } from '../ui/core'
+
+export type DestKind = 'site' | 'ip' | 'net'
+
+const PAGE = 100
+const NAMES: [string, string, string] = ['поддомен', 'поддомена', 'поддоменов']
+const ADDRS: [string, string, string] = ['адрес', 'адреса', 'адресов']
+const USERS: [string, string, string] = ['клиент', 'клиента', 'клиентов']
+
+/** What usually listens on a port. */
+const PORTS: Record<number, string> = {
+  22: 'SSH',
+  25: 'почта',
+  53: 'DNS',
+  80: 'HTTP',
+  123: 'время',
+  443: 'HTTPS',
+  465: 'почта',
+  587: 'почта',
+  853: 'DNS',
+  993: 'почта',
+  1935: 'RTMP',
+  3389: 'RDP',
+  3478: 'звонки',
+  5222: 'мессенджер',
+  5223: 'push Apple',
+  5228: 'push Google',
+  6881: 'BitTorrent',
+  51820: 'WireGuard',
+}
+
+const portText = (p: number) => (PORTS[p] ? `${p} ${PORTS[p]}` : String(p))
+const isBlock = (out: string) => /block|black|reject|deny/i.test(out)
+
+function share(n: number, of: number) {
+  const v = of > 0 ? (n / of) * 100 : 0
+  return v < 0.1 ? '<0,1%' : v < 10 ? `${v.toFixed(1).replace('.', ',')}%` : `${Math.round(v)}%`
+}
+
+/** Where the clients went: sites, bare addresses, and whose networks those are. */
+export function Dests({
+  filter,
+  kind,
+  onKind,
+  nodeName,
+  onUser,
+  onHost,
+}: {
+  /** The query string of the page's filters. */
+  filter: string
+  kind: DestKind
+  onKind: (k: DestKind) => void
+  nodeName: (id: string) => string
+  onUser: (u: string) => void
+  onHost: (h: string) => void
+}) {
+  const [text, setText] = useState('')
+  const [sort, setSort] = useState('conns')
+  const [page, setPage] = useState(0)
+  const [open, setOpen] = useState('')
+  const q = useDebounced(text.trim(), 300)
+  useEffect(() => {
+    setPage(0)
+    setOpen('')
+  }, [filter, kind, q, sort])
+  const qs = `${filter}&kind=${kind}&sort=${sort}&page=${page}${q ? `&q=${encodeURIComponent(q)}` : ''}`
+  const res = useAsync(() => api.get<{ report: DestReport; owners: boolean }>(`xray/dests?${qs}`), [qs])
+  useInterval(() => void res.reload(), 60_000)
+  const r = res.data?.report
+  const top = Math.max(1, ...(r?.rows || []).map((x) => x.conns))
+  const n = (v?: number) => (v === undefined ? '' : ` ${fmtNum(v)}`)
+
+  return (
+    <section className="panel">
+      <div className="panel-head">
+        <div>
+          <h2>Куда ходили</h2>
+          <p>
+            {kind === 'site'
+              ? 'Сайты по имени. Нажмите строку: внутри поддомены и клиенты'
+              : kind === 'ip'
+                ? 'Подключения сразу по IP, без имени сайта: мессенджеры, звонки, игры, DNS'
+                : 'Те же IP-адреса, собранные по владельцам сетей (AS)'}
+          </p>
+        </div>
+        <Segmented
+          label="Что показать"
+          value={kind}
+          onChange={onKind}
+          options={[
+            { value: 'site', label: `Сайты${n(r?.sites)}`, icon: <IconWorld size={15} aria-hidden /> },
+            { value: 'ip', label: `IP-адреса${n(r?.ips)}`, icon: <IconServer2 size={15} aria-hidden /> },
+            { value: 'net', label: `Сети${n(r?.nets)}`, icon: <IconNetwork size={15} aria-hidden /> },
+          ]}
+        />
+      </div>
+      <div className="dest-tools">
+        <SearchBox
+          value={text}
+          onChange={setText}
+          placeholder={kind === 'site' ? 'Имя сайта или поддомена' : kind === 'ip' ? 'Адрес, владелец, AS или страна' : 'Владелец, AS или адрес'}
+        />
+        <Select value={sort} onChange={(e) => setSort(e.target.value)} aria-label="Порядок">
+          <option value="conns">По подключениям</option>
+          <option value="users">По числу клиентов</option>
+          <option value="last">Сначала новые</option>
+          <option value="name">По имени</option>
+        </Select>
+      </div>
+      {res.error && (
+        <div className="panel-body">
+          <Notice tone="error">{res.error.message}</Notice>
+        </div>
+      )}
+      {kind !== 'site' && res.data && !res.data.owners && (
+        <div className="panel-body">
+          <Notice>Чтобы видеть владельцев и страны, включите сведения об IP-адресах в настройках.</Notice>
+        </div>
+      )}
+      {!r ? (
+        !res.error && <Loading />
+      ) : r.rows.length === 0 ? (
+        <div className="panel-body small muted">{q ? 'Ничего не нашлось.' : 'За этот период пусто.'}</div>
+      ) : (
+        <>
+          <div className="dest-list" role="table" aria-busy={res.loading}>
+            <div className="dest-row dest-th" role="row">
+              <span role="columnheader">{kind === 'site' ? 'Сайт' : kind === 'ip' ? 'Адрес и владелец' : 'Владелец'}</span>
+              <span role="columnheader">Подключения</span>
+              <span role="columnheader">Клиенты</span>
+              <span role="columnheader">Активность</span>
+              <span role="columnheader">Последнее</span>
+            </div>
+            {r.rows.map((d) => (
+              <Fragment key={d.key}>
+                <button type="button" className="dest-row" role="row" aria-expanded={open === d.key} onClick={() => setOpen(open === d.key ? '' : d.key)}>
+                  <span role="cell" className="dest-name">
+                    <IconChevronDown size={15} aria-hidden />
+                    <span>
+                      <Title d={d} kind={kind} />
+                      <small>
+                        <Under d={d} kind={kind} />
+                      </small>
+                    </span>
+                  </span>
+                  <span role="cell" className="dest-conns">
+                    <span>
+                      <b>{fmtNum(d.conns)}</b> <small>{share(d.conns, r.conns)}</small>
+                    </span>
+                    <span className="dest-bar" aria-hidden>
+                      <i style={{ width: `${Math.max(1, (d.conns / top) * 100)}%` }} />
+                    </span>
+                  </span>
+                  <span role="cell" className="tnum">
+                    {fmtNum(d.users)}
+                  </span>
+                  <span role="cell">
+                    <Bars values={d.spark} />
+                  </span>
+                  <span role="cell" className="small muted" title={dateTime(d.last)}>
+                    {relTime(d.last)}
+                  </span>
+                </button>
+                {open === d.key && <Detail d={d} kind={kind} filter={filter} nodeName={nodeName} onUser={onUser} onHost={onHost} />}
+              </Fragment>
+            ))}
+          </div>
+          <Pager page={page} size={PAGE} total={r.total} onPage={setPage} />
+        </>
+      )}
+    </section>
+  )
+}
+
+function Title({ d, kind }: { d: DestRow; kind: DestKind }) {
+  if (kind === 'site') return <b className="truncate">{d.title || d.key}</b>
+  if (kind === 'ip') return <b className="mono truncate">{d.key}</b>
+  return <b className="truncate">{d.asn ? d.org || `AS${d.asn}` : 'Владелец неизвестен'}</b>
+}
+
+export function Owner({ i, place = true }: { i: AddrInfo; place?: boolean }) {
+  return (
+    <>
+      {i.asn ? (
+        <span>
+          <span className="ip-asn">AS{i.asn}</span> {i.org}
+        </span>
+      ) : null}
+      {place && i.country ? (
+        <span>
+          {flagOf(i.country)} {[i.city, i.countryName].filter(Boolean).join(', ')}
+        </span>
+      ) : null}
+    </>
+  )
+}
+
+function Under({ d, kind }: { d: DestRow; kind: DestKind }) {
+  const blocked = d.outs?.filter(isBlock) || []
+  return (
+    <>
+      {kind === 'site' && d.names > 1 && <span>{count(d.names, NAMES)}</span>}
+      {kind === 'ip' && (d.asn || d.country ? <Owner i={d} /> : <span>владелец неизвестен</span>)}
+      {kind === 'net' && (
+        <>
+          {d.asn ? <span className="ip-asn">AS{d.asn}</span> : null}
+          <span>{count(d.names, ADDRS)}</span>
+        </>
+      )}
+      {d.ports && d.ports.length > 0 && (
+        <span>
+          {d.ports.length > 1 ? 'порты' : 'порт'} {d.ports.slice(0, 4).join(', ')}
+        </span>
+      )}
+      {blocked.length > 0 && <span className="dest-block">правило {blocked.join(', ')}</span>}
+    </>
+  )
+}
+
+function Bars({ values }: { values: number[] }) {
+  const hi = Math.max(1, ...values)
+  const w = 100 / values.length
+  return (
+    <svg className="dest-spark" viewBox="0 0 100 24" preserveAspectRatio="none" aria-hidden>
+      {values.map((v, i) => {
+        const h = v ? Math.max(2, (v / hi) * 23) : 1
+        return <rect key={i} x={i * w + 0.5} y={24 - h} width={w - 1} height={h} className={v ? '' : 'off'} />
+      })}
+    </svg>
+  )
+}
+
+function Detail({
+  d,
+  kind,
+  filter,
+  nodeName,
+  onUser,
+  onHost,
+}: {
+  d: DestRow
+  kind: DestKind
+  filter: string
+  nodeName: (id: string) => string
+  onUser: (u: string) => void
+  onHost: (h: string) => void
+}) {
+  const res = useAsync(() => api.get<DestDetail>(`xray/dest?${filter}&kind=${kind}&key=${encodeURIComponent(d.key)}`), [filter, kind, d.key])
+  const x = res.data
+  return (
+    <div className="dest-detail">
+      <dl className="dest-facts">
+        <div>
+          <dt>Порты</dt>
+          <dd>{d.ports?.length ? d.ports.map(portText).join(', ') : 'нет данных'}</dd>
+        </div>
+        <div>
+          <dt>Куда направил Xray</dt>
+          <dd>{d.outs?.length ? d.outs.join(', ') : 'нет данных'}</dd>
+        </div>
+        <div>
+          <dt>Ноды</dt>
+          <dd>{d.nodes.map(nodeName).join(', ')}</dd>
+        </div>
+        <div>
+          <dt>Впервые за период</dt>
+          <dd>{dateTime(d.first)}</dd>
+        </div>
+      </dl>
+      {res.error && <Notice tone="error">{res.error.message}</Notice>}
+      {!x ? (
+        !res.error && <Loading />
+      ) : (
+        <div className="dest-cols">
+          {kind !== 'ip' && (
+            <Parts
+              title={kind === 'site' ? count(d.names, NAMES) : count(d.names, ADDRS)}
+              rows={x.names}
+              more={x.moreNames}
+              total={d.conns}
+              under={(p) => (kind === 'net' ? <Owner i={{ country: p.country, countryName: p.countryName, city: p.city }} /> : null)}
+              hint="Показать только его"
+              onPick={onHost}
+            />
+          )}
+          <Parts title={count(d.users, USERS)} rows={x.userList} more={x.moreUsers} total={d.conns} hint="Показать только этого клиента" onPick={onUser} />
+        </div>
+      )}
+      {kind !== 'net' && (
+        <div>
+          <Button size="sm" variant="ghost" icon={<IconFilter size={15} />} onClick={() => onHost(d.key)}>
+            Отфильтровать всю страницу
+          </Button>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function Parts({
+  title,
+  rows,
+  more = 0,
+  total,
+  under,
+  hint,
+  onPick,
+}: {
+  title: string
+  rows: DestPart[]
+  more?: number
+  total: number
+  under?: (p: DestPart) => React.ReactNode
+  hint: string
+  onPick: (name: string) => void
+}) {
+  return (
+    <div className="dest-parts">
+      <h3>{title}</h3>
+      <div className="dest-scroll">
+        {rows.map((p) => (
+          <div key={p.name} className="dest-part">
+            <span className="dest-part-name">
+              {p.name ? (
+                <button type="button" className="link-btn mono truncate" title={hint} onClick={() => onPick(p.name)}>
+                  {p.name}
+                </button>
+              ) : (
+                <span className="muted">без ID</span>
+              )}
+              {under && <small>{under(p)}</small>}
+            </span>
+            <span className="dest-bar" aria-hidden>
+              <i style={{ width: `${Math.max(1, (p.conns / Math.max(1, total)) * 100)}%` }} />
+            </span>
+            <span className="tnum small" title={`последнее подключение ${dateTime(p.last)}`}>
+              {fmtNum(p.conns)}
+            </span>
+          </div>
+        ))}
+        {more > 0 && <p className="small muted">И ещё {fmtNum(more)}, найти их можно поиском.</p>}
+      </div>
+    </div>
+  )
+}

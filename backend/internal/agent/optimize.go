@@ -66,8 +66,11 @@ func (a *Agent) detectHost(ctx context.Context) host {
 	return h
 }
 
+// plan is the tuning for this server, fitted to its last check.
 func (h host) plan() nodeproto.OptimizePlan {
-	return nodeproto.PlanFor(h.memMB, h.swapMB, h.cpus, h.rxq, h.container)
+	p := nodeproto.PlanFor(h.memMB, h.swapMB, h.cpus, h.rxq, h.container)
+	p.Tailor(readProbe(optProbe))
+	return p
 }
 
 // virtKind asks systemd-detect-virt once (it answers "none" with exit 1).
@@ -101,7 +104,7 @@ func renderSysctl(p nodeproto.OptimizePlan, cc string, reserved []int) string {
 net.core.default_qdisc = fq
 net.core.somaxconn = 65535
 net.core.netdev_max_backlog = %d
-net.core.netdev_budget = 600
+net.core.netdev_budget = %d
 net.core.netdev_budget_usecs = 8000
 net.core.rmem_default = %d
 net.core.wmem_default = %d
@@ -166,7 +169,10 @@ fs.inotify.max_user_instances = 8192
 
 kernel.panic = 10
 kernel.panic_on_oops = 1
-`, p.MemMB, p.Tier, p.Backlog, p.SockDef, p.SockDef, p.SockMax, p.SockMax, cc, p.SockMax, p.SockMax, p.SynBacklog, p.TimeWait, p.Conntrack)
+`, p.MemMB, p.Tier, p.Backlog, p.Budget, p.SockDef, p.SockDef, p.SockMax, p.SockMax, cc, p.SockMax, p.SockMax, p.SynBacklog, p.TimeWait, p.Conntrack)
+	if p.TCPMem != "" {
+		fmt.Fprintf(&b, "net.ipv4.tcp_mem = %s\n", p.TCPMem)
+	}
 	if len(reserved) > 0 {
 		parts := make([]string, len(reserved))
 		for i, port := range reserved {

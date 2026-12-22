@@ -299,7 +299,7 @@ func derive(m *nodeproto.Metrics, cur, prev counters) {
 		return
 	}
 	if dt := cur.cpu.total - prev.cpu.total; cur.cpu.total > prev.cpu.total && cur.cpu.busy >= prev.cpu.busy {
-		m.CPU = float64(cur.cpu.busy-prev.cpu.busy) / float64(dt) * 100
+		m.CPU = round1(float64(cur.cpu.busy-prev.cpu.busy) / float64(dt) * 100)
 		share := func(i int) float64 {
 			if cur.cpu.parts[i] < prev.cpu.parts[i] {
 				return 0
@@ -329,15 +329,15 @@ func derive(m *nodeproto.Metrics, cur, prev counters) {
 	}
 	m.DiskRead = math.Round(rate(cur.disk.read, prev.disk.read, d))
 	m.DiskWrite = math.Round(rate(cur.disk.written, prev.disk.written, d))
-	m.RxBps = rate(cur.net.rxBytes, prev.net.rxBytes, d)
-	m.TxBps = rate(cur.net.txBytes, prev.net.txBytes, d)
-	m.RxPps = rate(cur.net.rxPackets, prev.net.rxPackets, d)
-	m.TxPps = rate(cur.net.txPackets, prev.net.txPackets, d)
+	m.RxBps = math.Round(rate(cur.net.rxBytes, prev.net.rxBytes, d))
+	m.TxBps = math.Round(rate(cur.net.txBytes, prev.net.txBytes, d))
+	m.RxPps = math.Round(rate(cur.net.rxPackets, prev.net.rxPackets, d))
+	m.TxPps = math.Round(rate(cur.net.txPackets, prev.net.txPackets, d))
 	if cur.synCookies >= prev.synCookies {
-		m.SynCookies = float64(cur.synCookies-prev.synCookies) / d
+		m.SynCookies = round1(float64(cur.synCookies-prev.synCookies) / d)
 	}
 	if cur.listenDrops >= prev.listenDrops {
-		m.ListenDrops = float64(cur.listenDrops-prev.listenDrops) / d
+		m.ListenDrops = round1(float64(cur.listenDrops-prev.listenDrops) / d)
 	}
 }
 

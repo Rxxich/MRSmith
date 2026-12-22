@@ -2,6 +2,7 @@ package server
 
 import (
 	"net/http"
+	"strconv"
 	"time"
 
 	"mrsmith/internal/apperr"
@@ -29,6 +30,14 @@ func (s *Server) handleNodes(w http.ResponseWriter, r *http.Request) error {
 	list, err := s.nodes.List()
 	if err != nil {
 		return err
+	}
+	// The list of nodes is open: their figures come every 10 seconds.
+	if r.URL.Query().Get("view") == "1" {
+		ids := make([]string, len(list))
+		for i, n := range list {
+			ids[i] = n.ID
+		}
+		s.nodes.Viewed(ids...)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"nodes": list,
@@ -112,15 +121,99 @@ func (s *Server) handleNodeMetrics(w http.ResponseWriter, r *http.Request) error
 	if err := s.nodesOn(); err != nil {
 		return err
 	}
-	rng := nodes.Range(r.URL.Query().Get("range"))
+	id, q := r.PathValue("id"), r.URL.Query()
+	// A stretch picked on a chart, in milliseconds.
+	if q.Has("from") {
+		from, err1 := strconv.ParseInt(q.Get("from"), 10, 64)
+		to, err2 := strconv.ParseInt(q.Get("to"), 10, 64)
+		if err1 != nil || err2 != nil {
+			return apperr.Bad("неверный отрезок времени")
+		}
+		list, step, err := s.nodes.Window(id, time.UnixMilli(from), time.UnixMilli(to))
+		if err != nil {
+			return err
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"samples": list, "step": step})
+		return nil
+	}
+	rng := nodes.Range(q.Get("range"))
 	if nodes.RangeStep(rng) == 10 {
 		rng = nodes.RangeHour
+		s.nodes.Viewed(id)
 	}
-	list, err := s.nodes.History(r.PathValue("id"), rng)
+	list, err := s.nodes.History(id, rng)
 	if err != nil {
 		return err
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"samples": list, "step": nodes.RangeStep(rng)})
+	return nil
+}
+
+// handleNodeLive holds until the agent sends the next samples of a second.
+func (s *Server) handleNodeLive(w http.ResponseWriter, r *http.Request) error {
+	if err := s.nodesOn(); err != nil {
+		return err
+	}
+	var after time.Time
+	if v := r.URL.Query().Get("after"); v != "" {
+		t, err := time.Parse(time.RFC3339Nano, v)
+		if err != nil {
+			return apperr.Bad("неверное время")
+		}
+		after = t
+	}
+	out, err := s.nodes.Live(r.Context(), r.PathValue("id"), after)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, out)
+	return nil
+}
+
+func (s *Server) handleNodeContainers(w http.ResponseWriter, r *http.Request) error {
+	if err := s.nodesOn(); err != nil {
+		return err
+	}
+	a, err := s.nodes.Ask(r.Context(), r.PathValue("id"), nodeproto.Query{Kind: nodeproto.QueryContainers})
+	if err != nil {
+		return err
+	}
+	if a.Containers == nil {
+		a.Containers = []nodeproto.Container{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"containers": a.Containers})
+	return nil
+}
+
+// handleContainerLog returns the last lines of a container, or the ones
+// after ?since= for a log that is being followed.
+func (s *Server) handleContainerLog(w http.ResponseWriter, r *http.Request) error {
+	if err := s.nodesOn(); err != nil {
+		return err
+	}
+	q := nodeproto.Query{Kind: nodeproto.QueryLog, Container: r.PathValue("name"), Lines: 300}
+	if v := r.URL.Query().Get("lines"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 || n > nodeproto.MaxLogLines {
+			return apperr.Bad("строк: от 1 до %d", nodeproto.MaxLogLines)
+		}
+		q.Lines = n
+	}
+	if v := r.URL.Query().Get("since"); v != "" {
+		t, err := time.Parse(time.RFC3339Nano, v)
+		if err != nil {
+			return apperr.Bad("неверное время")
+		}
+		q.Since = t
+	}
+	a, err := s.nodes.Ask(r.Context(), r.PathValue("id"), q)
+	if err != nil {
+		return err
+	}
+	if a.Log == nil {
+		a.Log = []nodeproto.ContLine{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"lines": a.Log})
 	return nil
 }
 

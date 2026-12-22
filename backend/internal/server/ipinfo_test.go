@@ -15,12 +15,12 @@ func TestIPInfoEndpoints(t *testing.T) {
 	e.login("/")
 	r, body := e.do("GET", "/api/ipinfo", nil, nil)
 	var st struct {
-		Enabled     bool
-		Bases       []any
-		Attribution string
+		Enabled bool
+		Bases   []any
+		Credits []any
 	}
 	json.Unmarshal(body, &st)
-	if r.StatusCode != 200 || st.Enabled || st.Bases == nil || st.Attribution == "" {
+	if r.StatusCode != 200 || st.Enabled || st.Bases == nil || len(st.Credits) != 1 {
 		t.Fatalf("status: %d %s", r.StatusCode, body)
 	}
 	r, body = e.do("POST", "/api/ipinfo/lookup", map[string]any{"items": []string{"IP-CIDR,1.2.3.0/24", "+.example.com"}}, nil)

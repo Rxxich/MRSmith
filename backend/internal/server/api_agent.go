@@ -101,6 +101,12 @@ func (s *Server) serveAgent(w http.ResponseWriter, r *http.Request) {
 		err = s.agentCert(w, r)
 	case p == nodeproto.PathList && r.Method == http.MethodPost:
 		err = s.agentList(w, r)
+	case p == nodeproto.PathWait && r.Method == http.MethodPost:
+		err = s.agentWait(w, r)
+	case p == nodeproto.PathLive && r.Method == http.MethodPost:
+		err = s.agentLive(w, r)
+	case p == nodeproto.PathAnswer && r.Method == http.MethodPost:
+		err = s.agentAnswer(w, r)
 	default:
 		http.NotFound(w, r)
 		return
@@ -235,6 +241,11 @@ func (s *Server) agentSync(w http.ResponseWriter, r *http.Request) error {
 				s.log.Warn("xray summary not saved", "node", id, "err", err)
 			}
 		}
+		if len(in.Out) > 0 {
+			if err := s.tm.AddOut(id, in.Out[:min(len(in.Out), 50)]); err != nil {
+				s.log.Warn("outgoing connections not saved", "node", id, "err", err)
+			}
+		}
 		if len(in.XrayErrors) > 0 {
 			if len(in.XrayErrors) > 500 {
 				in.XrayErrors = in.XrayErrors[:500]
@@ -298,6 +309,55 @@ func (s *Server) agentSync(w http.ResponseWriter, r *http.Request) error {
 		}
 	}
 	writeJSON(w, http.StatusOK, res)
+	return nil
+}
+
+// agentWait holds the agent's request until the panel wants something.
+func (s *Server) agentWait(w http.ResponseWriter, r *http.Request) error {
+	id, err := s.agentNode(r)
+	if err != nil {
+		return err
+	}
+	var in nodeproto.WaitRequest
+	if err := decodeJSON(w, r, &in, 4<<10); err != nil {
+		return err
+	}
+	res, err := s.nodes.Wait(r.Context(), id, in)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, res)
+	return nil
+}
+
+func (s *Server) agentLive(w http.ResponseWriter, r *http.Request) error {
+	id, err := s.agentNode(r)
+	if err != nil {
+		return err
+	}
+	var in nodeproto.LiveReport
+	if err := decodeJSON(w, r, &in, 1<<20); err != nil {
+		return err
+	}
+	more, err := s.nodes.AddLive(id, in.Samples)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, nodeproto.LiveResponse{More: more})
+	return nil
+}
+
+func (s *Server) agentAnswer(w http.ResponseWriter, r *http.Request) error {
+	id, err := s.agentNode(r)
+	if err != nil {
+		return err
+	}
+	var in nodeproto.Answer
+	if err := decodeJSON(w, r, &in, 8<<20); err != nil {
+		return err
+	}
+	s.nodes.Answer(id, in)
+	writeJSON(w, http.StatusOK, struct{}{})
 	return nil
 }
 

@@ -315,6 +315,9 @@ func (s *Server) routes() {
 	a.HandleFunc("PATCH /api/nodes/{id}", s.authed(s.handleRenameNode))
 	a.HandleFunc("DELETE /api/nodes/{id}", s.authed(s.handleDeleteNode))
 	a.HandleFunc("GET /api/nodes/{id}/metrics", s.authed(s.handleNodeMetrics))
+	a.HandleFunc("GET /api/nodes/{id}/live", s.authed(s.handleNodeLive))
+	a.HandleFunc("GET /api/nodes/{id}/containers", s.authed(s.handleNodeContainers))
+	a.HandleFunc("GET /api/nodes/{id}/containers/{name}/log", s.authed(s.handleContainerLog))
 	a.HandleFunc("GET /api/nodes/{id}/install", s.authed(s.handleInstallOptions))
 	a.HandleFunc("PUT /api/nodes/{id}/protect", s.authed(s.handleNodeProtect))
 	a.HandleFunc("PUT /api/nodes/{id}/domain", s.authed(s.handleNodeDomain))
@@ -340,6 +343,8 @@ func (s *Server) routes() {
 	a.HandleFunc("GET /api/certs/{id}/files/{file}", s.authed(s.handleCertFile))
 
 	a.HandleFunc("GET /api/xray", s.authed(s.handleXray))
+	a.HandleFunc("GET /api/xray/dests", s.authed(s.handleXrayDests))
+	a.HandleFunc("GET /api/xray/dest", s.authed(s.handleXrayDest))
 	a.HandleFunc("GET /api/xray/errors", s.authed(s.handleXrayErrors))
 	a.HandleFunc("GET /api/security/decisions", s.authed(s.handleDecisions))
 	a.HandleFunc("POST /api/security/unban", s.authed(s.handleUnban))

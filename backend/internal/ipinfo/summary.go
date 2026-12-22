@@ -2,6 +2,7 @@ package ipinfo
 
 import (
 	"cmp"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -39,20 +40,21 @@ func (s *Service) Summarize(rules []string) Summary {
 	countries := map[string]*Share{}
 	var sum Summary
 	s.mu.RLock()
-	asn := s.dbs[ASN]
-	geo := s.dbs[City]
-	if geo == nil {
-		geo = s.dbs[Country]
-	}
+	dbs := s.asns()
 	for _, rule := range rules {
 		p, ok := ParseNetwork(rule)
 		if !ok {
 			continue
 		}
 		sum.Networks++
-		if asn != nil {
+		if len(dbs) > 0 {
 			var rec asnRecord
-			if res := asn.r.Lookup(p.Addr()); res.Found() && res.Decode(&rec) == nil && rec.Number != 0 {
+			for _, d := range dbs {
+				if res := d.r.Lookup(p.Addr()); res.Found() && res.Decode(&rec) == nil && rec.Number != 0 {
+					break
+				}
+			}
+			if rec.Number != 0 {
 				sh := owners[rec.Number]
 				if sh == nil {
 					sh = &Share{ASN: rec.Number, Org: rec.Org}
@@ -63,21 +65,13 @@ func (s *Service) Summarize(rules []string) Summary {
 				sum.Unknown++
 			}
 		}
-		if geo != nil {
-			var rec struct {
-				Country struct {
-					ISO   string `maxminddb:"iso_code"`
-					Names names  `maxminddb:"names,maxsize:16"`
-				} `maxminddb:"country"`
+		if g, ok := s.geoAt(p.Addr()); ok && g.iso != "" {
+			sh := countries[g.iso]
+			if sh == nil {
+				sh = &Share{Country: g.iso, Name: g.country}
+				countries[g.iso] = sh
 			}
-			if res := geo.r.Lookup(p.Addr()); res.Found() && res.Decode(&rec) == nil && rec.Country.ISO != "" {
-				sh := countries[rec.Country.ISO]
-				if sh == nil {
-					sh = &Share{Country: rec.Country.ISO, Name: rec.Country.Names.pick()}
-					countries[rec.Country.ISO] = sh
-				}
-				sh.Count++
-			}
+			sh.Count++
 		}
 	}
 	s.mu.RUnlock()
@@ -121,25 +115,31 @@ type directory struct {
 // database takes a second, so it happens on the first search only.
 func (s *Service) directory() *directory {
 	s.mu.RLock()
-	d, asn := s.dir2, s.dbs[ASN]
+	d, dbs := s.dir2, s.asns()
 	s.mu.RUnlock()
-	if d != nil || asn == nil {
+	if d != nil || len(dbs) == 0 {
 		return d
 	}
 	byNum := map[uint]*AS{}
 	s.mu.RLock()
-	if s.dbs[ASN] == asn {
-		for r := range asn.r.Networks() {
-			var rec asnRecord
-			if r.Decode(&rec) != nil || rec.Number == 0 {
-				continue
+	same := slices.Equal(dbs, s.asns())
+	if same {
+		for i, asn := range dbs {
+			// the next database adds only the systems the first lacks
+			more := map[uint]*AS{}
+			for r := range asn.r.Networks() {
+				var rec asnRecord
+				if r.Decode(&rec) != nil || rec.Number == 0 || i > 0 && byNum[rec.Number] != nil {
+					continue
+				}
+				a := more[rec.Number]
+				if a == nil {
+					a = &AS{ASN: rec.Number, Org: rec.Org}
+					more[rec.Number] = a
+				}
+				a.Networks++
 			}
-			a := byNum[rec.Number]
-			if a == nil {
-				a = &AS{ASN: rec.Number, Org: rec.Org}
-				byNum[rec.Number] = a
-			}
-			a.Networks++
+			maps.Copy(byNum, more)
 		}
 	}
 	s.mu.RUnlock()
@@ -149,7 +149,7 @@ func (s *Service) directory() *directory {
 	}
 	slices.SortFunc(d.list, func(a, b AS) int { return cmp.Compare(a.ASN, b.ASN) })
 	s.mu.Lock()
-	if s.dbs[ASN] == asn {
+	if same && slices.Equal(dbs, s.asns()) {
 		s.dir2 = d
 	}
 	s.mu.Unlock()

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -32,6 +33,10 @@ type errorBody struct {
 // writeError maps errors to HTTP statuses. Unknown errors are logged and
 // replaced with a generic message so internals never leak.
 func (s *Server) writeError(w http.ResponseWriter, r *http.Request, err error) {
+	// The one who asked has gone: nobody to answer.
+	if r.Context().Err() != nil && errors.Is(err, context.Canceled) {
+		return
+	}
 	var blocked *auth.BlockedError
 	if errors.As(err, &blocked) {
 		w.Header().Set("Retry-After", strconv.Itoa(int(blocked.Wait.Seconds())+1))

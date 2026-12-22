@@ -21,14 +21,16 @@ import type { InstallOptions, InstallSpec, JobKind, JobStep, NodeJob, NodeView }
 import { Button, CopyField, Field, Input, Loading, Notice, Segmented, Select, Switch, Textarea } from '../ui/core'
 import { Modal, useOverlay } from '../ui/overlay'
 import { useListMotion } from '../ui/motion'
+import { JobLogs } from './NodeContainers'
 
 const KIND_TITLE: Record<JobKind, string> = {
   install: 'Установка Remnanode',
   restart: 'Перезапуск ноды',
   update: 'Обновление ноды',
   logs: 'Логи контейнеров',
-  crowdsec: 'Установка CrowdSec',
+  crowdsec: 'Настройка CrowdSec',
   optimize: 'Оптимизация сервера',
+  probe: 'Проверка сервера',
   ssh: 'Настройка SSH',
   updates: 'Автообновления безопасности',
   cleanup: 'Очистка сервера',
@@ -50,7 +52,7 @@ export const jobGroup = (k: JobKind): JobGroup =>
     ? 'agent'
     : k === 'crowdsec'
       ? 'protect'
-      : k === 'optimize' || k === 'ssh' || k === 'updates' || k === 'cleanup'
+      : k === 'optimize' || k === 'probe' || k === 'ssh' || k === 'updates' || k === 'cleanup'
         ? 'system'
         : 'remnanode'
 
@@ -149,7 +151,7 @@ export function useNodeJobs(node: NodeView, onChanged: () => void): NodeJobs & {
     start,
     modal: (
       <Modal open={!!logs} onClose={() => setLogs(null)} title="Логи контейнеров" wide>
-        <pre className="job-output">{logs?.state?.output || 'Пусто'}</pre>
+        {logs && <JobLogs job={logs} />}
       </Modal>
     ),
   }
@@ -209,15 +211,6 @@ export function RemnanodePanel({ node, jobs }: { node: NodeView; jobs: NodeJobs 
                 onClick={() => run('update')}
               >
                 Обновить
-              </Button>
-              <Button
-                size="sm"
-                icon={<IconFileText size={15} />}
-                disabled={!manage || !node.online || busy}
-                busy={starting === 'logs'}
-                onClick={() => run('logs')}
-              >
-                Логи
               </Button>
             </>
           )}
@@ -791,8 +784,7 @@ function InstallWizard({ node, open, onClose, onStarted }: { node: NodeView; ope
 }
 
 /** The protection of a node: on or off, and how it stands. */
-export function ProtectCard({ node, jobs, onChanged }: { node: NodeView; jobs: NodeJobs; onChanged: () => void }) {
-  const shown = jobs.shown('protect')
+export function ProtectCard({ node, onChanged }: { node: NodeView; onChanged: () => void }) {
   const { toast } = useOverlay()
   const [busy, setBusy] = useState(false)
   const g = node.info.guard
@@ -818,21 +810,16 @@ export function ProtectCard({ node, jobs, onChanged }: { node: NodeView; jobs: N
     <section className="panel">
       <div className="panel-head">
         <div>
-          <h2>Защита</h2>
+          <h2>Защита nftables</h2>
           <p>{text}</p>
         </div>
         <div className="row-flex">
-          <Switch checked={!!node.protect} disabled={!manage || busy || !!g?.foreign} onChange={toggle} label="nftables" />
+          <Switch checked={!!node.protect} disabled={!manage || busy || !!g?.foreign} onChange={toggle} label={node.protect ? 'Включена' : 'Выключена'} />
           <Link to="/infra/protect" className="small">
             Профиль и блок-листы
           </Link>
         </div>
       </div>
-      {shown && (
-        <div className="panel-body">
-          <JobCard job={shown} onHide={() => jobs.hide(shown.id)} />
-        </div>
-      )}
     </section>
   )
 }

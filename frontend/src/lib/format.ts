@@ -234,6 +234,11 @@ export function fmtPercent(part: number, whole: number): string {
 }
 
 /** A short time: "18:40" today, "18 дек. 18:40" before. */
+/** The flag of a country by its ISO code. */
+export function flagOf(iso?: string): string {
+  return iso && /^[A-Za-z]{2}$/.test(iso) ? String.fromCodePoint(...[...iso.toUpperCase()].map((c) => 0x1f1a5 + c.charCodeAt(0))) : ''
+}
+
 export function fmtClock(iso?: string): string {
   if (!iso) return '—'
   const d = new Date(iso)

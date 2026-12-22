@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -142,7 +144,7 @@ func TestDatabases(t *testing.T) {
 	}
 	s.Update(ctx, false)
 	status := s.Status()
-	if !s.Ready() || len(status.Bases) != 2 || status.Error != "" || status.Attribution == "" {
+	if !s.Ready() || len(status.Bases) != 2 || status.Error != "" || len(status.Credits) != 1 {
 		t.Fatalf("after the first update: %+v", status)
 	}
 
@@ -252,6 +254,119 @@ func TestDatabases(t *testing.T) {
 	}
 	if left, _ := os.ReadDir(dir); len(left) != 0 {
 		t.Fatalf("files left after switching off: %v", left)
+	}
+}
+
+func flatRec(cc, state, city string, lat, lon float64) mmdbtype.Map {
+	return mmdbtype.Map{"country_code": mmdbtype.String(cc), "state1": mmdbtype.String(state), "city": mmdbtype.String(city),
+		"latitude": mmdbtype.Float32(lat), "longitude": mmdbtype.Float32(lon)}
+}
+
+// The second set: it names the place where it can, says when the two do
+// not agree and fills in owners the first does not know.
+func TestSecondSet(t *testing.T) {
+	plain := func(gz []byte) []byte {
+		zr, err := gzip.NewReader(bytes.NewReader(gz))
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := io.ReadAll(zr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	site := &fakeDBIP{files: map[string][]byte{
+		"dbip-asn-lite-2026-12.mmdb.gz": buildDB(t, "DBIP-ASN-Lite", map[string]mmdbtype.Map{"1.1.1.0/24": asnRec(1, "Old name")}),
+		"dbip-city-lite-2026-12.mmdb.gz": buildDB(t, "DBIP-City-Lite", map[string]mmdbtype.Map{
+			"1.178.0.0/16": geoRec("TW", "Taiwan", "Тайвань", "Taipei"),
+			"1.1.0.0/16":   geoRec("TW", "Taiwan", "Тайвань", "Taipei"),
+			"1.2.0.0/16":   geoRec("TW", "Taiwan", "Тайвань", "Taipei"),
+		}),
+	}}
+	mirror := func(name string, b []byte) {
+		site.put("m/latest/"+name, b)
+		site.put("m/checksum/"+name+".sha256", fmt.Appendf(nil, "%x  %s\n", sha256.Sum256(b), name))
+	}
+	mirror("geolite2-city-ipv4.mmdb", plain(buildDB(t, "city ipv4", map[string]mmdbtype.Map{
+		"1.178.0.0/16": flatRec("TW", "Taipei City", "Taipei", 25.05, 121.5), // the same city
+		"1.1.0.0/16":   flatRec("AU", "Queensland", "Brisbane", -27.47, 153.02),
+		"1.2.0.0/16":   flatRec("TW", "", "", 23.5, 121), // knows only the country
+	})))
+	mirror("geolite2-city-ipv6.mmdb", plain(buildDB(t, "city ipv6", map[string]mmdbtype.Map{"2a00::/16": flatRec("DE", "Hesse", "Frankfurt am Main", 50.11, 8.68)})))
+	mirror("geolite2-asn.mmdb", plain(buildDB(t, "ASN (compat=GeoLite2-ASN)", map[string]mmdbtype.Map{"1.1.1.0/24": asnRec(13335, "Cloudflare, Inc.")})))
+	mirror("origin-asn.mmdb", plain(buildDB(t, "ASN (compat=GeoLite2-ASN)", map[string]mmdbtype.Map{
+		"1.1.1.0/24": asnRec(64500, "Another"), "1.178.31.0/24": asnRec(219258, "New Hosting LLC")})))
+	srv := httptest.NewServer(site)
+	t.Cleanup(srv.Close)
+	now := time.Now().UTC()
+	month := now.Format("2006-01")
+	for _, n := range []string{"asn", "city"} {
+		site.put("dbip-"+n+"-lite-"+month+".mmdb.gz", site.files["dbip-"+n+"-lite-2026-12.mmdb.gz"])
+	}
+	st := Settings{Enabled: true}
+	dir := t.TempDir()
+	s := newTestService(t, dir, srv, &now, &st)
+	s.Mirror = srv.URL + "/m/"
+	ctx := context.Background()
+	if err := s.SetSettings(Settings{Enabled: true, Precise: true}); err != nil || st.Precise {
+		t.Fatalf("precise without cities: %+v %v", st, err)
+	}
+	if err := s.SetSettings(Settings{Enabled: true, Cities: true, Precise: true}); err != nil {
+		t.Fatal(err)
+	}
+	s.Update(ctx, false)
+	if x := s.Status(); x.Error != "" || len(x.Bases) != 6 || len(x.Credits) != 2 || x.Bases[2].Kind != GeoCity4 || x.Bases[2].Month != now.Format("2006-01-02") {
+		t.Fatalf("status: %+v", x)
+	}
+	if i := s.Lookup("1.178.31.7"); i.City != "Taipei" || i.Doubt || i.CountryName != "Тайвань" || i.ASN != 219258 {
+		t.Fatalf("both agree: %+v", i)
+	}
+	if i := s.Lookup("1.1.1.1"); i.City != "Brisbane" || !i.Doubt || i.Country != "AU" || i.CountryName != "Австралия" || i.Region != "Queensland" || i.Org != "Cloudflare, Inc." {
+		t.Fatalf("they differ: %+v", i)
+	}
+	if i := s.Lookup("1.2.3.4"); i.City != "Taipei" || !i.Doubt {
+		t.Fatalf("the second is silent: %+v", i)
+	}
+	if i := s.Lookup("2a00::1"); i.City != "Frankfurt am Main" || i.CountryName != "Германия" {
+		t.Fatalf("ipv6: %+v", i)
+	}
+	if p, ok := s.Locate(netip.MustParseAddr("1.178.31.7")); !ok || p.Lat != 25.04 {
+		t.Fatalf("one middle for a city: %+v", p)
+	}
+	if p, ok := s.Locate(netip.MustParseAddr("1.1.1.1")); !ok || !p.Exact || p.Lat > -27 || p.City != "Brisbane" {
+		t.Fatalf("place: %+v", p)
+	}
+	if f := s.FindAS("219258", 5); len(f) != 1 || f[0].Networks != 1 {
+		t.Fatalf("owner of the second base: %+v", f)
+	}
+	if f := s.FindAS("13335", 5); len(f) != 1 || f[0].Org != "Cloudflare, Inc." {
+		t.Fatalf("owner of the first base: %+v", f)
+	}
+
+	// Nothing new: only the checksums are asked for.
+	site.mu.Lock()
+	site.hits = nil
+	site.mu.Unlock()
+	s.Update(ctx, true)
+	for _, h := range site.hits {
+		if strings.Contains(h, "/latest/") {
+			t.Fatalf("downloaded again: %v", site.hits)
+		}
+	}
+	// A file that does not match its checksum is refused; the old one stays.
+	site.put("m/checksum/geolite2-city-ipv4.mmdb.sha256", []byte(strings.Repeat("ab", 32)))
+	s.Update(ctx, true)
+	if x := s.Status(); !strings.Contains(x.Error, "контрольная сумма") || len(x.Bases) != 6 {
+		t.Fatalf("bad checksum: %+v", x)
+	}
+	// Back to one set: the files of the second go.
+	if err := s.SetSettings(Settings{Enabled: true, Cities: true}); err != nil {
+		t.Fatal(err)
+	}
+	s.Update(ctx, true)
+	if left, _ := os.ReadDir(dir); len(left) != 2 {
+		t.Fatalf("files: %v", left)
 	}
 }
 

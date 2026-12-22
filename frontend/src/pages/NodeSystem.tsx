@@ -1,12 +1,11 @@
 import { type ReactNode, useState } from 'react'
-import { IconAdjustmentsHorizontal, IconArrowBackUp, IconBrush, IconKey, IconRefreshAlert } from '@tabler/icons-react'
+import { IconActivityHeartbeat, IconAdjustmentsHorizontal, IconArrowBackUp, IconBrush, IconKey, IconRefreshAlert } from '@tabler/icons-react'
 import { fmtNum } from '../lib/format'
 import type { MemoryStatus, NodeView, OptimizePlan, SSHStatus, SystemStatus } from '../lib/types'
 import { Button, Field, Input, Notice, Select, Switch } from '../ui/core'
 import { Modal, useOverlay } from '../ui/overlay'
+import { PlanNotes, PlanTable, ProbeBlock, ProbeDialog } from './NodeProbe'
 import { JobCard, type NodeJobs } from './NodeRemnanode'
-
-const mb = (bytes: number) => Math.round(bytes / 1048576)
 
 /** PermitRootLogin in words ("without-password" is how older sshd -T prints prohibit-password). */
 const ROOT_LOGIN: Record<string, string> = {
@@ -30,6 +29,7 @@ export function SystemPanel({ node, jobs }: { node: NodeView; jobs: NodeJobs }) 
   const [optimize, setOptimize] = useState(false)
   const [ssh, setSSH] = useState(false)
   const [cleanup, setCleanup] = useState(false)
+  const [probe, setProbe] = useState(false)
 
   const rollbackOpt = async () => {
     const ok = await confirm({
@@ -91,6 +91,17 @@ export function SystemPanel({ node, jobs }: { node: NodeView; jobs: NodeJobs }) 
               </Button>
             )}
           </OptimizeRow>
+          {/* Agents before 1.1.1 cannot check the server. */}
+          {sys.now && (
+            <ProbeBlock
+              sys={sys}
+              action={
+                <Button size="sm" icon={<IconActivityHeartbeat size={15} />} disabled={!can} onClick={() => setProbe(true)}>
+                  {sys.probe ? 'Проверить снова' : 'Проверить сервер'}
+                </Button>
+              }
+            />
+          )}
           <SSHRow ssh={sys.ssh}>
             <Button
               size="sm"
@@ -129,6 +140,7 @@ export function SystemPanel({ node, jobs }: { node: NodeView; jobs: NodeJobs }) 
       {/* Mounted on open, so each opening starts from the server as it is now. */}
       {sys && optimize && <OptimizeDialog open node={node} sys={sys} jobs={jobs} onClose={() => setOptimize(false)} />}
       {sys && ssh && <SSHDialog open node={node} ssh={sys.ssh} jobs={jobs} onClose={() => setSSH(false)} />}
+      {sys && probe && <ProbeDialog node={node} jobs={jobs} onClose={() => setProbe(false)} />}
       {sys && cleanup && <CleanupDialog node={node} jobs={jobs} onClose={() => setCleanup(false)} />}
     </section>
   )
@@ -386,9 +398,6 @@ function ClosePorts({ ssh, ip, disabled, jobs }: { ssh: SSHStatus; ip?: string; 
 
 function planFacts(p: OptimizePlan) {
   return [
-    ['TCP', `BBR + fq, буферы до ${mb(p.sockMax)} МБ, TCP Fast Open, MTU probing`],
-    ['Очереди', `backlog ${fmtNum(p.backlog)}, somaxconn 65 535, SYN backlog ${fmtNum(p.synBacklog)}`],
-    ['conntrack', `до ${fmtNum(p.conntrack)} записей, простой соединения 2 ч`],
     ['Защита ядра', 'syncookies, rp_filter=2, без redirect и source-route'],
     ['Лимиты', 'nofile 1 048 576 (systemd и limits.conf)'],
     ['Журнал', `systemd-journald не больше ${p.journalMb} МБ`],
@@ -425,6 +434,7 @@ function OptimizeDialog({
       open={open}
       onClose={onClose}
       title={`Оптимизация ${node.name}`}
+      wide
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>
@@ -442,6 +452,11 @@ function OptimizeDialog({
             RAM {fmtNum(p.memMb)} МБ — уровень {p.tier} ({tier}), ядер {node.info.cpus}, виртуализация {sys.virt || '—'}. Значения до первого
             применения сохраняются: откат вернёт их без перезагрузки.
           </p>
+          {!sys.probe && sys.now && (
+            <Notice>Значения подобраны только по памяти. Сделайте сначала проверку сервера — подбор учтёт канал, задержку клиентов и счётчики ядра.</Notice>
+          )}
+          <PlanTable plan={p} now={sys.now} />
+          <PlanNotes plan={p} />
           {sys.container && (
             <Notice tone="warn">Контейнер ({sys.virt}): ядро общее с хостом, часть параметров не применится — панель покажет какие.</Notice>
           )}

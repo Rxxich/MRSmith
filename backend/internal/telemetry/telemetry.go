@@ -50,7 +50,7 @@ func Open(path string, keepDays int) (*Store, error) {
 	}
 	var span time.Duration
 	err = db.Update(func(tx *bolt.Tx) error {
-		for _, b := range [][]byte{bXray, bXrayErr, bDecision, bAlert, bGuard, bHistory} {
+		for _, b := range [][]byte{bXray, bXrayErr, bDecision, bAlert, bGuard, bHistory, bOut} {
 			if _, err := tx.CreateBucketIfNotExists(b); err != nil {
 				return err
 			}
@@ -207,6 +207,9 @@ func (s *Store) ForgetNode(node string) error {
 		if err := forgetHistory(tx, node); err != nil {
 			return err
 		}
+		if err := forgetOut(tx, node); err != nil {
+			return err
+		}
 		return forgetAlerts(tx, node)
 	})
 }
@@ -232,6 +235,9 @@ func (s *Store) Prune() error {
 			}
 		}
 		if err := s.pruneAlerts(tx); err != nil {
+			return err
+		}
+		if err := s.pruneOut(tx); err != nil {
 			return err
 		}
 		var err error

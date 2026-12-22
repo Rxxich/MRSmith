@@ -1,16 +1,17 @@
-import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
+import { type ReactNode, createContext, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { IconChevronDown, IconChevronUp, IconPlayerPause, IconPlayerPlay, IconSettings, IconX } from '@tabler/icons-react'
-import { api, errorText } from '../lib/api'
+import { api } from '../lib/api'
 import { count, fmtClock, fmtNum, relTime } from '../lib/format'
 import { useAsync, useInterval, useNow, useTitle } from '../lib/hooks'
-import { MAP_KINDS, kindCount, listName, scenarioText } from '../lib/security'
+import { COLOR_PRESETS, MAP_KINDS, kindCount, layerColors, listName, scenarioText } from '../lib/security'
 import type { Count, HeatCell, MapData, MapEvent, MapKind, MapNode, MapPoint, MapSettings, MapVisual, NodeList } from '../lib/types'
-import { Button, CopyChip, Field, Notice, Pager, Segmented, Select, Switch } from '../ui/core'
+import { Button, CopyChip, Notice, Pager, Segmented, Select } from '../ui/core'
 import { useOverlay } from '../ui/overlay'
 import { OwnerLine, useIPInfo } from '../ui/ipinfo'
 import { Counter } from '../ui/counter'
-import { DEFAULT_VISUAL, TRACERS, WorldMap, type MapItem } from '../ui/worldmap'
+import { DEFAULT_VISUAL, WorldMap, type MapItem } from '../ui/worldmap'
+import { MapSettingsPanel, useMapSettings } from './MapSettings'
 
 type Mode = 'globe' | 'flat'
 
@@ -30,18 +31,19 @@ function store(key: string, v: string) {
   }
 }
 
-const kindColor = (k: MapKind) => MAP_KINDS.find((m) => m.kind === k)!.color
+const LayerColors = createContext<Record<MapKind, string>>(COLOR_PRESETS[0].colors)
 const kindLabel = (k: MapKind) => MAP_KINDS.find((m) => m.kind === k)!.label
 
-/** What a label of a point says: a scenario or a block list. */
+const PORT_NAME: Record<string, string> = { '443': 'HTTPS', '80': 'HTTP', '53': 'DNS', '853': 'DNS через TLS', '22': 'SSH' }
+
+/** What a label of a point says: a scenario, a block list or a port. */
 function labelText(kind: MapKind, name: string) {
+  if (kind === 'out') return PORT_NAME[name] || `порт ${name}`
   return kind === 'list' ? listName(name) : scenarioText(name)
 }
 
 /** The nodes a point hit, busiest first. */
 const pointNodes = (p: MapPoint): Count[] => (p.nodes?.length ? p.nodes : [{ name: p.node, count: p.n }])
-
-const LIVE_CHOICES = [5, 15, 30, 60]
 
 /** The map asks the panel this often; new events trickle out over it. */
 const POLL_MS = 15_000
@@ -59,6 +61,7 @@ const ADDR_UNIT: Record<MapKind, [string, string, string]> = {
   guard: ['бан', 'бана', 'банов'],
   list: ['раз', 'раза', 'раз'],
   client: ['подключение', 'подключения', 'подключений'],
+  out: ['соединение', 'соединения', 'соединений'],
 }
 
 const eventKey = (e: MapEvent) => `${e.kind}|${e.node}|${e.ip}|${e.at}`
@@ -185,7 +188,8 @@ const EMPTY_EVENTS: MapEvent[] = []
 const EMPTY_POINTS: MapPoint[] = []
 
 function Swatch({ kind }: { kind: MapKind }) {
-  return <i className={`wm-swatch wm-swatch-${kind}`} style={{ background: kindColor(kind) }} aria-hidden />
+  const color = useContext(LayerColors)[kind]
+  return <i className={`wm-swatch wm-swatch-${kind}`} style={kind === 'client' ? { borderColor: color } : { background: color }} aria-hidden />
 }
 
 export default function AttackMap() {
@@ -202,24 +206,22 @@ export default function AttackMap() {
   }
   const { toast } = useOverlay()
   const saved = useAsync(() => api.get<MapSettings>('security/map/settings'), [])
-  const [cfg, setCfg] = useState<MapSettings | null>(null)
+  const { cfg, save: saveCfg, load } = useMapSettings((text) => toast(text, 'error'))
   useEffect(() => {
-    if (saved.data && !cfg) setCfg(saved.data)
-  }, [saved.data, cfg])
+    if (saved.data) load(saved.data)
+  }, [saved.data])
   const [showCfg, setShowCfg] = useState(false)
-  const saveCfg = async (next: MapSettings) => {
-    const prev = cfg
-    setCfg(next)
-    try {
-      setCfg(await api.put<MapSettings>('security/map/settings', next))
-    } catch (e) {
-      setCfg(prev)
-      toast(errorText(e), 'error')
+  const stage = useRef<HTMLDivElement>(null)
+  const openCfg = () => {
+    setShowCfg((v) => !v)
+    // On a narrow screen the settings go under the map: bring both into view.
+    if (!showCfg && window.matchMedia('(max-width: 1100px)').matches) {
+      requestAnimationFrame(() => stage.current?.scrollIntoView({ block: 'start', behavior: 'smooth' }))
     }
   }
   const live = cfg?.liveOnly ? cfg.liveMinutes : 0
   const visual: MapVisual = cfg?.visual || DEFAULT_VISUAL
-  const setVisual = (patch: Partial<MapVisual>) => cfg && void saveCfg({ ...cfg, visual: { ...visual, ...patch } })
+  const setVisual = (patch: Partial<MapVisual>) => cfg && saveCfg({ ...cfg, visual: { ...visual, ...patch } })
   const qs = cfg
     ? new URLSearchParams({
         ...(live ? { live: String(live) } : { range }),
@@ -282,6 +284,10 @@ export default function AttackMap() {
       else next.add(k)
       return next
     })
+  const select = (item: MapItem | null) => {
+    setSelected(item)
+    if (item) setShowCfg(false)
+  }
   const flyTo = (lon: number, lat: number) => setFocus({ lon, lat, key: Date.now() })
   const [mark, setMark] = useState<{ lon: number; lat: number; kind: MapKind; label: string; node?: string; key: number }>()
   const [picked, setPicked] = useState('')
@@ -404,13 +410,13 @@ export default function AttackMap() {
     }
   }
 
-  return (
+  const page = (
     <div className="stack">
       <div className="page-head">
         <div>
           <h1>Карта</h1>
           <p>
-            Откуда идут атаки на ноды, кто стучится из блок-листов и где ваши клиенты. Дуги с бегущими огнями — то, что происходит сейчас, новые
+            Откуда идут атаки на ноды, кто стучится из блок-листов, где ваши клиенты и куда подключаются сами ноды. Дуги с бегущими огнями — то, что происходит сейчас, новые
             события пролетают вспышкой.{' '}
             {live ? `Точка гаснет и уходит, если с этого места ${live} мин не было событий.` : 'Точки — всё за выбранный период.'} Чем больше точка,
             тем чаще; одно место на все ноды. Тепловая карта — откуда приходили за {heatDaysText}. Места приблизительные: по базе адресов. Тяните
@@ -467,156 +473,13 @@ export default function AttackMap() {
           size="sm"
           variant={showCfg ? 'primary' : 'ghost'}
           icon={<IconSettings size={15} />}
-          onClick={() => setShowCfg((v) => !v)}
+          onClick={openCfg}
           aria-expanded={showCfg}
           aria-controls="map-settings"
         >
           Настройки карты
         </Button>
       </div>
-
-      {showCfg && cfg && (
-        <section className="panel wm-settings" id="map-settings" aria-label="Настройки карты">
-          <div className="panel-body stack-s">
-            <Switch
-              checked={cfg.liveOnly}
-              onChange={(v) => void saveCfg({ ...cfg, liveOnly: v })}
-              label="Только активные источники"
-              hint={
-                cfg.liveOnly
-                  ? `точка гаснет и уходит с карты, если с этого места ${cfg.liveMinutes} мин не было атак, попаданий по блок-листам или подключений`
-                  : 'карта показывает всё за период из переключателя «Час / Сутки / Неделя»; дуги с огнями — только для активных за 15 минут'
-              }
-            />
-            {cfg.liveOnly && (
-              <div className="row-flex">
-                <span className="small muted">Держать точку после последнего события</span>
-                <Segmented
-                  label="Держать точку"
-                  value={String(cfg.liveMinutes)}
-                  onChange={(v) => void saveCfg({ ...cfg, liveMinutes: Number(v) })}
-                  options={LIVE_CHOICES.map((m) => ({ value: String(m), label: `${m} мин` }))}
-                />
-              </div>
-            )}
-            <div className="wm-settings-grid">
-              <Switch
-                checked={visual.heat}
-                onChange={(v) => setVisual({ heat: v })}
-                label="Тепловая карта"
-                hint="светятся места, откуда приходили атаки и адреса из блок-листов, которые реально стучались"
-              />
-              <Switch
-                checked={visual.nightLights}
-                onChange={(v) => setVisual({ nightLights: v })}
-                label="Ночь и огни городов"
-                hint="по настоящему положению Солнца"
-              />
-              <Switch
-                checked={visual.atmosphere}
-                onChange={(v) => setVisual({ atmosphere: v })}
-                label="Атмосфера и сияние"
-                hint="тонкое свечение атмосферы со стороны Солнца и полярное сияние на ночной стороне"
-              />
-              <Switch
-                checked={visual.arcs}
-                onChange={(v) => setVisual({ arcs: v })}
-                label="Огни на дугах"
-                hint="бегущие огни по дугам активных источников"
-              />
-              <Switch checked={visual.spin} onChange={(v) => setVisual({ spin: v })} label="Вращение глобуса" />
-              <Switch
-                checked={visual.iss}
-                onChange={(v) => setVisual({ iss: v })}
-                label="МКС"
-                hint="на настоящей орбите; её элементы панель берёт с CelesTrak раз в 6 часов"
-              />
-              <Switch
-                checked={!!visual.events}
-                onChange={(v) => setVisual({ events: v })}
-                label="Редкие события"
-                hint="изредка: пуск ракеты с настоящего космодрома, метеор, гроза в тропиках, комета"
-              />
-              <Switch
-                checked={visual.economy}
-                onChange={(v) => setVisual({ economy: v })}
-                label="Режим экономии"
-                hint="без украшений, 20 кадров в секунду, а без движения — раз в секунду"
-              />
-            </div>
-            <div className="wm-settings-grid">
-              {visual.heat && (
-                <Field label="Тепловая карта за">
-                  {() => (
-                    <Segmented
-                      label="Тепловая карта за"
-                      value={String(visual.heatDays)}
-                      onChange={(v) => setVisual({ heatDays: Number(v) as MapVisual['heatDays'] })}
-                      options={[
-                        { value: '1', label: 'сутки' },
-                        { value: '7', label: '7 дней' },
-                        { value: '30', label: '30 дней' },
-                      ]}
-                    />
-                  )}
-                </Field>
-              )}
-              <Field label="Огни на дугах" className="wm-wide">
-                {() => (
-                  <Segmented
-                    label="Огни на дугах"
-                    value={visual.tracer || 'comet'}
-                    onChange={(v) => setVisual({ tracer: v as MapVisual['tracer'] })}
-                    options={TRACERS.map((t) => ({ value: t.value, label: t.label }))}
-                  />
-                )}
-              </Field>
-              <Field label="Скорость вращения">
-                {() => (
-                  <Segmented
-                    label="Скорость вращения"
-                    value={String(visual.spinSpeed)}
-                    onChange={(v) => setVisual({ spinSpeed: Number(v) as MapVisual['spinSpeed'] })}
-                    options={[
-                      { value: '1', label: 'медленно' },
-                      { value: '2', label: 'обычно' },
-                      { value: '3', label: 'быстро' },
-                    ]}
-                  />
-                )}
-              </Field>
-              <Field label="Яркость эффектов">
-                {() => (
-                  <Segmented
-                    label="Яркость эффектов"
-                    value={String(visual.glow)}
-                    onChange={(v) => setVisual({ glow: Number(v) })}
-                    options={[
-                      { value: '60', label: 'тише' },
-                      { value: '100', label: 'обычно' },
-                      { value: '140', label: 'ярче' },
-                    ]}
-                  />
-                )}
-              </Field>
-              <Field label="Вспышек одновременно">
-                {() => (
-                  <Segmented
-                    label="Вспышек одновременно"
-                    value={String(visual.maxBursts)}
-                    onChange={(v) => setVisual({ maxBursts: Number(v) })}
-                    options={[
-                      { value: '10', label: '10' },
-                      { value: '40', label: '40' },
-                      { value: '80', label: '80' },
-                    ]}
-                  />
-                )}
-              </Field>
-            </div>
-          </div>
-        </section>
-      )}
 
       <div className="wm-legend" role="group" aria-label="Слои карты">
         {MAP_KINDS.map((k) => (
@@ -643,7 +506,7 @@ export default function AttackMap() {
       {data.error && <Notice tone="error">{data.error.message}</Notice>}
       {d?.geo === 'off' && (
         <Notice tone="warn">
-          Адреса ставит на карту база DB-IP, а она выключена. Включите «Сведения об IP» в <Link to="/settings">настройках</Link> — без неё видны
+          Адреса ставит на карту база городов, а она выключена. Включите «Сведения об IP» в <Link to="/settings">настройках</Link> — без неё видны
           только алерты, для которых CrowdSec сам знает место.
         </Notice>
       )}
@@ -659,7 +522,7 @@ export default function AttackMap() {
         </Notice>
       )}
 
-      <div className="wm-layout">
+      <div className={showCfg ? 'wm-layout is-cfg' : 'wm-layout'} ref={stage}>
         <section className="panel wm-stage">
           <WorldMap
             nodes={nodes}
@@ -675,12 +538,14 @@ export default function AttackMap() {
             focus={focus}
             mark={mark}
             selected={selected}
-            onSelect={setSelected}
+            onSelect={select}
             renderTip={tip}
           />
         </section>
         <aside className="panel wm-side">
-          {selected ? (
+          {showCfg && cfg ? (
+            <MapSettingsPanel cfg={cfg} visual={visual} save={saveCfg} onClose={() => setShowCfg(false)} swatch={(k) => <Swatch kind={k} />} />
+          ) : selected ? (
             <SelectedCard
               item={selected}
               points={points}
@@ -713,7 +578,7 @@ export default function AttackMap() {
       {d && (
         <section className="panel">
           <div className="panel-head">
-            <h2>Откуда</h2>
+            <h2>Места</h2>
             <span className="small muted">
               {count(sorted.length, ['место', 'места', 'мест'])}
               {d.unplaced > 0 ? ` · ${count(d.unplaced, ['адрес', 'адреса', 'адресов'])} без места на карте` : ''}
@@ -723,7 +588,7 @@ export default function AttackMap() {
           {top.length === 0 ? (
             <div className="panel-body small muted">
               {live ? `За последние ${live} мин активных источников нет.` : 'За этот период на карте ничего нет.'} Данные приходят от агентов: алерты
-              и баны CrowdSec, попадания по блок-листам nftables и подключения из логов Xray.
+              и баны CrowdSec, попадания по блок-листам nftables, подключения из логов Xray и соединения самих нод.
             </div>
           ) : (
             <div className="xray-table" role="table">
@@ -738,7 +603,7 @@ export default function AttackMap() {
                 const pk = placeKey(p.kind, p.lat, p.lon)
                 const isOpen = open.has(pk)
                 const pick = () => {
-                  setSelected({ type: 'point', point: p })
+                  select({ type: 'point', point: p })
                   flyTo(p.lon, p.lat)
                 }
                 return (
@@ -816,6 +681,7 @@ export default function AttackMap() {
       )}
     </div>
   )
+  return <LayerColors.Provider value={layerColors(visual)}>{page}</LayerColors.Provider>
 }
 
 /** A feed row that, when new, opens its slot, fades in from just above and flashes once. */
@@ -1024,7 +890,9 @@ function SelectedCard({
       ? `/infra/security?q=${encodeURIComponent(p.top)}`
       : p.kind === 'list'
         ? `/infra/security?tab=lists${p.labels?.[0] ? `&list=${p.labels[0].name}` : ''}`
-        : `/infra/xray?kind=ip&q=${encodeURIComponent(p.top)}`
+        : p.kind === 'out'
+          ? `/infra/xray?list=ip&q=${encodeURIComponent(p.top)}`
+          : `/infra/xray?kind=ip&q=${encodeURIComponent(p.top)}`
   return (
     <div className="wm-card">
       <div className="wm-card-head">
@@ -1037,7 +905,7 @@ function SelectedCard({
       {!p.exact && p.place && <p className="small muted">Точка стоит в центре страны: город по адресу неизвестен.</p>}
       <dl className="wm-facts">
         <div>
-          <dt>{p.kind === 'client' ? 'Подключений' : p.kind === 'list' ? 'Попаданий' : 'Атак'}</dt>
+          <dt>{p.kind === 'client' ? 'Подключений' : p.kind === 'out' ? 'Соединений' : p.kind === 'list' ? 'Попаданий' : 'Атак'}</dt>
           <dd>{fmtNum(p.n)}</dd>
         </div>
         <div>

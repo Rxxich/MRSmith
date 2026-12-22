@@ -5,7 +5,7 @@ import { api, errorText } from '../lib/api'
 import { count, dateTime, fmtBytes, fmtNum, relTime } from '../lib/format'
 import { useAsync, useInterval } from '../lib/hooks'
 import type { CatalogPreview, IPInfo, IPInfoStatus, OwnerShare, OwnersSummary } from '../lib/types'
-import { Button, Loading, Notice, Switch } from './core'
+import { Button, Loading, Notice, Segmented, Switch } from './core'
 import { Modal, useOverlay } from './overlay'
 
 const NETWORKS: [string, string, string] = ['сеть', 'сети', 'сетей']
@@ -32,6 +32,8 @@ export function placeText(i: IPInfo) {
   return [i.city, i.city && i.region && i.region !== i.city ? i.region : '', i.countryName].filter(Boolean).join(', ')
 }
 
+const DOUBT = 'Город приблизительный: две базы не подтверждают друг друга'
+
 /** The owner and place under a rule in a list. */
 export function OwnerLine({ info }: { info?: IPInfo }) {
   if (!info || info.notIp || (!info.asn && !info.country)) return null
@@ -45,7 +47,12 @@ export function OwnerLine({ info }: { info?: IPInfo }) {
           <span className="ip-asn">AS{info.asn}</span> {info.org}
         </span>
       ) : null}
-      {place && <span className="ip-place">{place}</span>}
+      {place && (
+        <span className="ip-place" title={info.doubt && info.city ? DOUBT : undefined}>
+          {info.doubt && info.city ? '≈ ' : ''}
+          {place}
+        </span>
+      )}
     </span>
   )
 }
@@ -110,7 +117,10 @@ export function NetworkFacts({ info, addTo, here }: { info: IPInfo; addTo?: { na
         {(info.city || info.region) && (
           <>
             <dt>Город</dt>
-            <dd>{[info.city, info.region].filter(Boolean).join(', ')}</dd>
+            <dd>
+              {[info.city, info.region].filter(Boolean).join(', ')}
+              {info.doubt && info.city && <span className="small muted ip-doubt">{DOUBT}</span>}
+            </dd>
           </>
         )}
       </dl>
@@ -199,15 +209,23 @@ function ASNetworks({ asn, org, addTo }: { asn: number; org?: string; addTo?: { 
   )
 }
 
-/** The credit the DB-IP licence asks for. */
-export function Attribution() {
+/** The credits the licences of the databases ask for. */
+export function Attribution({ credits }: { credits?: IPInfoStatus['credits'] }) {
+  const st = useAsync(async () => credits ?? (await api.get<IPInfoStatus>('ipinfo')).credits, [credits])
+  const list = credits ?? st.data ?? []
+  if (!list.length) return null
   return (
     <p className="small muted">
       Данные:{' '}
-      <a href="https://db-ip.com" target="_blank" rel="noopener noreferrer">
-        IP Geolocation by DB-IP
-      </a>
-      , приблизительные.
+      {list.map((c, i) => (
+        <Fragment key={c.url}>
+          {i > 0 && ', '}
+          <a href={c.url} target="_blank" rel="noopener noreferrer">
+            {c.text}
+          </a>
+        </Fragment>
+      ))}
+      . Места приблизительные.
     </p>
   )
 }
@@ -295,13 +313,34 @@ function ShareList({ title, total, rows, rest, label }: { title: string; total: 
 
 // ---- settings ----------------------------------------------------------------
 
-const BASE_LABEL: Record<string, string> = { asn: 'Владельцы сетей', country: 'Страны', city: 'Города и страны' }
+const BASE_LABEL: Record<string, string> = {
+  asn: 'Владельцы: DB-IP',
+  country: 'Страны: DB-IP',
+  city: 'Города: DB-IP',
+  geolite4: 'Города: GeoLite2, IPv4',
+  geolite6: 'Города: GeoLite2, IPv6',
+  geoasn: 'Владельцы: GeoLite2',
+  bgpasn: 'Владельцы: маршруты BGP',
+}
+
+type Depth = 'country' | 'city' | 'precise'
+
+const DEPTHS: { value: Depth; label: string; text: string }[] = [
+  { value: 'country', label: 'Страны', text: 'Владелец сети и страна. На сервере около 20 МБ.' },
+  { value: 'city', label: 'Города', text: 'База городов DB-IP. Скачать 60 МБ, на сервере около 135 МБ.' },
+  {
+    value: 'precise',
+    label: 'Города точнее',
+    text: 'К DB-IP добавляются GeoLite2 и владельцы по маршрутам BGP. Скачать ещё 67 МБ, на сервере около 200 МБ. Город верен чаще: в пределах 25 км 67% вместо 58%, у адресов России и соседей 78% вместо 74%, у дата-центров 72% вместо 68% (проверено на 14 600 устройствах RIPE Atlas). Знак ≈ стоит там, где базы расходятся.',
+  },
+]
 
 const MONTHS = ['январь', 'февраль', 'март', 'апрель', 'май', 'июнь', 'июль', 'август', 'сентябрь', 'октябрь', 'ноябрь', 'декабрь']
 
 function monthText(m: string) {
-  const [y, mm] = m.split('-')
+  const [y, mm, dd] = m.split('-')
   const i = Number(mm) - 1
+  if (dd) return `${dd}.${mm}.${y}`
   return MONTHS[i] ? `${MONTHS[i]} ${y}` : m
 }
 
@@ -312,10 +351,11 @@ export function IPInfoPanel() {
   const [busy, setBusy] = useState(false)
   useInterval(() => void st.reload(), st.data?.updating ? 2000 : 60_000)
   const d = st.data
-  const save = async (next: { enabled: boolean; cities: boolean }) => {
+  const depth: Depth = d?.precise ? 'precise' : d?.cities ? 'city' : 'country'
+  const save = async (enabled: boolean, to: Depth) => {
     setBusy(true)
     try {
-      st.setData(await api.put<IPInfoStatus>('ipinfo', next))
+      st.setData(await api.put<IPInfoStatus>('ipinfo', { enabled, cities: to !== 'country', precise: to === 'precise' }))
     } catch (e) {
       toast(errorText(e), 'error')
     } finally {
@@ -344,15 +384,11 @@ export function IPInfoPanel() {
           <Loading />
         ) : (
           <>
-            <Switch checked={d.enabled} onChange={(v) => void save({ enabled: v, cities: d.cities })} label="Показывать сведения" disabled={busy} />
+            <Switch checked={d.enabled} onChange={(v) => void save(v, depth)} label="Показывать сведения" disabled={busy} />
             {d.enabled && (
               <div className="stack-s">
-                <Switch checked={d.cities} onChange={(v) => void save({ enabled: true, cities: v })} label="С городами" disabled={busy} />
-                <p className="small muted">
-                  {d.cities
-                    ? 'База городов: около 60 МБ для скачивания, на сервере около 130 МБ.'
-                    : 'Без городов базы занимают около 20 МБ. С городами ещё около 130 МБ.'}
-                </p>
+                <Segmented value={depth} options={DEPTHS} onChange={(v) => void save(true, v)} label="Подробность" />
+                <p className="small muted">{DEPTHS.find((x) => x.value === depth)?.text}</p>
               </div>
             )}
             {d.enabled && (
@@ -363,20 +399,20 @@ export function IPInfoPanel() {
                       <Fragment key={b.kind}>
                         <dt>{BASE_LABEL[b.kind]}</dt>
                         <dd title={`собрана ${dateTime(b.built)}`}>
-                          {monthText(b.month.slice(0, 7))}, {fmtBytes(b.size)}
+                          {monthText(b.month)}, {fmtBytes(b.size)}
                         </dd>
                       </Fragment>
                     ))}
                   </dl>
                 )}
                 {d.updating ? (
-                  <Loading>Скачиваю базы DB-IP…</Loading>
+                  <Loading>Скачиваю базы…</Loading>
                 ) : d.error ? (
                   <Notice tone="error">Не удалось скачать: {d.error}. Панель попробует снова через несколько часов.</Notice>
                 ) : null}
                 <div className="spread">
                   <span className="small muted">
-                    Новые базы выходят в начале месяца, панель забирает их сама
+                    {d.precise ? 'DB-IP выходит раз в месяц, остальные дважды в неделю' : 'Новые базы выходят в начале месяца'}, панель забирает их сама
                     {d.checkedAt ? `, последняя проверка ${relTime(d.checkedAt)}` : ''}.
                   </span>
                   <Button size="sm" variant="ghost" icon={<IconRefresh size={15} />} disabled={d.updating} onClick={() => void update()}>
@@ -385,7 +421,7 @@ export function IPInfoPanel() {
                 </div>
               </>
             )}
-            <Attribution />
+            <Attribution credits={d.credits} />
           </>
         )}
       </div>
