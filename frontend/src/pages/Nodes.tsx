@@ -110,7 +110,7 @@ function NodeRow({ n, version }: { n: NodeView; version: string }) {
             {n.info.agent && n.info.agent !== version && <span className="tag tag-muted node-old">агент {n.info.agent}</span>}
           </div>
           <div className="small muted truncate">
-            {n.online ? 'на связи' : `нет связи ${relTime(n.lastSeen)}`}
+            {n.attack ? <span className="rep-listed">похоже на атаку</span> : n.online ? 'на связи' : `нет связи ${relTime(n.lastSeen)}`}
             {n.ip && <span className="mono"> · {n.ip}</span>}
             {n.info.os && ` · ${n.info.os}`}
           </div>

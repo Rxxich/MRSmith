@@ -114,6 +114,8 @@ type Service struct {
 	mu       sync.RWMutex
 	dbs      map[Kind]*db
 	dir2     *directory // ASN numbers and organisations, built on demand
+	homeMu   sync.Mutex // guards ru and keeps its builders one at a time
+	ru       *russian
 	updating bool
 	lastErr  string
 	checked  time.Time

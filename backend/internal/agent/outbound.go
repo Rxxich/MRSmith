@@ -45,7 +45,7 @@ type outbound struct {
 	mu     sync.Mutex
 	from   time.Time
 	at     time.Time
-	seen   map[outConn]struct{}
+	seen   map[outConn]int // second of the window it was last open
 	done   []nodeproto.OutWindow
 	skip   map[netip.Addr]bool
 	skipAt time.Time
@@ -105,14 +105,14 @@ func (o *outbound) look(ctx context.Context) time.Duration {
 				o.done = slices.Clone(o.done[over:])
 			}
 		}
-		o.from, o.seen = from, map[outConn]struct{}{}
+		o.from, o.seen = from, map[outConn]int{}
 	}
 	o.at = now
 	for _, c := range conns {
-		if len(o.seen) >= maxOutSeen {
-			break
+		if _, ok := o.seen[c]; !ok && len(o.seen) >= maxOutSeen {
+			continue
 		}
-		o.seen[c] = struct{}{}
+		o.seen[c] = nodeproto.SecOf(o.from, now)
 	}
 	return took
 }
@@ -124,16 +124,18 @@ func (o *outbound) window() *nodeproto.OutWindow {
 	}
 	type sum struct {
 		n     int
+		last  int
 		ports map[uint16]int
 	}
 	by := map[netip.Addr]*sum{}
-	for c := range o.seen {
+	for c, sec := range o.seen {
 		s := by[c.peer.Addr()]
 		if s == nil {
 			s = &sum{ports: map[uint16]int{}}
 			by[c.peer.Addr()] = s
 		}
 		s.n++
+		s.last = max(s.last, sec)
 		s.ports[c.peer.Port()]++
 	}
 	w := &nodeproto.OutWindow{From: o.from, At: o.at, Peers: make([]nodeproto.OutPeer, 0, len(by))}
@@ -144,7 +146,7 @@ func (o *outbound) window() *nodeproto.OutWindow {
 				p, best = port, n
 			}
 		}
-		w.Peers = append(w.Peers, nodeproto.OutPeer{IP: ip.String(), Port: int(p), N: s.n})
+		w.Peers = append(w.Peers, nodeproto.OutPeer{IP: ip.String(), Port: int(p), N: s.n, S: s.last})
 	}
 	slices.SortFunc(w.Peers, func(a, b nodeproto.OutPeer) int {
 		if a.N != b.N {

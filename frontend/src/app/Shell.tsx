@@ -18,6 +18,7 @@ import {
   IconShieldCheck,
 } from '@tabler/icons-react'
 import { Notice } from '../ui/core'
+import { useRussian } from '../lib/russian'
 import { useAuth } from './auth'
 
 export function AnvilMark({ size = 26 }: { size?: number }) {
@@ -55,6 +56,7 @@ export function Shell() {
   const { me, logout } = useAuth()
   const infra = useLocation().pathname.startsWith('/infra')
   const NAV = infra ? INFRA_NAV : RULES_NAV
+  const russian = (useRussian()?.report?.conns || 0) > 0
   return (
     <div className="shell">
       <aside className="sidebar">
@@ -72,6 +74,7 @@ export function Shell() {
           <Link to="/infra/nodes" aria-current={infra ? 'true' : undefined} title="Менеджер серверов: ноды с агентом MRSmith">
             <IconServer2 size={16} stroke={1.8} aria-hidden />
             <span>Менеджер</span>
+            {!infra && russian && <i className="nav-alert" role="img" aria-label="Клиенты ходили на российские адреса" title="Клиенты ходили на российские адреса" />}
           </Link>
         </nav>
         <nav className="nav" aria-label="Разделы">
@@ -79,6 +82,9 @@ export function Shell() {
             <NavLink key={to} to={to} end={end} title={label} viewTransition>
               <Icon size={18} stroke={1.7} aria-hidden />
               <span>{label}</span>
+              {to === '/infra/xray' && russian && (
+                <i className="nav-alert" role="img" aria-label="Клиенты ходили на российские адреса" title="Клиенты ходили на российские адреса" />
+              )}
             </NavLink>
           ))}
         </nav>

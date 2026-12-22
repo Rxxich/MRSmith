@@ -246,6 +246,16 @@ func serve() error {
 	}
 	if tg != nil {
 		certSvc.Notify = tg.Enqueue
+		nodeSvc.OnAttack = func(n nodes.AttackNotice) {
+			if prefs.Load(db).AttacksOff {
+				return
+			}
+			a := n.Attack
+			tg.Enqueue(notify.AttackMessage(notify.Attack{
+				Node: n.Name, Kinds: a.Kinds, Start: a.Start, End: a.End,
+				RxPps: a.RxPps, RxBps: a.RxBps, Dropped: a.Dropped, Full: a.Full,
+			}))
+		}
 	}
 	if cfg.ACMEDirectory != "" {
 		log.Warn("сертификаты выпускает не Let's Encrypt, а тестовый центр", "directory", cfg.ACMEDirectory)

@@ -30,6 +30,17 @@ func readUint(path string) uint64 {
 	return n
 }
 
+// parsePairs reads "name value" lines, as in /proc/net/snmp6.
+func parsePairs(b []byte) map[string]int64 {
+	out := map[string]int64{}
+	for line := range strings.Lines(string(b)) {
+		if f := strings.Fields(line); len(f) == 2 {
+			out[f[0]], _ = strconv.ParseInt(f[1], 10, 64)
+		}
+	}
+	return out
+}
+
 // Collector takes samples; it keeps the previous counters for rates.
 type Collector struct {
 	prev counters
@@ -44,6 +55,11 @@ func (c *Collector) snapshot(now time.Time) counters {
 	ext := parseProtoTable(bytes.NewReader(readProc("/proc/net/netstat")))["TcpExt"]
 	cur.synCookies = ext["SyncookiesSent"]
 	cur.listenDrops = ext["ListenDrops"]
+	snmp := parseProtoTable(bytes.NewReader(readProc("/proc/net/snmp")))
+	snmp6 := parsePairs(readProc("/proc/net/snmp6"))
+	cur.accepted = uint64(max(0, snmp["Tcp"]["PassiveOpens"]))
+	cur.udpClosed = uint64(max(0, snmp["Udp"]["NoPorts"]+snmp6["Udp6NoPorts"]))
+	cur.udpIn = uint64(max(0, snmp["Udp"]["InDatagrams"]+snmp6["Udp6InDatagrams"])) + cur.udpClosed
 	return cur
 }
 

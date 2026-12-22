@@ -22,6 +22,17 @@ type XrayQuery struct {
 	IP       string
 	Host     string
 	Limit    int
+	// Ru says why a destination is Russian ("": it is not); nil: nobody
+	// asks. OnlyRu keeps only such destinations.
+	Ru     func(host string) string
+	OnlyRu bool
+}
+
+// byDest: the filter picks destinations, so connections are counted by them.
+func (q *XrayQuery) byDest() bool { return q.Host != "" || q.OnlyRu }
+
+func (q *XrayQuery) destOK(host string) bool {
+	return (q.Host == "" || hostMatch(host, q.Host)) && (!q.OnlyRu || q.Ru != nil && q.Ru(host) != "")
 }
 
 // windowLen is how long one agent summary covers.
@@ -34,10 +45,12 @@ type Point struct {
 }
 
 type UserRow struct {
-	User  string    `json:"user"`
-	Conns int       `json:"conns"`
-	IPs   int       `json:"ips"`
-	Hosts int       `json:"hosts"`
+	User  string `json:"user"`
+	Conns int    `json:"conns"`
+	IPs   int    `json:"ips"`
+	Hosts int    `json:"hosts"`
+	// Ru counts the connections to Russian addresses that went through.
+	Ru    int       `json:"ru,omitempty"`
 	Nodes []string  `json:"nodes"`
 	First time.Time `json:"first"`
 	Last  time.Time `json:"last"`
@@ -75,7 +88,7 @@ func hostMatch(host, q string) bool {
 }
 
 type userAcc struct {
-	conns       int
+	conns, ru   int
 	ips, hosts  map[string]bool
 	nodes       map[string]bool
 	first, last time.Time
@@ -129,7 +142,7 @@ func (s *Store) eachXray(from, to time.Time, node string, fn func(node string, s
 // matcher tells which users of a window fit the filter: the log ties an
 // address or a site to a user, not to each other.
 func (q *XrayQuery) matcher(w *nodeproto.XrayWindow) func(string) bool {
-	if q.User == "" && q.IP == "" && q.Host == "" {
+	if q.User == "" && q.IP == "" && !q.byDest() {
 		return func(string) bool { return true }
 	}
 	set := map[string]bool{}
@@ -138,10 +151,10 @@ func (q *XrayQuery) matcher(w *nodeproto.XrayWindow) func(string) bool {
 			set[c.User] = true
 		}
 	}
-	if q.Host != "" {
+	if q.byDest() {
 		hs := map[string]bool{}
 		for _, dst := range w.Dests {
-			if set[dst.User] && hostMatch(dst.Host, q.Host) {
+			if set[dst.User] && q.destOK(dst.Host) {
 				hs[dst.User] = true
 			}
 		}
@@ -180,22 +193,23 @@ func (s *Store) QueryXray(q XrayQuery) (*XrayReport, error) {
 				continue
 			}
 			winUsers[c.User] = true
+			last := nodeproto.LastIn(start, c.S, at)
 			u := users[c.User]
 			if u == nil {
-				u = &userAcc{ips: map[string]bool{}, hosts: map[string]bool{}, nodes: map[string]bool{}, first: at}
+				u = &userAcc{ips: map[string]bool{}, hosts: map[string]bool{}, nodes: map[string]bool{}, first: last}
 				users[c.User] = u
 			}
-			if q.Host == "" {
+			if !q.byDest() {
 				u.conns += c.N
 				rep.Conns += c.N
 				pt.Conns += c.N
 			}
 			u.ips[c.IP], u.nodes[node] = true, true
-			if at.After(u.last) {
-				u.last = at
+			if last.After(u.last) {
+				u.last = last
 			}
-			if at.Before(u.first) {
-				u.first = at
+			if last.Before(u.first) {
+				u.first = last
 			}
 			ip := ips[c.IP]
 			if ip == nil {
@@ -204,12 +218,12 @@ func (s *Store) QueryXray(q XrayQuery) (*XrayReport, error) {
 			}
 			ip.conns += c.N
 			ip.users[c.User], ip.nodes[node] = true, true
-			if at.After(ip.last) {
-				ip.last = at
+			if last.After(ip.last) {
+				ip.last = last
 			}
 		}
 		for _, dst := range w.Dests {
-			if !match(dst.User) || (q.Host != "" && !hostMatch(dst.Host, q.Host)) {
+			if !match(dst.User) || !q.destOK(dst.Host) {
 				continue
 			}
 			u := users[dst.User]
@@ -217,7 +231,10 @@ func (s *Store) QueryXray(q XrayQuery) (*XrayReport, error) {
 				continue
 			}
 			u.hosts[dst.Host] = true
-			if q.Host != "" {
+			if q.Ru != nil && !Blocked(dst.Out) && q.Ru(dst.Host) != "" {
+				u.ru += dst.N
+			}
+			if q.byDest() {
 				u.conns += dst.N
 				rep.Conns += dst.N
 				pt.Conns += dst.N
@@ -227,7 +244,7 @@ func (s *Store) QueryXray(q XrayQuery) (*XrayReport, error) {
 			allUsers[u] = true
 		}
 		pt.Users += len(winUsers)
-		if q.User == "" && q.Host == "" {
+		if q.User == "" && !q.byDest() {
 			for _, r := range w.Rejects {
 				if q.IP != "" && r.IP != q.IP {
 					continue
@@ -240,8 +257,8 @@ func (s *Store) QueryXray(q XrayQuery) (*XrayReport, error) {
 				}
 				ra.conns += r.N
 				ra.nodes[node] = true
-				if at.After(ra.last) {
-					ra.last = at
+				if last := nodeproto.LastIn(start, r.S, at); last.After(ra.last) {
+					ra.last = last
 				}
 			}
 		}
@@ -261,7 +278,7 @@ func (s *Store) QueryXray(q XrayQuery) (*XrayReport, error) {
 		if u.conns == 0 && len(u.hosts) == 0 {
 			continue
 		}
-		rep.TopUsers = append(rep.TopUsers, UserRow{User: name, Conns: u.conns, IPs: len(u.ips), Hosts: len(u.hosts), Nodes: keys(u.nodes), First: u.first, Last: u.last})
+		rep.TopUsers = append(rep.TopUsers, UserRow{User: name, Conns: u.conns, IPs: len(u.ips), Hosts: len(u.hosts), Ru: u.ru, Nodes: keys(u.nodes), First: u.first, Last: u.last})
 	}
 	sort.Slice(rep.TopUsers, func(i, j int) bool { return rep.TopUsers[i].Conns > rep.TopUsers[j].Conns })
 	for addr, a := range ips {
@@ -318,12 +335,12 @@ func sortLines(l []ErrorLine) {
 // reject set) in the windows that overlap [from, to].
 func (s *Store) EachXrayConn(from, to time.Time, node string, fn func(node string, at time.Time, c nodeproto.XrayConn, reject bool)) error {
 	return s.eachXray(from, to, node, func(n string, start, _ time.Time, w *nodeproto.XrayWindow) {
-		at := start.Add(windowLen)
+		end := start.Add(windowLen)
 		for _, c := range w.Conns {
-			fn(n, at, c, false)
+			fn(n, nodeproto.LastIn(start, c.S, end), c, false)
 		}
 		for _, c := range w.Rejects {
-			fn(n, at, c, true)
+			fn(n, nodeproto.LastIn(start, c.S, end), c, true)
 		}
 	})
 }

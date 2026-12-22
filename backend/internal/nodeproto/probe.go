@@ -13,6 +13,12 @@ type ProbeSpec struct {
 	Network bool `json:"network,omitempty"`
 	// ConntrackPeak is the most connections the panel has seen on the node.
 	ConntrackPeak int `json:"conntrackPeak,omitempty"`
+	// Sites opens well-known sites and measures downloads (up to
+	// SitesTraffic); Region asks which country the address belongs to.
+	Sites  bool `json:"sites,omitempty"`
+	Region bool `json:"region,omitempty"`
+	// Only leaves the server itself out.
+	Only bool `json:"only,omitempty"`
 }
 
 // ProbeTraffic bounds the traffic of one check, both directions together.

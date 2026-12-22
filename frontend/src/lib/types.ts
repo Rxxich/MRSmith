@@ -301,6 +301,7 @@ export interface Integrations {
   githubProxy: ProxyInfo | null
   telegram: { enabled: boolean; chats: number; proxy: ProxyInfo | null }
   notifyErrors: boolean
+  notifyAttacks: boolean
 }
 
 export interface AuditCandidate {
@@ -689,6 +690,47 @@ export interface Probe {
   }
 }
 
+/** How well-known sites open from the server; times in milliseconds. */
+export interface SitesCheck {
+  at: string
+  sites: SiteResult[]
+  speeds?: { id: string; name: string; bps?: number; rttMs?: number; error?: string }[]
+}
+
+export interface SiteResult {
+  id: string
+  name: string
+  group: string
+  state: 'ok' | 'refused' | 'down'
+  dnsMs?: number
+  connMs?: number
+  worstMs?: number
+  tlsMs?: number
+  firstMs?: number
+  tries?: number
+  lost?: number
+  status?: number
+  note?: string
+}
+
+/** Which country the sources take the server's address for. */
+export interface RegionCheck {
+  at: string
+  ipv4?: string
+  ipv6?: string
+  list: RegionItem[]
+}
+
+export interface RegionItem {
+  id: string
+  name: string
+  base?: boolean
+  v4?: string
+  v6?: string
+  note?: string
+  bad?: boolean
+}
+
 export interface SSHStatus {
   hardened?: boolean
   foreign?: boolean
@@ -720,6 +762,10 @@ export interface SystemStatus {
   probe?: Probe
   /** The last check made before the optimization. */
   before?: Probe
+  /** The agent can check sites and the region. */
+  checks?: boolean
+  sites?: SitesCheck
+  region?: RegionCheck
   ssh?: SSHStatus
   updates?: 'agent' | 'os'
   rebootRequired?: boolean
@@ -910,7 +956,7 @@ export interface GuardPage {
   settings: GuardSettings
   lists: BlockList[]
   updating: boolean
-  nodes: { id: string; name: string; online: boolean; mode: NodeMode; protect: boolean; guard?: GuardStatus; crowdsec?: CrowdSecStatus }[]
+  nodes: { id: string; name: string; online: boolean; mode: NodeMode; protect: boolean; guard?: GuardStatus; want?: string; crowdsec?: CrowdSecStatus }[]
   version: string
   panelIps: string[]
   features: string[]
@@ -945,6 +991,10 @@ export interface NodeMetrics {
   tcpEstab: number
   synCookies: number
   listenDrops: number
+  /** Accepted TCP connections; datagrams received, and those to closed ports. */
+  newConns?: number
+  udpIn?: number
+  udpClosed?: number
   /** Packets per second the nftables guard dropped, by counter name. */
   guard?: Record<string, number>
   /** What the node's nginx served: requests a second (refused too) and open connections. */
@@ -962,6 +1012,21 @@ export interface NodeMetrics {
   ifaces?: Record<string, { rx: number; tx: number }>
 }
 
+/** An attack the panel saw in the samples of a node; peaks a second, bytes for rxBps. */
+export interface NodeAttack {
+  start: string
+  end?: string
+  kinds: string[]
+  rxPps: number
+  rxBps: number
+  dropped: number
+  /** Percent. */
+  conntrack: number
+  cpu: number
+  /** The whole measured channel was taken. */
+  full?: boolean
+}
+
 export interface NodeView {
   id: string
   name: string
@@ -971,6 +1036,8 @@ export interface NodeView {
   online: boolean
   info: NodeInfo
   latest?: NodeMetrics
+  /** The attack going on now. */
+  attack?: NodeAttack
   protect?: boolean
   /** A name the panel pointed at the node (A record), and the address. */
   domain?: string
@@ -1126,9 +1193,34 @@ export interface XrayUserRow {
   conns: number
   ips: number
   hosts: number
+  /** Connections to Russian addresses that went through. */
+  ru?: number
   nodes: string[]
   first: string
   last: string
+}
+
+/** Why a destination is Russian: its zone, the list of domains, the owner's network, the place. */
+export type RuWhy = 'zone' | 'list' | 'as' | 'geo'
+
+export interface RuReport {
+  last?: string
+  conns: number
+  users: number
+  sites: number
+  ips: number
+  nodes: string[]
+  top: { name: string; title?: string; why: RuWhy; conns: number }[]
+}
+
+export interface RuWatch {
+  on: boolean
+  /** The IP databases are there: networks are recognised too. */
+  owners: boolean
+  domains: number
+  own: boolean
+  skipped?: string[]
+  report?: RuReport
 }
 
 export interface AddrInfo {
@@ -1155,6 +1247,9 @@ export interface DestRow extends AddrInfo {
   first: string
   last: string
   spark: number[]
+  ru?: RuWhy
+  /** Connections to its Russian addresses that Xray did not block. */
+  ruConns?: number
 }
 
 export interface DestReport {
@@ -1172,6 +1267,7 @@ export interface DestPart extends AddrInfo {
   users?: number
   ports?: number[]
   last: string
+  ru?: RuWhy
 }
 
 export interface DestDetail {

@@ -82,6 +82,8 @@ type View struct {
 	DomainIP  string             `json:"domainIp,omitempty"`
 	// Spark is the last hour in short, for the list of nodes.
 	Spark *Spark `json:"spark,omitempty"`
+	// Attack is the one going on now.
+	Attack *Attack `json:"attack,omitempty"`
 }
 
 // Spark holds an average a minute for the last hour, oldest first.
@@ -106,6 +108,7 @@ type live struct {
 	lastAt    time.Time // the newest sample, to drop repeats
 	infoDirty bool
 	link      link
+	watch     watch
 }
 
 type Service struct {
@@ -121,6 +124,8 @@ type Service struct {
 	live   map[string]*live
 	// unban: addresses to lift on a node, until its agent says it did.
 	unban map[string]map[string]time.Time
+	// OnAttack hears of attacks that begin and end (nil: nobody).
+	OnAttack func(AttackNotice)
 }
 
 func New(db *store.DB, box *secret.Box, log *slog.Logger) (*Service, error) {
@@ -131,7 +136,9 @@ func New(db *store.DB, box *secret.Box, log *slog.Logger) (*Service, error) {
 	}
 	for _, n := range list {
 		s.byHash[n.TokenHash] = n.ID
-		s.live[n.ID] = &live{lastSeen: n.LastSeen, ip: n.LastIP, saved: n.LastSeen}
+		l := &live{lastSeen: n.LastSeen, ip: n.LastIP, saved: n.LastSeen}
+		s.resumeAttack(n.ID, l)
+		s.live[n.ID] = l
 	}
 	return s, nil
 }
@@ -343,6 +350,8 @@ func cleanInfo(in nodeproto.Info) nodeproto.Info {
 				pr.Net.Error = clip(pr.Net.Error, 200)
 			}
 		}
+		cleanSites(sy.Sites)
+		cleanRegion(sy.Region)
 		if m := sy.Memory; m != nil {
 			if len(m.Top) > 8 {
 				m.Top = m.Top[:8]
@@ -363,6 +372,34 @@ func cleanInfo(in nodeproto.Info) nodeproto.Info {
 		}
 	}
 	return in
+}
+
+func cleanSites(c *nodeproto.SitesCheck) {
+	if c == nil {
+		return
+	}
+	c.Sites, c.Speeds = c.Sites[:min(len(c.Sites), 60)], c.Speeds[:min(len(c.Speeds), 12)]
+	for i := range c.Sites {
+		s := &c.Sites[i]
+		s.ID, s.Name, s.Group, s.State, s.Note = clip(s.ID, 40), clip(s.Name, 60), clip(s.Group, 60), clip(s.State, 20), clip(s.Note, 200)
+	}
+	for i := range c.Speeds {
+		s := &c.Speeds[i]
+		s.ID, s.Name, s.Error = clip(s.ID, 40), clip(s.Name, 60), clip(s.Error, 200)
+	}
+}
+
+func cleanRegion(c *nodeproto.RegionCheck) {
+	if c == nil {
+		return
+	}
+	c.IPv4, c.IPv6 = clip(c.IPv4, 45), clip(c.IPv6, 45)
+	c.List = c.List[:min(len(c.List), 60)]
+	for i := range c.List {
+		r := &c.List[i]
+		r.ID, r.Name, r.Note = clip(r.ID, 40), clip(r.Name, 60), clip(r.Note, 200)
+		r.V4, r.V6 = nodeproto.CountryCode(r.V4), nodeproto.CountryCode(r.V6)
+	}
 }
 
 func cleanPorts(in []int) []int {
@@ -411,6 +448,12 @@ func (s *Service) Sync(id string, req nodeproto.SyncRequest, ip string) (*nodepr
 	}
 	info := cleanInfo(req.Info)
 	now := s.now()
+	busy := s.working(id)
+	channel := 0.0
+	if sy := info.System; sy != nil && sy.Probe != nil && sy.Probe.Net != nil && !sy.Probe.Net.Capped {
+		channel = sy.Probe.Net.Down / 8
+	}
+	var began, ended *Attack
 
 	s.mu.Lock()
 	l := s.live[id]
@@ -428,7 +471,21 @@ func (s *Service) Sync(id string, req nodeproto.SyncRequest, ip string) (*nodepr
 		}
 		saneMetrics(&m)
 		pts = append(pts, l.add(m)...)
+		b, e := l.watch.add(m, busy, channel)
+		if b != nil && (l.watch.told.IsZero() || m.At.Sub(l.watch.told) >= attackNotice) {
+			b.Told, l.watch.told = true, m.At
+		}
+		if b != nil {
+			began = b
+		}
+		if e != nil {
+			ended = e
+			if began != nil && began.Start.Equal(e.Start) {
+				began = nil // came and went within one report
+			}
+		}
 	}
+	began, ended = began.copy(), ended.copy()
 	l.trim(now)
 	l.link.sync = false
 	interval := SyncInterval
@@ -444,7 +501,9 @@ func (s *Service) Sync(id string, req nodeproto.SyncRequest, ip string) (*nodepr
 
 	// The record on disk changes when the node changes, and now and then
 	// to keep LastSeen roughly right across restarts.
+	name := id
 	_, err := store.Modify(s.db, store.Nodes, id, func(n *Node) error {
+		name = n.Name
 		if reflect.DeepEqual(n.Info, info) && n.LastIP == ip && !persist {
 			return errUnchanged
 		}
@@ -457,6 +516,7 @@ func (s *Service) Sync(id string, req nodeproto.SyncRequest, ip string) (*nodepr
 		}
 		return nil, err
 	}
+	s.attackNews(id, name, began, ended)
 	res := &nodeproto.SyncResponse{Interval: int(interval / time.Second)}
 	if info.Mode == nodeproto.ModeManage {
 		res.Job = s.jobForAgent(id, req.Job)
@@ -533,6 +593,9 @@ func Average(ms []nodeproto.Metrics) nodeproto.Metrics {
 		a.TxPps += m.TxPps / n
 		a.SynCookies += m.SynCookies / n
 		a.ListenDrops += m.ListenDrops / n
+		a.NewConns += m.NewConns / n
+		a.UDPIn += m.UDPIn / n
+		a.UDPClosed += m.UDPClosed / n
 		memUsed += float64(m.MemUsed) / n
 		swapUsed += float64(m.SwapUsed) / n
 		diskUsed += float64(m.DiskUsed) / n
@@ -567,6 +630,7 @@ func Average(ms []nodeproto.Metrics) nodeproto.Metrics {
 	a.RxBps, a.TxBps, a.RxPps, a.TxPps = math.Round(a.RxBps), math.Round(a.TxBps), math.Round(a.RxPps), math.Round(a.TxPps)
 	r2 := func(v float64) float64 { return math.Round(v*100) / 100 }
 	a.CPU, a.SynCookies, a.ListenDrops = r2(a.CPU), r2(a.SynCookies), r2(a.ListenDrops)
+	a.NewConns, a.UDPIn, a.UDPClosed = r1(a.NewConns), r1(a.UDPIn), r1(a.UDPClosed)
 	for i := range a.Load {
 		a.Load[i] = r2(a.Load[i])
 	}
@@ -587,6 +651,7 @@ func (s *Service) view(n Node) View {
 			m := l.recent[len(l.recent)-1]
 			v.Latest = &m
 		}
+		v.Attack = l.watch.cur.copy()
 	}
 	s.mu.Unlock()
 	v.Online = !v.LastSeen.IsZero() && s.now().Sub(v.LastSeen) < offlineAfter
@@ -851,6 +916,7 @@ func (s *Service) Delete(id string) error {
 	s.mu.Unlock()
 	s.forgetJobs(id)
 	s.forgetHistory(id)
+	_ = s.db.Delete(store.Meta, attackKey(id))
 	s.log.Info("node deleted", "node", id, "name", n.Name)
 	return nil
 }

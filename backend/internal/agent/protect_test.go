@@ -304,3 +304,38 @@ func TestOpenPorts(t *testing.T) {
 		t.Fatalf("sticky port gone: %v", open)
 	}
 }
+
+func TestRenderFlood(t *testing.T) {
+	sp := testSpec()
+	if conf := renderGuard(sp, []int{22}, []int{443}); strings.Contains(conf, "chain early") || strings.Contains(conf, "c_udpflood") {
+		t.Fatalf("flood rules without the feature:\n%s", conf)
+	}
+	sp.Features = append(sp.Features, nodeproto.FeatFlood)
+	conf := renderGuard(sp, []int{22}, []int{443})
+	early, input, _ := strings.Cut(conf, "chain input {")
+	for _, want := range []string{
+		"type filter hook prerouting priority -300; policy accept;",
+		"tcp flags & (fin|syn|rst|ack) == syn jump early_syn",
+		"ip saddr @wl4 return", "ip saddr @ban4 counter name c_ban drop", "jump blocklists",
+		"counter c_stray {}", "counter c_reflect {}", "counter c_udpflood {}",
+	} {
+		if !strings.Contains(early, want) {
+			t.Errorf("no %q before the input chain", want)
+		}
+	}
+	est := strings.Index(input, "ct state established,related accept")
+	wl := strings.Index(input, "ip6 saddr @wl6 accept")
+	for _, want := range []string{"counter name c_reflect drop", "counter name c_udpflood drop", "counter name c_stray drop"} {
+		// What the node waits for and trusts never meets these limits.
+		if i := strings.Index(input, want); i < est || i < wl {
+			t.Errorf("%q at %d, established at %d, whitelist at %d", want, i, est, wl)
+		}
+	}
+	// For a check by nft itself: MRSMITH_GUARD_OUT=/tmp/g.nft go test -run RenderFlood
+	if out := os.Getenv("MRSMITH_GUARD_OUT"); out != "" {
+		sp.Features, sp.ConnLimit = nodeproto.GuardFeatures, 1000
+		if err := os.WriteFile(out, []byte(renderGuard(sp, []int{22}, []int{80, 443})), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

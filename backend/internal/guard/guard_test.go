@@ -176,3 +176,23 @@ func itoa(i int) string {
 	}
 	return itoa(i/10) + string(rune('0'+i%10))
 }
+
+// An agent that does not know a feature gets the profile without it, under
+// a version of its own; the saved settings stay.
+func TestSpecForOldAgent(t *testing.T) {
+	s := newService(t)
+	full, err := s.Spec()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, err := s.Spec(nodeproto.FeatFlood)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(full.Features, nodeproto.FeatFlood) || slices.Contains(old.Features, nodeproto.FeatFlood) || len(old.Features) != len(full.Features)-1 {
+		t.Fatalf("full %v, old %v", full.Features, old.Features)
+	}
+	if full.Version == old.Version || !slices.Contains(s.Settings().Features, nodeproto.FeatFlood) {
+		t.Fatalf("versions %s and %s, settings %v", full.Version, old.Version, s.Settings().Features)
+	}
+}

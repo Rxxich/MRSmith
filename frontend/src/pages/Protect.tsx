@@ -15,6 +15,11 @@ const FEATURES: { id: string; title: string; hint: (s: GuardSettings) => string 
   { id: 'ssh', title: 'Защита SSH от перебора', hint: (s) => `больше ${s.sshRate} подключений в минуту с IP — сначала drop, потом бан` },
   { id: 'syn', title: 'Лимит SYN-флуда с одного IP', hint: (s) => `${s.synRate} новых соединений в секунду с адреса, лишнее отбрасывается без бана` },
   { id: 'icmp', title: 'Лимит пинга', hint: () => 'не больше 10 ICMP echo в секунду с адреса' },
+  {
+    id: 'flood',
+    title: 'Защита от флуда',
+    hint: () => 'отбрасывает лавину UDP и TCP вне соединений, а забаненные адреса — раньше и с меньшей нагрузкой на процессор',
+  },
   { id: 'bl', title: 'Блок-листы IP', hint: () => 'адреса из списков ниже (госсети, СКИПА, сканеры, Spamhaus…) блокируются полностью' },
   {
     id: 'conn',
@@ -55,7 +60,7 @@ export function Protect() {
   const { toast } = useOverlay()
   const page = useAsync(() => api.get<GuardPage>('guard'), [])
   const d = page.data
-  const busy = !!d && (d.updating || d.nodes.some((n) => n.protect && n.online && n.guard?.applied !== d.version))
+  const busy = !!d && (d.updating || d.nodes.some((n) => n.protect && n.online && n.guard?.applied !== (n.want || d.version)))
   useInterval(() => void page.reload(), busy ? 3000 : 15_000)
   const [form, setForm] = useState<(GuardSettings & { whitelistText: string; localText: string; excludeText: string }) | null>(null)
   const [saving, setSaving] = useState(false)
@@ -142,7 +147,7 @@ export function Protect() {
         <div>
           <h1>Защита</h1>
           <p>
-            Защита нод на nftables, как в remnanode-tools: анти-скан, перебор SSH, SYN- и ICMP-флуд, мусорные пакеты, блок-листы. Один профиль на все
+            Защита нод на nftables, как в remnanode-tools: анти-скан, перебор SSH, SYN-, UDP- и ICMP-флуд, мусорные пакеты, блок-листы. Один профиль на все
             ноды, включается на каждой. Порты она не закрывает (это делает ufw), а режет атаки на открытые. После применения агент проверяет связь с
             панелью: если её нет 2,5 минуты, защита снимается сама.
           </p>
@@ -161,7 +166,7 @@ export function Protect() {
         ) : (
           <div className="xray-table" role="table">
             {d.nodes.map((n) => {
-              const st = nodeState(n, d.version)
+              const st = nodeState(n, n.want || d.version)
               const cs = crowdsecLine(n.crowdsec)
               return (
                 <div key={n.id} className="xray-tr pt-tr" role="row">

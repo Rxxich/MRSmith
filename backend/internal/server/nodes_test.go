@@ -276,6 +276,50 @@ func TestXrayAndCrowdSecFromNode(t *testing.T) {
 	}
 }
 
+func TestRussianDestinations(t *testing.T) {
+	e := newEnv(t, "/")
+	e.login("/")
+	de := e.enrollNode("de-1")
+	now := time.Now().UTC()
+	e.agentDo(nodeproto.PathSync, de.Token, nodeproto.SyncRequest{
+		Xray: []nodeproto.XrayWindow{{From: now.Add(-5 * time.Minute).Truncate(5 * time.Minute),
+			Conns: []nodeproto.XrayConn{{User: "101", IP: "1.2.3.4", N: 9}},
+			Dests: []nodeproto.XrayDest{{User: "101", Host: "www.x.com", N: 3}, {User: "101", Host: "ozon.ru", N: 4}, {User: "101", Host: "one.example", N: 2}}}},
+	})
+	has := func(what string, b []byte, want ...string) {
+		t.Helper()
+		for _, w := range want {
+			if !strings.Contains(string(b), w) {
+				t.Fatalf("%s: no %s in %s", what, w, b)
+			}
+		}
+	}
+	_, b := e.do("GET", "/api/xray/russian", nil, nil)
+	has("news", b, `"on":true`, `"conns":4`, `"name":"ozon.ru"`, `"why":"zone"`, `"owners":false`, `"own":false`)
+	_, b = e.do("GET", "/api/xray/dests?range=hour&kind=site&ru=1", nil, nil)
+	has("filter", b, `"total":1`, `"ruConns":4`)
+	_, b = e.do("GET", "/api/xray?range=hour&ru=1", nil, nil)
+	has("report", b, `"conns":4`, `"ru":4`)
+
+	_, b = e.do("PUT", "/api/xray/russian", map[string]any{"seen": true}, nil)
+	has("seen", b, `"conns":0`)
+	// The admin's own list, with entries that are no domains.
+	_, b = e.do("PUT", "/api/xray/russian", map[string]any{"list": "\"domain:example\",\n\"geosite:some\""}, nil)
+	has("own list", b, `"domains":1`, `"own":true`, `"skipped":["geosite:some"]`)
+	_, b = e.do("GET", "/api/xray/dests?range=hour&kind=site&ru=1", nil, nil)
+	has("filter by the own list", b, `"key":"one.example"`, `"total":1`)
+	_, b = e.do("GET", "/api/xray/russian/list", nil, nil)
+	has("the list", b, `"text":"example"`)
+	if r, _ := e.do("PUT", "/api/xray/russian", map[string]any{"list": "geosite:some"}, nil); r.StatusCode != 400 {
+		t.Fatalf("a list without domains = %d", r.StatusCode)
+	}
+	_, b = e.do("PUT", "/api/xray/russian", map[string]any{"list": "", "on": false}, nil)
+	has("back and off", b, `"on":false`, `"own":false`)
+	if strings.Contains(string(b), `"report"`) {
+		t.Fatalf("a report while off: %s", b)
+	}
+}
+
 func TestAlertsGuardAndMap(t *testing.T) {
 	e := newEnv(t, "/")
 	e.login("/")

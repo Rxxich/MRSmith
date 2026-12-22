@@ -59,7 +59,7 @@ func TestProbeNet(t *testing.T) {
 		return &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, MaxConnsPerHost: 1}
 	}
 	defer func() { probeTransport = old }()
-	bps, _, err := flow(context.Background(), 600*time.Millisecond, 150*time.Millisecond, 1<<40, func(ctx context.Context, c *http.Client, n *atomic.Int64) error {
+	bps, _, err := flow(context.Background(), 600*time.Millisecond, 150*time.Millisecond, 1<<40, probeFlows, func(ctx context.Context, c *http.Client, n *atomic.Int64) error {
 		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/__down", nil)
 		res, err := c.Do(req)
 		if err != nil {
@@ -73,7 +73,7 @@ func TestProbeNet(t *testing.T) {
 	if err != nil || bps < 1e8 || bps > 1.8e9 {
 		t.Fatalf("down: %.0f %v", bps, err)
 	}
-	_, capped, _ := flow(context.Background(), 5*time.Second, 100*time.Millisecond, 8<<20, func(ctx context.Context, c *http.Client, n *atomic.Int64) error {
+	_, capped, _ := flow(context.Background(), 5*time.Second, 100*time.Millisecond, 8<<20, probeFlows, func(ctx context.Context, c *http.Client, n *atomic.Int64) error {
 		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/__up", &countReader{r: io.LimitReader(zeros{}, 1<<20), n: n})
 		res, err := c.Do(req)
 		if err == nil {

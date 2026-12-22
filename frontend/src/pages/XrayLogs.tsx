@@ -10,6 +10,7 @@ import { LineChart } from '../ui/chart'
 import { OwnerLine, useIPInfo } from '../ui/ipinfo'
 import { Roll } from '../ui/counter'
 import { Dests, type DestKind } from './XrayDests'
+import { RuAlert, RuFilter } from './XrayRussian'
 
 type Range = 'hour' | 'day' | 'week'
 type Kind = 'host' | 'user' | 'ip'
@@ -28,6 +29,7 @@ export function XrayLogs() {
   const range = (params.get('range') as Range) || 'day'
   const kind = (params.get('kind') as Kind) || 'host'
   const list = (params.get('list') as DestKind) || 'site'
+  const ru = params.get('ru') === '1'
   const [text, setText] = useState(params.get('q') || '')
   const q = useDebounced(text.trim(), 350)
   const set = (patch: Record<string, string>) => {
@@ -39,7 +41,7 @@ export function XrayLogs() {
     setParams(next, { replace: true })
   }
   const nodes = useAsync(() => api.get<NodeList>('nodes'), [])
-  const qs = new URLSearchParams({ range, ...(node ? { node } : {}), ...(q ? { [kind]: q } : {}) }).toString()
+  const qs = new URLSearchParams({ range, ...(node ? { node } : {}), ...(q ? { [kind]: q } : {}), ...(ru ? { ru: '1' } : {}) }).toString()
   const rep = useAsync(() => api.get<{ report: XrayReport; keepDays: number }>(`xray?${qs}`), [qs])
   const errs = useAsync(() => api.get<LogLine[]>(`xray/errors${node ? `?node=${node}` : ''}`), [node])
   useInterval(() => {
@@ -67,6 +69,14 @@ export function XrayLogs() {
           </p>
         </div>
       </div>
+
+      <RuAlert
+        nodeName={nodeName}
+        onShow={(r) => {
+          setText('')
+          set({ ru: '1', q: '', node: '', range: 'day', list: r.sites > 0 ? '' : 'ip' })
+        }}
+      />
 
       <div className="xray-filters">
         <Select value={node} onChange={(e) => set({ node: e.target.value })} aria-label="Нода">
@@ -97,6 +107,7 @@ export function XrayLogs() {
             { value: 'ip', label: 'IP клиента' },
           ]}
         />
+        <RuFilter on={ru} onChange={(v) => set({ ru: v ? '1' : '' })} />
         <div className="xray-search">
           <Input
             mono
@@ -141,7 +152,7 @@ export function XrayLogs() {
               <b>
                 <Roll text={String(fmtNum(r.conns))} />
               </b>
-              <span>подключений{q ? ' по запросу' : ''}</span>
+              <span>подключений{ru ? ' в Россию' : q ? ' по запросу' : ''}</span>
             </div>
             <div>
               <b>
@@ -167,7 +178,7 @@ export function XrayLogs() {
           )}
           {r.timeline.length > 0 && (
             <LineChart
-              title="Подключения за 5 минут"
+              title={ru ? 'Подключения в Россию за 5 минут' : 'Подключения за 5 минут'}
               times={r.timeline.map((p) => new Date(p.at).getTime())}
               series={[{ name: 'Подключения', values: r.timeline.map((p) => p.conns) }]}
               from={Date.now() - RANGE_MS[range]}
@@ -277,7 +288,14 @@ function TopUsers({ rows, nodeName, onPick }: { rows: XrayReport['topUsers']; no
       rows={rows}
       head={['Клиент', 'Подключения', 'Адресов', 'Куда ходил', 'Когда']}
       cells={(u) => [
-        u.user ? <Pick onClick={() => onPick(u.user)}>{u.user}</Pick> : <span className="muted">без ID</span>,
+        <span className="xray-user">
+          {u.user ? <Pick onClick={() => onPick(u.user)}>{u.user}</Pick> : <span className="muted">без ID</span>}
+          {!!u.ru && (
+            <span className="ru-mark" title="Подключения к российским адресам за период">
+              Россия {fmtNum(u.ru)}
+            </span>
+          )}
+        </span>,
         fmtNum(u.conns),
         u.ips,
         count(u.hosts, ['место', 'места', 'мест']),

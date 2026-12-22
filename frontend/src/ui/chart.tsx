@@ -10,7 +10,6 @@ import {
   useMemo,
   useRef,
   useState,
-  useSyncExternalStore,
 } from 'react'
 import { IconArrowsMaximize } from '@tabler/icons-react'
 
@@ -23,25 +22,6 @@ export interface Series {
 }
 
 // ---- charts that belong together ------------------------------------------------
-
-/** The moment under the pointer, shared by the charts of a group. */
-class Cross {
-  t: number | null = null
-  owner = ''
-  private subs = new Set<() => void>()
-  subscribe = (fn: () => void) => {
-    this.subs.add(fn)
-    return () => void this.subs.delete(fn)
-  }
-  set(t: number | null, owner: string) {
-    if (t === null && this.owner !== owner) return
-    if (t === this.t && owner === this.owner) return
-    this.t = t
-    this.owner = owner
-    this.subs.forEach((f) => f())
-  }
-  get = () => this.t
-}
 
 /**
  * The right edge of charts that run by themselves. The samples of a node
@@ -91,18 +71,23 @@ export class LiveClock {
 }
 
 interface Group {
-  cross: Cross
   /** Dragging across a chart picks a stretch of time. */
   onZoom?: (from: number, to: number) => void
   clock?: LiveClock
+  /** Stretches to shade, such as attacks. */
+  marks?: Mark[]
+}
+
+export interface Mark {
+  from: number
+  to: number
 }
 
 const GroupCtx = createContext<Group | null>(null)
 
-/** Charts inside share the crosshair, the picked stretch and the live clock. */
-export function ChartGroup({ onZoom, clock, children }: { onZoom?: (from: number, to: number) => void; clock?: LiveClock; children: ReactNode }) {
-  const [cross] = useState(() => new Cross())
-  const v = useMemo(() => ({ cross, onZoom, clock }), [cross, onZoom, clock])
+/** Charts inside share the picked stretch and the live clock. */
+export function ChartGroup({ onZoom, clock, marks, children }: Group & { children: ReactNode }) {
+  const v = useMemo(() => ({ onZoom, clock, marks }), [onZoom, clock, marks])
   return <GroupCtx.Provider value={v}>{children}</GroupCtx.Provider>
 }
 
@@ -325,11 +310,9 @@ export function LineChart({
 }: Props) {
   const uid = cleanId(useId())
   const group = useContext(GroupCtx)
-  const [own] = useState(() => new Cross())
-  const cross = group?.cross ?? own
+  // The moment under the pointer.
+  const [at, setAt] = useState<number | null>(null)
   const clock = group?.clock
-  const at = useSyncExternalStore(cross.subscribe, cross.get)
-  const mine = at !== null && cross.owner === uid
   const { box, width } = useWidth()
   // The groups that slide while the clock runs; the clips around them stand still.
   const moving = useRef<(SVGGElement | null)[]>([])
@@ -442,7 +425,7 @@ export function LineChart({
     }
     move(clock.right())
     return clock.onFrame(move)
-  }, [clock, to, span, plotW, mine])
+  }, [clock, to, span, plotW, at === null])
 
   const timeAt = (px: number) => from + ((px + shift.current - PAD.left) / plotW) * span
   const local = (e: PointerEvent<SVGRectElement>) => {
@@ -452,7 +435,7 @@ export function LineChart({
   const zoom = clock ? undefined : group?.onZoom
   const point = (px: number) => {
     const i = nearest(times, timeAt(px))
-    cross.set(i === null ? null : times[i], uid)
+    setAt(i === null ? null : times[i])
   }
 
   const onDown = (e: PointerEvent<SVGRectElement>) => {
@@ -505,9 +488,9 @@ export function LineChart({
   const onKey = (e: KeyboardEvent<HTMLDivElement>) => {
     if (times.length === 0) return
     const n = times.length
-    if (e.key === 'ArrowLeft') cross.set(times[Math.max(0, (hover ?? n) - 1)], uid)
-    else if (e.key === 'ArrowRight') cross.set(times[Math.min(n - 1, (hover ?? n - 2) + 1)], uid)
-    else if (e.key === 'Escape' && at !== null) cross.set(null, uid)
+    if (e.key === 'ArrowLeft') setAt(times[Math.max(0, (hover ?? n) - 1)])
+    else if (e.key === 'ArrowRight') setAt(times[Math.min(n - 1, (hover ?? n - 2) + 1)])
+    else if (e.key === 'Escape' && at !== null) setAt(null)
     else if (e.key === 'Enter' && onOpen) onOpen()
     else return
     e.preventDefault()
@@ -558,7 +541,7 @@ export function LineChart({
         role="img"
         aria-label={onOpen ? `${label}. Enter — подробнее` : label}
         onKeyDown={onKey}
-        onBlur={() => cross.set(null, uid)}
+        onBlur={() => setAt(null)}
       >
         <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`}>
           <defs>
@@ -593,7 +576,14 @@ export function LineChart({
             </g>
           </g>
           <g clipPath={`url(#${uid}p)`}>
-            <g ref={(el) => void (moving.current[1] = el)}>{drawn}</g>
+            <g ref={(el) => void (moving.current[1] = el)}>
+              {group?.marks
+                ?.filter((m) => m.to > from && m.from < to)
+                .map((m) => (
+                  <rect key={m.from} x={x(m.from)} y={PAD.top} width={Math.max(2, x(m.to) - x(m.from))} height={plotH} className="chart-mark" />
+                ))}
+              {drawn}
+            </g>
           </g>
           <g ref={(el) => void (moving.current[2] = el)}>
             {hover !== null && (
@@ -601,7 +591,7 @@ export function LineChart({
                 <line x1={hx} x2={hx} y1={PAD.top} y2={base} className="chart-cross" />
                 {tops.map((vs, i) =>
                   vs[hover] === null || vs[hover] === undefined ? null : (
-                    <circle key={i} cx={hx} cy={y(vs[hover]!)} r={mine ? 4.5 : 3.5} fill={colors[i]} className="chart-dot" />
+                    <circle key={i} cx={hx} cy={y(vs[hover]!)} r={4.5} fill={colors[i]} className="chart-dot" />
                   ),
                 )}
               </>
@@ -623,7 +613,7 @@ export function LineChart({
             onPointerLeave={() => {
               if (!drag) {
                 press.current = null
-                cross.set(null, uid)
+                setAt(null)
               }
             }}
           />
@@ -634,8 +624,7 @@ export function LineChart({
             <span>{fmtStretch(timeAt(Math.min(drag.a, drag.b)), timeAt(Math.max(drag.a, drag.b)))}</span>
           </div>
         ) : (
-          hover !== null &&
-          mine && (
+          hover !== null && (
             <div ref={tip} className="chart-tip" style={tipLeft ? { right: width - hx + 12 } : { left: hx + 12 }}>
               <div className="chart-tip-time">{fullFmt.format(times[hover])}</div>
               {(stacked ? raw.map((_, i) => raw.length - 1 - i) : raw.map((_, i) => i)).map((i) => {

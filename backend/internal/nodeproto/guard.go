@@ -21,9 +21,12 @@ const (
 	FeatICMP = "icmp" // ping flood: drop the excess
 	FeatBL   = "bl"   // block lists
 	FeatConn = "conn" // connections per address
+	// UDP nobody asked for, TCP out of any connection; banned addresses are
+	// refused before the kernel starts to track them.
+	FeatFlood = "flood"
 )
 
-var GuardFeatures = []string{FeatScan, FeatSSH, FeatSYN, FeatICMP, FeatBL, FeatConn}
+var GuardFeatures = []string{FeatScan, FeatSSH, FeatSYN, FeatICMP, FeatFlood, FeatBL, FeatConn}
 
 // GuardSpec is the protection a node should have.
 type GuardSpec struct {

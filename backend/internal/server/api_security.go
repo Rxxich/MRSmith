@@ -455,7 +455,6 @@ func (s *Server) handleMap(w http.ResponseWriter, r *http.Request) error {
 	}
 	if !hist {
 		err = s.tm.EachXrayConn(from, now, node, func(n string, at time.Time, c nodeproto.XrayConn, reject bool) {
-			// at is the end of a 5-minute summary: the connections were within it.
 			if !reject && !at.Before(from) {
 				if at.After(now) {
 					at = now
@@ -473,7 +472,9 @@ func (s *Server) handleMap(w http.ResponseWriter, r *http.Request) error {
 			if p.Port > 0 {
 				label = strconv.Itoa(p.Port)
 			}
-			b.add(kindOut, n, p.IP, label, p.N, at, "")
+			if !at.Before(from) {
+				b.add(kindOut, n, p.IP, label, p.N, at, "")
+			}
 		})
 		if err != nil {
 			return err

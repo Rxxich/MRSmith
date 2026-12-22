@@ -38,6 +38,7 @@ type Store struct {
 	// g mirrors the guard records; gw keeps their writers one at a time.
 	g  guardMem
 	gw sync.Mutex
+	ru ruMem
 	// maxSpan: the longest alert stored (ns), so a window read skips the rest.
 	maxSpan atomic.Int64
 }
@@ -83,7 +84,9 @@ func (s *Store) AddXray(node string, ws []nodeproto.XrayWindow) error {
 		return nil
 	}
 	oldest := s.now().Add(-s.keep)
-	return s.db.Update(func(tx *bolt.Tx) error {
+	var again []string
+	err := s.db.Update(func(tx *bolt.Tx) error {
+		again = again[:0]
 		root := tx.Bucket(bXray)
 		for _, w := range ws {
 			if w.From.Before(oldest) || w.From.After(s.now().Add(time.Hour)) {
@@ -102,17 +105,23 @@ func (s *Store) AddXray(node string, ws []nodeproto.XrayWindow) error {
 			if err := b.Put([]byte(key), raw); err != nil {
 				return err
 			}
-			if !resent {
-				at := w.From.Add(windowLen)
-				for _, c := range w.Conns {
-					if err := histAdd(tx, at, node, HistClient, c.IP, c.User, c.N); err != nil {
-						return err
-					}
+			if resent {
+				again = append(again, key)
+				continue
+			}
+			end := w.From.Add(windowLen)
+			for _, c := range w.Conns {
+				if err := histAdd(tx, nodeproto.LastIn(w.From, c.S, end), node, HistClient, c.IP, c.User, c.N); err != nil {
+					return err
 				}
 			}
 		}
 		return nil
 	})
+	if err == nil {
+		s.ru.forget(again)
+	}
+	return err
 }
 
 type nodeLine struct {

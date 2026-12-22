@@ -146,7 +146,8 @@ func (s *Server) handleIntegrations(w http.ResponseWriter, r *http.Request) erro
 	if s.fetch != nil {
 		gh = viewProxy(s.fetch.GitHubProxy())
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"githubProxy": gh, "telegram": tg, "notifyErrors": prefs.Load(s.db).NotifyErrors})
+	p := prefs.Load(s.db)
+	writeJSON(w, http.StatusOK, map[string]any{"githubProxy": gh, "telegram": tg, "notifyErrors": p.NotifyErrors, "notifyAttacks": !p.AttacksOff})
 	return nil
 }
 
@@ -163,6 +164,22 @@ func (s *Server) handleTelegramErrors(w http.ResponseWriter, r *http.Request) er
 		return err
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"notifyErrors": p.NotifyErrors})
+	return nil
+}
+
+// handleTelegramAttacks turns notices about attacks on nodes on or off.
+func (s *Server) handleTelegramAttacks(w http.ResponseWriter, r *http.Request) error {
+	var in struct {
+		Enabled bool `json:"enabled"`
+	}
+	if err := decodeJSON(w, r, &in, 1<<10); err != nil {
+		return err
+	}
+	p, err := prefs.Update(s.db, func(p *prefs.Prefs) { p.AttacksOff = !in.Enabled })
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"notifyAttacks": !p.AttacksOff})
 	return nil
 }
 

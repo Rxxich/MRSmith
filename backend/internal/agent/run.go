@@ -149,7 +149,7 @@ func (a *Agent) sync(ctx context.Context, failures *int) time.Duration {
 	if !a.guard.off {
 		gs := a.guard.status
 		a.protect.status(&gs)
-		gs.Foreign = exists(rooted(rntGuardUnit))
+		gs.Foreign, gs.Flood = exists(rooted(rntGuardUnit)), true
 		info.Guard = &gs
 	}
 	guard := a.guard.report()

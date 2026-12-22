@@ -71,9 +71,14 @@ type SystemStatus struct {
 	Now map[string]string `json:"now,omitempty"`
 	// Probe is the last check of the server; Before the last one made before
 	// the optimization, to compare with.
-	Probe  *Probe     `json:"probe,omitempty"`
-	Before *Probe     `json:"before,omitempty"`
-	SSH    *SSHStatus `json:"ssh,omitempty"`
+	Probe  *Probe `json:"probe,omitempty"`
+	Before *Probe `json:"before,omitempty"`
+	// Sites and Region are the last checks of the world outside; Checks
+	// says the agent can make them.
+	Checks bool         `json:"checks,omitempty"`
+	Sites  *SitesCheck  `json:"sites,omitempty"`
+	Region *RegionCheck `json:"region,omitempty"`
+	SSH    *SSHStatus   `json:"ssh,omitempty"`
 	// Updates: "" off, "agent" set up by the agent, "os" on as the image has it.
 	Updates        string `json:"updates,omitempty"`
 	RebootRequired bool   `json:"rebootRequired,omitempty"`

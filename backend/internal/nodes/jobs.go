@@ -2,6 +2,7 @@ package nodes
 
 import (
 	"errors"
+	"slices"
 	"sort"
 	"time"
 
@@ -88,6 +89,16 @@ func (s *Service) nodeJobs(node string) ([]Job, error) {
 	}
 	sort.Slice(out, func(a, b int) bool { return out[a].CreatedAt.After(out[b].CreatedAt) })
 	return out, nil
+}
+
+// working: a job runs on the node, or ended a moment ago (its load is still
+// in the samples that come now).
+func (s *Service) working(node string) bool {
+	list, err := s.nodeJobs(node)
+	if err != nil {
+		return false
+	}
+	return slices.ContainsFunc(list, func(j Job) bool { return active(j) || s.now().Sub(j.UpdatedAt) < 30*time.Second })
 }
 
 func active(j Job) bool { return j.Status == JobQueued || j.Status == nodeproto.JobRunning }
@@ -177,7 +188,10 @@ func (s *Service) CreateJob(node string, req JobRequest) (*Job, error) {
 	case nodeproto.JobProbe:
 		sp := nodeproto.ProbeSpec{}
 		if req.Probe != nil {
-			sp.Network = req.Probe.Network
+			sp.Network, sp.Sites, sp.Region, sp.Only = req.Probe.Network, req.Probe.Sites, req.Probe.Region, req.Probe.Only
+			if sp.Only && !sp.Sites && !sp.Region {
+				return nil, apperr.Bad("не выбрано, что проверять")
+			}
 		}
 		sp.ConntrackPeak = s.conntrackPeak(node)
 		j.Probe = &sp

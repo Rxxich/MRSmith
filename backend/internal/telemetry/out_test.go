@@ -42,10 +42,25 @@ func TestOut(t *testing.T) {
 	if len(hist) != 2 || hist["out|8.8.8.8"].N != 7 || hist["out|8.8.8.8"].Label != "443" || hist["out|1.1.1.1"].N != 1 {
 		t.Fatalf("history: %+v", hist)
 	}
+	// each address keeps the moment it was last connected, so on the map it
+	// ages by itself and not with the whole window
+	w.From, w.At = n.Add(-10*time.Minute), n.Add(-5*time.Minute)
+	w.Peers = []nodeproto.OutPeer{{IP: "7.7.7.7", Port: 443, N: 1, S: 60}, {IP: "6.6.6.6", Port: 443, N: 1}}
+	s.AddOut("nodeC", []nodeproto.OutWindow{w})
+	last := map[string]time.Duration{}
+	s.EachOut(n.Add(-15*time.Minute), n, "nodeC", func(_ string, at time.Time, p nodeproto.OutPeer) { last[p.IP] = n.Sub(at) })
+	if last["7.7.7.7"] != 9*time.Minute || last["6.6.6.6"] != 5*time.Minute {
+		t.Fatalf("last seen: %v", last)
+	}
+	s.AddXray("nodeC", []nodeproto.XrayWindow{{From: w.From, Conns: []nodeproto.XrayConn{{User: "1", IP: "5.5.5.5", N: 2, S: 30}, {User: "1", IP: "4.4.4.4", N: 2}}}})
+	s.EachXrayConn(n.Add(-15*time.Minute), n, "nodeC", func(_ string, at time.Time, c nodeproto.XrayConn, _ bool) { last[c.IP] = n.Sub(at) })
+	if last["5.5.5.5"] != 9*time.Minute+30*time.Second || last["4.4.4.4"] != 5*time.Minute {
+		t.Fatalf("clients last seen: %v", last)
+	}
 	if err := s.ForgetNode("nodeA"); err != nil {
 		t.Fatal(err)
 	}
-	read(n.Add(-15*time.Minute), "")
+	read(n.Add(-15*time.Minute), "nodeA")
 	if len(got) != 0 {
 		t.Fatalf("after the node is gone: %v", got)
 	}

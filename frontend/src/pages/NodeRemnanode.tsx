@@ -30,7 +30,7 @@ const KIND_TITLE: Record<JobKind, string> = {
   logs: 'Логи контейнеров',
   crowdsec: 'Настройка CrowdSec',
   optimize: 'Оптимизация сервера',
-  probe: 'Проверка сервера',
+  probe: 'Проверка ноды',
   ssh: 'Настройка SSH',
   updates: 'Автообновления безопасности',
   cleanup: 'Очистка сервера',
@@ -46,15 +46,17 @@ export function jobTitle(j: NodeJob): string {
 }
 
 /** Which block of the node page shows a job. */
-export type JobGroup = 'remnanode' | 'protect' | 'system' | 'agent'
+export type JobGroup = 'remnanode' | 'protect' | 'system' | 'check' | 'agent'
 export const jobGroup = (k: JobKind): JobGroup =>
   k === 'agent'
     ? 'agent'
     : k === 'crowdsec'
       ? 'protect'
-      : k === 'optimize' || k === 'probe' || k === 'ssh' || k === 'updates' || k === 'cleanup'
-        ? 'system'
-        : 'remnanode'
+      : k === 'probe'
+        ? 'check'
+        : k === 'optimize' || k === 'ssh' || k === 'updates' || k === 'cleanup'
+          ? 'system'
+          : 'remnanode'
 
 /** How long a finished job stays on its block: a success briefly, a failure for a day. */
 const SHOW_DONE = 10 * 60e3

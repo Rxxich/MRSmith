@@ -93,7 +93,7 @@ type Settings struct {
 // defaults are those of remnanode-tools.
 func defaults() Settings {
 	return Settings{
-		Features: []string{nodeproto.FeatScan, nodeproto.FeatSSH, nodeproto.FeatSYN, nodeproto.FeatICMP, nodeproto.FeatBL},
+		Features: []string{nodeproto.FeatScan, nodeproto.FeatSSH, nodeproto.FeatSYN, nodeproto.FeatICMP, nodeproto.FeatFlood, nodeproto.FeatBL},
 		BanTime:  "1d", SSHRate: 10, ScanRate: 20, SYNRate: 200, ConnLimit: 1000, EveryHours: 6,
 		Whitelist: []string{}, Local: []string{}, Exclude: []string{},
 	}
@@ -377,9 +377,11 @@ func (s *Service) buildLocal(local []string) error {
 	return err
 }
 
-// Spec is the protection a node with protection on should have.
-func (s *Service) Spec() (*nodeproto.GuardSpec, error) {
+// Spec is the protection a node with protection on should have, less the
+// features its agent does not know.
+func (s *Service) Spec(unknown ...string) (*nodeproto.GuardSpec, error) {
 	st := s.Settings()
+	st.Features = slices.DeleteFunc(slices.Clone(st.Features), func(f string) bool { return slices.Contains(unknown, f) })
 	sp := &nodeproto.GuardSpec{
 		Enabled: true, Features: st.Features, BanTime: st.BanTime, SSHRate: st.SSHRate, ScanRate: st.ScanRate,
 		SYNRate: st.SYNRate, Whitelist: st.Whitelist, Exclude: st.Exclude,

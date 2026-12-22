@@ -61,6 +61,10 @@ type DestRow struct {
 	Last  time.Time `json:"last"`
 	// Spark is the activity over the period.
 	Spark []int `json:"spark"`
+	// Ru says why the row is Russian; RuConns counts the connections to its
+	// Russian addresses that Xray did not block.
+	Ru      string `json:"ru,omitempty"`
+	RuConns int    `json:"ruConns,omitempty"`
 	AddrInfo
 }
 
@@ -83,6 +87,7 @@ type DestPart struct {
 	Users int       `json:"users,omitempty"`
 	Ports []int     `json:"ports,omitempty"`
 	Last  time.Time `json:"last"`
+	Ru    string    `json:"ru,omitempty"`
 	AddrInfo
 }
 
@@ -133,6 +138,9 @@ type destAcc struct {
 	first time.Time
 	spark []int
 	info  AddrInfo
+	// why and through: DestRow.Ru and RuConns
+	why     string
+	through int
 }
 
 func (a *partAcc) add(d *nodeproto.XrayDest, at time.Time) {
@@ -164,7 +172,7 @@ func (s *Store) dests(q *XrayQuery, fn func(node string, start, at time.Time, d 
 		match := q.matcher(w)
 		for i := range w.Dests {
 			d := &w.Dests[i]
-			if match(d.User) && (q.Host == "" || hostMatch(d.Host, q.Host)) {
+			if match(d.User) && q.destOK(d.Host) {
 				fn(node, start, at, d)
 			}
 		}
@@ -204,7 +212,7 @@ func (a *destAcc) row(key string) DestRow {
 		title = ""
 	}
 	return DestRow{Key: key, Title: title, Conns: a.conns, Users: len(a.users), Names: len(a.names), Ports: byCount(a.ports, 6), Outs: byCount(a.outs, 4),
-		Nodes: keys(a.nodes), First: a.first, Last: a.last, Spark: a.spark, AddrInfo: a.info}
+		Nodes: keys(a.nodes), First: a.first, Last: a.last, Spark: a.spark, Ru: a.why, RuConns: a.through, AddrInfo: a.info}
 }
 
 func (q *DestQuery) into(a *destAcc, node string, start, at time.Time, d *nodeproto.XrayDest) {
@@ -212,6 +220,14 @@ func (q *DestQuery) into(a *destAcc, node string, start, at time.Time, d *nodepr
 	a.names[d.Host], a.nodes[node] = true, true
 	if d.Out != "" {
 		a.outs[d.Out] += d.N
+	}
+	if q.Ru != nil {
+		if why := q.Ru(d.Host); why != "" {
+			a.why = why
+			if !Blocked(d.Out) {
+				a.through += d.N
+			}
+		}
 	}
 	if a.first.IsZero() || start.Before(a.first) {
 		a.first = start
@@ -367,9 +383,13 @@ func (s *Store) Dest(q DestQuery, want string) (*DestDetail, error) {
 	all, who := list(names), list(users)
 	out.Names, out.UserList = first(all, q.Limit), first(who, q.Limit)
 	out.MoreNames, out.MoreUsers = len(all)-len(out.Names), len(who)-len(out.UserList)
-	if q.Kind == DestNet && q.Info != nil {
-		for i := range out.Names {
-			out.Names[i].AddrInfo = q.Info(out.Names[i].Name)
+	for i := range out.Names {
+		n := &out.Names[i]
+		if q.Kind == DestNet && q.Info != nil {
+			n.AddrInfo = q.Info(n.Name)
+		}
+		if q.Ru != nil {
+			n.Ru = q.Ru(n.Name)
 		}
 	}
 	return out, nil

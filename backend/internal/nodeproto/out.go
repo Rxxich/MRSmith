@@ -26,4 +26,20 @@ type OutPeer struct {
 	IP   string `json:"i"`
 	Port int    `json:"p,omitempty"`
 	N    int    `json:"n"`
+	// S is when it was last seen connected, in seconds of the window; old
+	// agents leave it out.
+	S int `json:"s,omitempty"`
+}
+
+// SecOf says how far into a window t is, from 1 up: 0 means unknown.
+func SecOf(from, t time.Time) int {
+	return min(max(int(t.Sub(from)/time.Second), 1), int(OutWindowLen/time.Second))
+}
+
+// LastIn is the moment s seconds into a window, or end when s is unknown.
+func LastIn(from time.Time, s int, end time.Time) time.Time {
+	if at := from.Add(time.Duration(s) * time.Second); s > 0 && at.Before(end) {
+		return at
+	}
+	return end
 }

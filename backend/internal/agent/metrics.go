@@ -281,6 +281,9 @@ type counters struct {
 	disk        diskCounters
 	synCookies  int64
 	listenDrops int64
+	accepted    uint64 // TCP connections from outside
+	udpIn       uint64
+	udpClosed   uint64
 }
 
 // rate returns the change per second, or 0 when a counter went back
@@ -339,6 +342,9 @@ func derive(m *nodeproto.Metrics, cur, prev counters) {
 	if cur.listenDrops >= prev.listenDrops {
 		m.ListenDrops = round1(float64(cur.listenDrops-prev.listenDrops) / d)
 	}
+	m.NewConns = round1(rate(cur.accepted, prev.accepted, d))
+	m.UDPIn = round1(rate(cur.udpIn, prev.udpIn, d))
+	m.UDPClosed = round1(rate(cur.udpClosed, prev.udpClosed, d))
 }
 
 func round1(v float64) float64 { return math.Round(v*10) / 10 }

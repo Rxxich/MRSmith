@@ -2,7 +2,7 @@ import { type ReactNode, useEffect, useMemo, useState } from 'react'
 import { IconChevronLeft, IconChevronRight, IconX, IconZoomOut } from '@tabler/icons-react'
 import { api } from '../lib/api'
 import { fmtBits, fmtBytes, fmtCompact, fmtPercent, fmtSince } from '../lib/format'
-import type { NodeLive, NodeMetrics, NodeView } from '../lib/types'
+import type { NodeAttack, NodeLive, NodeMetrics, NodeView } from '../lib/types'
 import { Button, Notice, Segmented } from '../ui/core'
 import { Modal } from '../ui/overlay'
 import { ChartGroup, LineChart, LiveClock, type Series, fmtSpan, fmtStretch } from '../ui/chart'
@@ -174,6 +174,7 @@ export function NodeCharts({
   onZoom,
   clock,
   live,
+  attacks,
 }: {
   node: NodeView
   samples: NodeMetrics[]
@@ -185,9 +186,14 @@ export function NodeCharts({
   clock?: LiveClock
   /** How the samples of every second are doing (range "minute"). */
   live?: 'wait' | 'on' | 'old' | 'lost'
+  attacks?: NodeAttack[]
 }) {
   const c = useCtx(node, samples, step, range, zoom, clock)
   const pickStretch = useMemo(() => (from: number, to: number) => onZoom({ from, to }), [onZoom])
+  const marks = useMemo(
+    () => attacks?.map((a) => ({ from: new Date(a.start).getTime(), to: a.end ? new Date(a.end).getTime() : Date.now() + 60e3 })),
+    [attacks],
+  )
   const [open, setOpen] = useState<Sheet | null>(null)
   const { cur, pick, common } = c
 
@@ -212,7 +218,7 @@ export function NodeCharts({
   const memSub = cur ? `${fmtBytes(cur.memUsed)} из ${fmtBytes(cur.memTotal)}` : undefined
 
   return (
-    <ChartGroup onZoom={pickStretch} clock={clock}>
+    <ChartGroup onZoom={pickStretch} clock={clock} marks={marks}>
       <div className="chart-grid-2">
         <LineChart
           title="CPU"
@@ -644,6 +650,9 @@ function NetSheet({ c }: { c: Ctx }) {
 function ConnSheet({ c }: { c: Ctx }) {
   const { cur, pick, common, samples } = c
   const hasCT = samples.some((s) => s.conntrackMax)
+  // Agents before 1.1.2 did not send these, and a zero is left out.
+  const first = samples.findIndex((s) => s.newConns !== undefined || s.udpIn !== undefined)
+  const known = (f: (s: NodeMetrics) => number | undefined) => samples.map((s, i) => (first >= 0 && i >= first ? f(s) || 0 : null))
   return (
     <div className="stack">
       <Figures
@@ -669,6 +678,29 @@ function ConnSheet({ c }: { c: Ctx }) {
           series={[{ name: 'Записей', values: pick((s) => (s.conntrackMax ? s.conntrack : null)) }]}
           format={fmtCompact}
           integer
+          {...common}
+        />
+      )}
+      {first >= 0 && (
+        <LineChart
+          title="Новые подключения TCP"
+          sub="принято сервером, в секунду"
+          series={[{ name: 'Новые', values: known((s) => s.newConns) }]}
+          format={perSec}
+          axisFormat={fmtCompact}
+          {...common}
+        />
+      )}
+      {first >= 0 && (
+        <LineChart
+          title="Пакеты UDP"
+          sub="получено, в секунду; на закрытые порты обычно почти ничего"
+          series={[
+            { name: 'Всего', values: known((s) => s.udpIn) },
+            { name: 'На закрытые порты', values: known((s) => s.udpClosed) },
+          ]}
+          format={perSec}
+          axisFormat={fmtCompact}
           {...common}
         />
       )}

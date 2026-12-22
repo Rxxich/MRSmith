@@ -384,6 +384,17 @@ func portList(ports []int) string {
 	return strings.Join(s, ", ")
 }
 
+const (
+	// Services that answer a small forged question with a large reply:
+	// quote of the day, chargen, DNS, portmap, NTP, NetBIOS, SNMP, LDAP, SLP,
+	// SSDP, Apple Remote Desktop, WS-Discovery, CoAP, Ubiquiti, memcached.
+	reflectPorts = "17, 19, 53, 111, 123, 137, 161, 389, 427, 1900, 3283, 3702, 5683, 10001, 11211"
+	// New UDP flows a second from one address and from all of them.
+	udpPerIP = 200
+	udpAll   = 3000
+	strayAll = 500
+)
+
 // renderGuard is the table of remnanode-tools' guard_render, with the
 // whitelist, exclusions and open ports filled in.
 func renderGuard(sp *nodeproto.GuardSpec, ssh, open []int) string {
@@ -413,6 +424,9 @@ func renderGuard(sp *nodeproto.GuardSpec, ssh, open []int) string {
 		}
 		w("    set m_syn%s { type %s; size 65536; flags dynamic,timeout; timeout 1m; }", v, typ)
 		w("    set m_icmp%s { type %s; size 65536; flags dynamic,timeout; timeout 1m; }", v, typ)
+		if has(nodeproto.FeatFlood) {
+			w("    set m_udp%s { type %s; size 65536; flags dynamic,timeout; timeout 1m; }", v, typ)
+		}
 		if has(nodeproto.FeatConn) {
 			w("    set m_conn%s { type %s; size 65536; flags dynamic; }", v, typ)
 		}
@@ -438,6 +452,34 @@ func renderGuard(sp *nodeproto.GuardSpec, ssh, open []int) string {
 	w("")
 	for _, c := range []string{"c_badflags", "c_invalid", "c_ban", "c_scan", "c_ssh", "c_synflood", "c_icmp", "c_connlimit"} {
 		w("    counter %s {}", c)
+	}
+	if has(nodeproto.FeatFlood) {
+		for _, c := range []string{"c_stray", "c_reflect", "c_udpflood"} {
+			w("    counter %s {}", c)
+		}
+		// Before connection tracking: refusing a banned address here costs a
+		// fraction of what it does in the input chain. Only the first packet of
+		// a connection from outside is looked at, so what the node itself opened
+		// to such an address keeps working.
+		w(`
+    chain early {
+        type filter hook prerouting priority -300; policy accept;
+        iif "lo" accept
+        iifname "docker*" accept
+        iifname "br-*" accept
+        iifname "veth*" accept
+        tcp flags & (fin|syn|rst|ack) == syn jump early_syn
+    }
+
+    chain early_syn {
+        ip saddr @wl4 return
+        ip6 saddr @wl6 return
+        ip saddr @ban4 counter name c_ban drop
+        ip6 saddr @ban6 counter name c_ban drop`)
+		if has(nodeproto.FeatBL) {
+			w("        jump blocklists")
+		}
+		w("    }")
 	}
 	w(`
     chain input {
@@ -467,6 +509,20 @@ func renderGuard(sp *nodeproto.GuardSpec, ssh, open []int) string {
         ip6 saddr @ban6 counter name c_ban drop`)
 	if has(nodeproto.FeatBL) {
 		w("        jump blocklists")
+	}
+	if has(nodeproto.FeatFlood) {
+		// Answers of open servers sent to a forged address come from these
+		// ports; an answer the node waits for is accepted above. Connection
+		// tracking keeps nothing of a packet dropped here, so the limits on new
+		// UDP flows also keep its table from filling up. TCP out of the blue:
+		// some of it is normal after a restart, a flood is not.
+		w(`
+        udp sport { %s } ct state new counter name c_reflect drop
+        meta l4proto udp ct state new update @m_udp4 { ip saddr limit rate over %d/second burst %d packets } counter name c_udpflood drop
+        meta l4proto udp ct state new update @m_udp6 { ip6 saddr limit rate over %d/second burst %d packets } counter name c_udpflood drop
+        meta l4proto udp ct state new limit rate over %d/second burst %d packets counter name c_udpflood drop
+        tcp flags & (fin|syn|rst|ack) != syn ct state new limit rate over %d/second burst %d packets counter name c_stray drop`,
+			reflectPorts, udpPerIP, udpPerIP*2, udpPerIP, udpPerIP*2, udpAll, udpAll*2, strayAll, strayAll*2)
 	}
 	if has(nodeproto.FeatSSH) {
 		w(`

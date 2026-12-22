@@ -118,6 +118,11 @@ type Metrics struct {
 	// SYN cookies and dropped connection attempts show a SYN flood.
 	SynCookies  float64 `json:"synCookies"`
 	ListenDrops float64 `json:"listenDrops"`
+	// NewConns are accepted TCP connections, UDPIn and UDPClosed datagrams
+	// received and those to ports nobody listens on, all a second.
+	NewConns  float64 `json:"newConns,omitempty"`
+	UDPIn     float64 `json:"udpIn,omitempty"`
+	UDPClosed float64 `json:"udpClosed,omitempty"`
 	// Guard is what the nftables guard dropped, packets per second by
 	// counter: "c_synflood", "c_scan", "c_bl_gov"... (nil without the guard).
 	Guard map[string]float64 `json:"guard,omitempty"`
@@ -240,6 +245,8 @@ type GuardStatus struct {
 	Error   string `json:"error,omitempty"`
 	// Foreign: remnanode-tools protects this server; the agent keeps off.
 	Foreign bool `json:"foreign,omitempty"`
+	// Flood: the agent knows the rules against floods (FeatFlood).
+	Flood bool `json:"flood,omitempty"`
 }
 
 // Alert is one CrowdSec alert: a scenario fired for an address. It says
@@ -343,6 +350,8 @@ type XrayConn struct {
 	User string `json:"u,omitempty"`
 	IP   string `json:"ip"`
 	N    int    `json:"n"`
+	// S is the last time, in seconds of the window; old agents leave it out.
+	S int `json:"s,omitempty"`
 }
 
 // XrayDest: user U went to Host N times.

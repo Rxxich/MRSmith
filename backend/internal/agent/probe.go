@@ -64,12 +64,70 @@ func (a *Agent) probe(ctx context.Context, sp *nodeproto.ProbeSpec, st *stepper)
 	if sp == nil {
 		sp = &nodeproto.ProbeSpec{}
 	}
-	steps := [][2]string{{"cpu", "Процессор: скорость шифрования"}, {"disk", "Диск"}, {"kernel", "Счётчики ядра"}, {"clients", "Соединения клиентов"}}
-	if sp.Network {
-		steps = append(steps, [2]string{"net", "Канал до Cloudflare"})
+	var steps [][2]string
+	if !sp.Only {
+		steps = append(steps, [][2]string{{"cpu", "Процессор: скорость шифрования"}, {"disk", "Диск"}, {"kernel", "Счётчики ядра"}, {"clients", "Соединения клиентов"}}...)
+		if sp.Network {
+			steps = append(steps, [2]string{"net", "Канал до Cloudflare"})
+		}
+		steps = append(steps, [2]string{"plan", "Подбор настроек"})
 	}
-	steps = append(steps, [2]string{"plan", "Подбор настроек"})
+	if sp.Sites {
+		steps = append(steps, [2]string{"sites", "Как открываются сайты"}, [2]string{"speeds", "Скорость до Google, Netflix, Европы и США"})
+	}
+	if sp.Region {
+		steps = append(steps, [2]string{"region", "Какой страной считают адрес"})
+	}
 	st.plan(steps...)
+	if !sp.Only {
+		if err := a.probeServer(ctx, sp, st); err != nil {
+			return err
+		}
+	}
+	if sp.Sites {
+		var c *nodeproto.SitesCheck
+		_ = st.do("sites", func() (string, error) {
+			c = checkSites(ctx, a.now().UTC())
+			down, refused := 0, 0
+			for _, s := range c.Sites {
+				switch s.State {
+				case nodeproto.SiteDown:
+					down++
+				case nodeproto.SiteRefused:
+					refused++
+				}
+			}
+			return fmt.Sprintf("открылись %d из %d, отказали %d, недоступны %d", len(c.Sites)-down-refused, len(c.Sites), refused, down), saveJSON(optSites, c)
+		})
+		if err := st.do("speeds", func() (string, error) {
+			c.Speeds = checkSpeeds(ctx, 4*time.Second, time.Second)
+			return "", saveJSON(optSites, c)
+		}); err != nil {
+			return err
+		}
+	}
+	if sp.Region {
+		return st.do("region", func() (string, error) {
+			r := checkRegion(ctx, a.now().UTC())
+			if r.IPv4 == "" && r.IPv6 == "" {
+				return "", errors.New("нет связи с cloudflare.com")
+			}
+			return "", saveJSON(optRegion, r)
+		})
+	}
+	return nil
+}
+
+func saveJSON(path string, v any) error {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	return putFile(path, raw, 0o600)
+}
+
+// probeServer measures the server itself.
+func (a *Agent) probeServer(ctx context.Context, sp *nodeproto.ProbeSpec, st *stepper) error {
 	p := &nodeproto.Probe{At: a.now().UTC(), Optimized: exists(rooted(optSysctl))}
 	p.Congestion, _ = sysctlGet("net.ipv4.tcp_congestion_control")
 
@@ -426,7 +484,7 @@ func probeNet(ctx context.Context, site string, run, warm time.Duration) *nodepr
 	base := "https://" + site
 	var capped bool
 	var err error
-	if out.Down, capped, err = flow(ctx, run, warm, nodeproto.ProbeTraffic/2, func(ctx context.Context, c *http.Client, n *atomic.Int64) error {
+	if out.Down, capped, err = flow(ctx, run, warm, nodeproto.ProbeTraffic/2, probeFlows, func(ctx context.Context, c *http.Client, n *atomic.Int64) error {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/__down?bytes=25000000", nil)
 		if err != nil {
 			return err
@@ -446,7 +504,7 @@ func probeNet(ctx context.Context, site string, run, warm time.Duration) *nodepr
 		return out
 	}
 	out.Capped = capped
-	if out.Up, capped, err = flow(ctx, run, warm, nodeproto.ProbeTraffic/2, func(ctx context.Context, c *http.Client, n *atomic.Int64) error {
+	if out.Up, capped, err = flow(ctx, run, warm, nodeproto.ProbeTraffic/2, probeFlows, func(ctx context.Context, c *http.Client, n *atomic.Int64) error {
 		const size = 25_000_000
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/__up", &countReader{r: io.LimitReader(zeros{}, size), n: n})
 		if err != nil {
@@ -489,13 +547,13 @@ func (c *countReader) Read(p []byte) (int, error) {
 // flow repeats a transfer on several connections and returns the speed in
 // bits a second after the warm-up. capped: the traffic limit came so early
 // that the connections may not have reached their speed.
-func flow(ctx context.Context, run, warm time.Duration, limit int64, one func(context.Context, *http.Client, *atomic.Int64) error) (bps float64, capped bool, err error) {
+func flow(ctx context.Context, run, warm time.Duration, limit int64, flows int, one func(context.Context, *http.Client, *atomic.Int64) error) (bps float64, capped bool, err error) {
 	ctx, cancel := context.WithTimeout(ctx, run)
 	defer cancel()
 	var n atomic.Int64
 	var wg sync.WaitGroup
 	var failed atomic.Pointer[error]
-	for range probeFlows {
+	for range flows {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()

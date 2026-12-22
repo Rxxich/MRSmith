@@ -5,6 +5,7 @@ package prefs
 import (
 	"errors"
 	"regexp"
+	"time"
 
 	"mrsmith/internal/store"
 )
@@ -15,6 +16,14 @@ type Prefs struct {
 	// NotifyErrors sends a Telegram notice when a set's automatic updates
 	// keep failing after all retries, and when it works again.
 	NotifyErrors bool `json:"notifyErrors"`
+	// AttacksOff turns off the notices about attacks on nodes (on by default).
+	AttacksOff bool `json:"attacksOff,omitempty"`
+	// RuOff turns off the warning about clients going to Russian addresses;
+	// RuSeen is when the admin last said they saw it.
+	RuOff  bool      `json:"ruOff,omitempty"`
+	RuSeen time.Time `json:"ruSeen,omitzero"`
+	// RuDomains is the admin's own list; nil: the one the panel comes with.
+	RuDomains []string `json:"ruDomains,omitempty"`
 	// IPInfoOff turns off the IP databases (on by default); IPCities
 	// takes the city database instead of the country one, IPPrecise adds a
 	// second set of databases to it.

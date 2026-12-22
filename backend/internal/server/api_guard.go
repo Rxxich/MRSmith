@@ -18,8 +18,14 @@ func (s *Server) guardOn() error {
 
 // guardSpec is the profile for protected nodes; the Remnawave panel
 // addresses from the node settings always pass, as in remnanode-tools.
-func (s *Server) guardSpec() (*nodeproto.GuardSpec, error) {
-	sp, err := s.guard.Spec()
+// An agent refuses a profile with features it does not know, so an older
+// one gets it without them.
+func (s *Server) guardSpec(g *nodeproto.GuardStatus) (*nodeproto.GuardSpec, error) {
+	var unknown []string
+	if g != nil && !g.Flood {
+		unknown = []string{nodeproto.FeatFlood}
+	}
+	sp, err := s.guard.Spec(unknown...)
 	if err != nil {
 		return nil, err
 	}
@@ -60,6 +66,8 @@ type guardNode struct {
 	Mode    string                 `json:"mode"`
 	Protect bool                   `json:"protect"`
 	Guard   *nodeproto.GuardStatus `json:"guard,omitempty"`
+	// Want is the version of the profile this node should have.
+	Want string `json:"want,omitempty"`
 	// CrowdSec is shown next to it: the other half of the protection.
 	CrowdSec *nodeproto.CrowdSecStatus `json:"crowdsec,omitempty"`
 }
@@ -78,9 +86,13 @@ func (s *Server) handleGuard(w http.ResponseWriter, r *http.Request) error {
 	}
 	ns := make([]guardNode, 0, len(views))
 	for _, v := range views {
-		ns = append(ns, guardNode{ID: v.ID, Name: v.Name, Online: v.Online, Mode: v.Info.Mode, Protect: v.Protect, Guard: v.Info.Guard, CrowdSec: v.Info.CrowdSec})
+		n := guardNode{ID: v.ID, Name: v.Name, Online: v.Online, Mode: v.Info.Mode, Protect: v.Protect, Guard: v.Info.Guard, CrowdSec: v.Info.CrowdSec}
+		if sp, err := s.guardSpec(v.Info.Guard); err == nil {
+			n.Want = sp.Version
+		}
+		ns = append(ns, n)
 	}
-	sp, _ := s.guardSpec()
+	sp, _ := s.guardSpec(nil)
 	version := ""
 	if sp != nil {
 		version = sp.Version

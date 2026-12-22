@@ -283,7 +283,7 @@ func (s *Server) agentSync(w http.ResponseWriter, r *http.Request) error {
 	}
 	if s.guard != nil && in.Info.Mode == nodeproto.ModeManage {
 		if s.nodes.Protected(id) {
-			if sp, err := s.guardSpec(); err == nil {
+			if sp, err := s.guardSpec(in.Info.Guard); err == nil {
 				res.Guard = sp
 			} else {
 				s.log.Warn("protection spec not built", "err", err)

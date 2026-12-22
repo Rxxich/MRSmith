@@ -1,10 +1,17 @@
 package server
 
 import (
+	"hash/fnv"
+	"io"
 	"net/http"
+	"net/netip"
+	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"mrsmith/internal/apperr"
+	"mrsmith/internal/prefs"
 	"mrsmith/internal/store"
 	"mrsmith/internal/telemetry"
 )
@@ -52,12 +59,150 @@ func (s *Server) handleXray(w http.ResponseWriter, r *http.Request) error {
 	rep, err := s.tm.QueryXray(telemetry.XrayQuery{
 		Node: node, From: now.Add(-span(r, 24*time.Hour)), To: now,
 		User: truncate(q.Get("user"), 100), IP: truncate(q.Get("ip"), 60), Host: truncate(q.Get("host"), 200), Limit: 100,
+		Ru: s.ruWhyNow(), OnlyRu: q.Get("ru") == "1",
 	})
 	if err != nil {
 		return err
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"report": rep, "keepDays": s.tm.KeepDays()})
 	return nil
+}
+
+// ruDomains is the list in force, and whether it is the admin's own.
+func ruDomains(p prefs.Prefs) (list []string, own bool) {
+	if p.RuDomains != nil {
+		return p.RuDomains, true
+	}
+	list, _ = telemetry.ParseDomains(telemetry.RuDefault)
+	return list, false
+}
+
+// ruWhy tells why a destination is Russian: the list of domains for a name,
+// the owner or the place for an address. It remembers the answers of one
+// request.
+func (s *Server) ruWhy(list []string) func(host string) string {
+	names := telemetry.NewDomains(list)
+	memo := map[string]string{}
+	owners := s.ipinfo != nil && s.ipinfo.Ready()
+	return func(host string) string {
+		why, ok := memo[host]
+		if ok {
+			return why
+		}
+		if a, err := netip.ParseAddr(host); err != nil {
+			why = names.Why(host)
+		} else if owners && !a.IsPrivate() && !a.IsLoopback() {
+			switch in := s.ipinfo.Lookup(host); {
+			case in.ASN != 0 && s.ipinfo.RussianAS(in.ASN):
+				why = telemetry.RuAS
+			case in.Country == "RU":
+				why = telemetry.RuGeo
+			}
+		}
+		memo[host] = why
+		return why
+	}
+}
+
+func (s *Server) ruWhyNow() func(host string) string {
+	list, _ := ruDomains(prefs.Load(s.db))
+	return s.ruWhy(list)
+}
+
+// handleRussian tells whether clients went to Russian addresses the admin
+// has not seen yet, over a day.
+func (s *Server) handleRussian(w http.ResponseWriter, r *http.Request) error {
+	if err := s.telemetryOn(); err != nil {
+		return err
+	}
+	return s.writeRussian(w, nil)
+}
+
+func (s *Server) writeRussian(w http.ResponseWriter, skipped []string) error {
+	p := prefs.Load(s.db)
+	list, own := ruDomains(p)
+	out := struct {
+		On bool `json:"on"`
+		// Owners: without the IP databases only names are looked at.
+		Owners bool `json:"owners"`
+		// Domains is the size of the list, Own: it is not the default one.
+		Domains int  `json:"domains"`
+		Own     bool `json:"own"`
+		// Skipped are the entries of a list just saved that are no domains.
+		Skipped []string            `json:"skipped,omitempty"`
+		Report  *telemetry.RuReport `json:"report,omitempty"`
+	}{On: !p.RuOff, Owners: s.ipinfo != nil && s.ipinfo.Ready(), Domains: len(list), Own: own, Skipped: skipped}
+	if out.On {
+		now := time.Now().UTC()
+		h := fnv.New64a()
+		for _, d := range list {
+			_, _ = io.WriteString(h, d+"\n")
+		}
+		version := strconv.FormatUint(h.Sum64(), 16)
+		if s.ipinfo != nil {
+			version += s.ipinfo.Version()
+		}
+		rep, err := s.tm.Russian(telemetry.RuQuery{From: now.Add(-24 * time.Hour), To: now, Seen: p.RuSeen, Why: s.ruWhy(list), Version: version})
+		if err != nil {
+			return err
+		}
+		out.Report = rep
+	}
+	writeJSON(w, http.StatusOK, out)
+	return nil
+}
+
+// handleRussianList returns the list of domains as text to edit.
+func (s *Server) handleRussianList(w http.ResponseWriter, r *http.Request) error {
+	if err := s.telemetryOn(); err != nil {
+		return err
+	}
+	list, own := ruDomains(prefs.Load(s.db))
+	writeJSON(w, http.StatusOK, map[string]any{"text": strings.Join(list, "\n"), "own": own})
+	return nil
+}
+
+// handleRussianSet marks the news as seen, turns the warning on or off, or
+// saves the list of domains (an empty text brings the default one back).
+func (s *Server) handleRussianSet(w http.ResponseWriter, r *http.Request) error {
+	if err := s.telemetryOn(); err != nil {
+		return err
+	}
+	var in struct {
+		On   *bool   `json:"on"`
+		Seen bool    `json:"seen"`
+		List *string `json:"list"`
+	}
+	if err := decodeJSON(w, r, &in, 256<<10); err != nil {
+		return err
+	}
+	var list, skipped []string
+	if in.List != nil {
+		list, skipped = telemetry.ParseDomains(*in.List)
+		if len(list) > telemetry.MaxRuDomains {
+			return apperr.Bad("слишком много доменов: %d, а можно %d", len(list), telemetry.MaxRuDomains)
+		}
+		if len(list) == 0 && strings.TrimSpace(*in.List) != "" {
+			return apperr.Bad("в списке нет ни одного домена")
+		}
+		if base, _ := telemetry.ParseDomains(telemetry.RuDefault); slices.Equal(base, list) {
+			list = nil
+		}
+	}
+	if _, err := prefs.Update(s.db, func(p *prefs.Prefs) {
+		if in.On != nil {
+			p.RuOff = !*in.On
+		}
+		if in.Seen {
+			p.RuSeen = time.Now().UTC()
+		}
+		if in.List != nil {
+			p.RuDomains = list
+		}
+	}); err != nil {
+		return err
+	}
+	return s.writeRussian(w, skipped[:min(len(skipped), 20)])
 }
 
 // destQuery reads the filters of the destination lists.
@@ -75,6 +220,7 @@ func (s *Server) destQuery(r *http.Request) (telemetry.DestQuery, error) {
 		XrayQuery: telemetry.XrayQuery{
 			Node: node, From: now.Add(-span(r, 24*time.Hour)), To: now,
 			User: truncate(q.Get("user"), 100), IP: truncate(q.Get("ip"), 60), Host: truncate(q.Get("host"), 200), Limit: PageSize,
+			Ru: s.ruWhyNow(), OnlyRu: q.Get("ru") == "1",
 		},
 		Kind: q.Get("kind"), Text: truncate(q.Get("q"), 100), Sort: q.Get("sort"), Offset: pageOffset(r),
 	}

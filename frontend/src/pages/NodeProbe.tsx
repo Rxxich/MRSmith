@@ -1,16 +1,11 @@
-import { type ReactNode, useState } from 'react'
-import { IconActivityHeartbeat } from '@tabler/icons-react'
 import { count, fmtNum, relTime } from '../lib/format'
-import type { NodeView, OptimizePlan, Probe, SystemStatus } from '../lib/types'
-import { Button, Switch } from '../ui/core'
-import { Modal } from '../ui/overlay'
-import type { NodeJobs } from './NodeRemnanode'
+import type { OptimizePlan, Probe, SystemStatus } from '../lib/types'
 
-const speed = (bps: number) => (bps >= 1e9 ? `${fmtNum(Math.round(bps / 1e8) / 10)} Гбит/с` : `${fmtNum(Math.round(bps / 1e6))} Мбит/с`)
+export const speed = (bps: number) => (bps >= 1e9 ? `${fmtNum(Math.round(bps / 1e8) / 10)} Гбит/с` : `${fmtNum(Math.round(bps / 1e6))} Мбит/с`)
 /** Both directions; the line breaks between them, not inside one. */
 const both = (n: { down: number; up: number }) => `↓ ${speed(n.down)} ↑ ${speed(n.up)}`.replace(/(?<=[↓↑\d]) /g, '\u00a0')
 const TIMES: [string, string, string] = ['раз', 'раза', 'раз']
-const ms = (v: number) => `${fmtNum(v < 10 ? Math.round(v * 10) / 10 : Math.round(v))} мс`
+export const ms = (v: number) => `${fmtNum(v < 10 ? Math.round(v * 10) / 10 : Math.round(v))} мс`
 
 type Tone = 'ok' | 'warn' | 'muted'
 
@@ -114,13 +109,13 @@ function verdict(sys: SystemStatus): string {
 }
 
 /** The last check of the server, or an offer to make one. */
-export function ProbeBlock({ sys, action }: { sys: SystemStatus; action: ReactNode }) {
+export function ProbeBlock({ sys }: { sys: SystemStatus }) {
   const p = sys.probe
   const before = p?.optimized && sys.before && sys.before.at !== p.at ? sys.before : undefined
   return (
     <div className="sys-row probe">
       <div className="sys-main">
-        <b>Проверка сервера</b>
+        <b>Сам сервер</b>
         {p ? (
           <span className="small muted">
             {relTime(p.at)} · {verdict(sys)}
@@ -131,7 +126,6 @@ export function ProbeBlock({ sys, action }: { sys: SystemStatus; action: ReactNo
           </span>
         )}
       </div>
-      <div className="sys-actions">{action}</div>
       {p && (
         <div className="probe-grid">
           {tiles(p, before).map((t) => (
@@ -146,47 +140,6 @@ export function ProbeBlock({ sys, action }: { sys: SystemStatus; action: ReactNo
         </div>
       )}
     </div>
-  )
-}
-
-export function ProbeDialog({ node, jobs, onClose }: { node: NodeView; jobs: NodeJobs; onClose: () => void }) {
-  const [network, setNetwork] = useState(true)
-  const [busy, setBusy] = useState(false)
-  const submit = async () => {
-    setBusy(true)
-    const ok = await jobs.start({ kind: 'probe', probe: { network } })
-    setBusy(false)
-    if (ok) onClose()
-  }
-  return (
-    <Modal
-      open
-      onClose={onClose}
-      title={`Проверка ${node.name}`}
-      footer={
-        <>
-          <Button variant="ghost" onClick={onClose}>
-            Отмена
-          </Button>
-          <Button variant="primary" icon={<IconActivityHeartbeat size={16} />} busy={busy} onClick={submit}>
-            Проверить
-          </Button>
-        </>
-      }
-    >
-      <div className="stack">
-        <p className="small muted">
-          Занимает до минуты и ничего не меняет и не ставит на сервер. На несколько секунд загрузит процессор и канал. Лучше запускать, когда
-          подключены клиенты: по их соединениям видно задержку и потери.
-        </p>
-        <Switch
-          checked={network}
-          onChange={setNetwork}
-          label="Измерить канал"
-          hint="скачает и отправит до 300 МБ через speed.cloudflare.com; без этого размер буферов подбирается только по памяти"
-        />
-      </div>
-    </Modal>
   )
 }
 

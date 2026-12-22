@@ -94,6 +94,18 @@ function IntegrationsPanel() {
       setSavingErrors(false)
     }
   }
+  const setNotifyAttacks = async (enabled: boolean) => {
+    if (!d) return
+    setSavingErrors(true)
+    try {
+      const r = await api.put<{ notifyAttacks: boolean }>('integrations/telegram/attacks', { enabled })
+      info.setData({ ...d, notifyAttacks: r.notifyAttacks })
+    } catch (e) {
+      toast(errorText(e), 'error')
+    } finally {
+      setSavingErrors(false)
+    }
+  }
   return (
     <section className="panel">
       <div className="panel-head">
@@ -132,6 +144,13 @@ function IntegrationsPanel() {
                   ? 'Если набор не обновился по расписанию, панель повторяет попытку через 1, 5 и 10 минут. Когда и повторы не помогли, придёт сообщение, а когда набор снова обновится, ещё одно.'
                   : 'Сначала настройте Telegram в .env.'
               }
+            />
+            <Switch
+              checked={d.telegram.enabled && d.notifyAttacks}
+              onChange={(v) => void setNotifyAttacks(v)}
+              disabled={!d.telegram.enabled || savingErrors}
+              label="Сообщать об атаках на ноды"
+              hint="Когда похоже на DDoS и когда он закончился. Об одной ноде не чаще раза в 15 минут."
             />
             <p className="small muted">
               Задаются в .env: MRSMITH_GITHUB_PROXY, TELEGRAM_TOKEN, ADMIN_ID и TELEGRAM_PROXY. Прокси указывается как socks5:// или socks5h://. После правки перезапустите контейнер.

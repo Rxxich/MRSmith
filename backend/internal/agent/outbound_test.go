@@ -75,6 +75,9 @@ func TestOutboundWindows(t *testing.T) {
 	if p := r[0].Peers[0]; p.IP != "8.8.8.8" || p.N != 3 || p.Port != 443 {
 		t.Fatalf("peer: %+v", p)
 	}
+	if r[0].Peers[0].S != 80 {
+		t.Fatalf("last seen 80 s into the window, got %d", r[0].Peers[0].S)
+	}
 	o.sent(r) // the current window stays
 	now = now.Add(5 * time.Minute)
 	o.look(context.Background())

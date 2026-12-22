@@ -68,6 +68,11 @@ body {
   margin: 0;
 }
 
+/* Pages with and without a scrollbar keep the same width. */
+html {
+  scrollbar-gutter: stable;
+}
+
 body {
   background: var(--scale);
   color: var(--chalk);
@@ -291,6 +296,21 @@ code,
   width: 3px;
   border-radius: 0 3px 3px 0;
   background: var(--straw);
+}
+
+.nav-alert {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin-left: auto;
+  border-radius: 50%;
+  background: var(--rust);
+}
+
+.area-switch .nav-alert {
+  position: absolute;
+  top: -3px;
+  right: -3px;
 }
 
 .nav-count {
@@ -2591,6 +2611,11 @@ label.btn {
   .nav-count {
     display: none;
   }
+  .nav-alert {
+    position: absolute;
+    top: 4px;
+    right: 4px;
+  }
   .nav a[aria-current='page']::before {
     left: 8px;
     right: 8px;
@@ -3508,6 +3533,7 @@ label.btn {
 }
 
 .area-switch a {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -3780,8 +3806,17 @@ a.node-row:hover {
   min-width: 0;
 }
 
+/* As tall as the tabs: these must not move when the period goes. */
 .node-tabs > .node-period {
-  margin-bottom: 8px;
+  margin-bottom: 6px;
+}
+
+.node-tabs > .node-period .segmented {
+  padding: 2px;
+}
+
+.node-tabs > .node-period .segmented button {
+  height: 26px;
 }
 
 .tab-busy {
@@ -4646,6 +4681,88 @@ button.dest-row[aria-expanded='true'] {
 
 .dest-block {
   color: var(--rust);
+}
+
+/* Russian destinations */
+
+.dest-ru .dest-name b,
+.dest-ru .link-btn {
+  color: var(--rust);
+}
+
+.dest-row.dest-ru {
+  background: color-mix(in srgb, var(--rust) 7%, transparent);
+  box-shadow: inset 3px 0 0 var(--rust);
+}
+
+button.dest-row.dest-ru:hover,
+button.dest-row.dest-ru[aria-expanded='true'] {
+  background: color-mix(in srgb, var(--rust) 13%, transparent);
+}
+
+.dest-ru .dest-bar i {
+  background: var(--rust);
+}
+
+.ru-mark {
+  color: var(--rust);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.ru-mark.ru-blocked {
+  color: var(--ash);
+}
+
+.xray-user {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+}
+
+.ru-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.ru-toggle[aria-pressed='true'] {
+  border-color: color-mix(in srgb, var(--rust) 55%, transparent);
+  background: color-mix(in srgb, var(--rust) 16%, var(--anvil));
+  color: var(--chalk);
+}
+
+.ru-toggle[aria-pressed='true'] svg {
+  color: var(--rust);
+}
+
+.ru-alert {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px 20px;
+}
+
+.ru-alert > :first-child {
+  flex: 1 1 320px;
+  min-width: 0;
+}
+
+.ru-alert p {
+  margin: 3px 0 0;
+}
+
+.ru-top {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 14px;
+  overflow-wrap: anywhere;
+}
+
+.ru-top small {
+  color: var(--ash);
 }
 
 .dest-conns {
@@ -5927,6 +6044,189 @@ button.dest-row[aria-expanded='true'] {
 .probe-title {
   color: var(--ash);
   font-size: 12px;
+}
+
+.rep-alone {
+  border-top: 0;
+  margin-top: 0;
+  padding-top: 0;
+}
+
+/* ---- attacks on a node -------------------------------------------------------- */
+
+.chart-mark {
+  fill: var(--rust);
+  opacity: 0.12;
+}
+
+.atk-list {
+  margin-top: 16px;
+}
+
+.atk-row {
+  cursor: pointer;
+}
+
+.atk-when {
+  white-space: nowrap;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  background: none;
+  border: 0;
+  padding: 0;
+}
+
+.atk-full {
+  display: block;
+}
+
+.atk-row td:nth-child(2) {
+  min-width: 150px;
+}
+
+/* ---- the check of a node: sites, speeds, region ------------------------------ */
+
+.chk-speeds {
+  gap: 8px;
+  margin-bottom: 8px;
+  display: grid;
+}
+
+.chk-speed {
+  grid-template-columns: minmax(120px, 190px) minmax(40px, 1fr) 96px 58px;
+  align-items: center;
+  gap: 12px;
+  display: grid;
+}
+
+.chk-speed b {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  font-weight: 560;
+}
+
+.chk-speed > .small {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.chk-track {
+  background: var(--scale);
+  border-radius: 4px;
+  height: 8px;
+  overflow: hidden;
+}
+
+.chk-track i {
+  background: var(--series-3);
+  border-radius: 0 4px 4px 0;
+  height: 100%;
+  display: block;
+}
+
+@media (max-width: 640px) {
+  .chk-speed {
+    grid-template-columns: minmax(0, 1fr) 92px 48px;
+    gap: 4px 8px;
+  }
+
+  .chk-speed .chk-track {
+    grid-area: 2 / 1 / 3 / -1;
+    height: 6px;
+    margin-bottom: 4px;
+  }
+}
+
+.chk-groups {
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 18px 28px;
+  display: grid;
+}
+
+.chk-two {
+  grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+}
+
+.chk-group {
+  color: var(--ash);
+  margin: 0 0 4px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.chk-site {
+  border-bottom: 1px solid var(--seam-soft);
+  align-items: baseline;
+  gap: 10px;
+  padding: 6px 0;
+  display: flex;
+}
+
+.chk-site:last-child {
+  border-bottom: 0;
+}
+
+.chk-site .grow {
+  min-width: 0;
+}
+
+.chk-site .grow .small {
+  overflow-wrap: anywhere;
+  display: block;
+}
+
+.chk-ms {
+  color: var(--chalk-dim);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.chk-country {
+  white-space: nowrap;
+}
+
+.chk-site.is-other .chk-country {
+  color: var(--straw-hi);
+}
+
+.chk-region {
+  align-items: center;
+  gap: 16px;
+  display: flex;
+}
+
+.chk-flag {
+  font-size: 44px;
+  line-height: 1;
+}
+
+.chk-main {
+  font-size: 20px;
+  font-weight: 560;
+}
+
+.chk-share {
+  gap: 2px;
+  max-width: 420px;
+  height: 8px;
+  margin-top: 8px;
+  display: flex;
+}
+
+.chk-share i {
+  background: var(--series-3);
+  border-radius: 2px;
+  flex-basis: 0;
+}
+
+.chk-share i.is-other {
+  background: var(--straw);
+}
+
+.chk-differ {
+  margin: 0;
 }
 
 .plan-table td {

@@ -135,31 +135,39 @@ func parseXray(line string) (xrayLine, bool) {
 	return l, l.Host != ""
 }
 
+// connSum: how many connections, and when the last one came.
+type connSum struct {
+	n  int
+	at time.Time
+}
+
+func (c connSum) more(at time.Time) connSum { return connSum{c.n + 1, at} }
+
 // xrayWindowAcc gathers one window.
 type xrayWindowAcc struct {
 	from    time.Time
-	conns   map[[2]string]int // user, ip
+	conns   map[[2]string]connSum // user, ip
 	dests   map[destKey]int
-	rejects map[string]int
+	rejects map[string]connSum
 	dropped int
 }
 
 func newWindow(from time.Time) *xrayWindowAcc {
-	return &xrayWindowAcc{from: from, conns: map[[2]string]int{}, dests: map[destKey]int{}, rejects: map[string]int{}}
+	return &xrayWindowAcc{from: from, conns: map[[2]string]connSum{}, dests: map[destKey]int{}, rejects: map[string]connSum{}}
 }
 
-func (w *xrayWindowAcc) add(l xrayLine) {
+func (w *xrayWindowAcc) add(l xrayLine, at time.Time) {
 	if !l.Accepted {
-		if _, ok := w.rejects[l.IP]; ok || len(w.rejects) < maxConnKeys {
-			w.rejects[l.IP]++
+		if c, ok := w.rejects[l.IP]; ok || len(w.rejects) < maxConnKeys {
+			w.rejects[l.IP] = c.more(at)
 		} else {
 			w.dropped++
 		}
 		return
 	}
 	ck, dk := [2]string{l.User, l.IP}, destKey{User: l.User, Host: l.Host, Out: l.Out, Port: l.Port}
-	if _, ok := w.conns[ck]; ok || len(w.conns) < maxConnKeys {
-		w.conns[ck]++
+	if c, ok := w.conns[ck]; ok || len(w.conns) < maxConnKeys {
+		w.conns[ck] = c.more(at)
 	} else {
 		w.dropped++
 	}
@@ -176,14 +184,14 @@ func (w *xrayWindowAcc) empty() bool {
 
 func (w *xrayWindowAcc) done() nodeproto.XrayWindow {
 	out := nodeproto.XrayWindow{From: w.from.UTC(), Dropped: w.dropped}
-	for k, n := range w.conns {
-		out.Conns = append(out.Conns, nodeproto.XrayConn{User: k[0], IP: k[1], N: n})
+	for k, c := range w.conns {
+		out.Conns = append(out.Conns, nodeproto.XrayConn{User: k[0], IP: k[1], N: c.n, S: nodeproto.SecOf(w.from, c.at)})
 	}
 	for k, n := range w.dests {
 		out.Dests = append(out.Dests, nodeproto.XrayDest{User: k.User, Host: k.Host, Port: k.Port, Out: k.Out, N: n})
 	}
-	for ip, n := range w.rejects {
-		out.Rejects = append(out.Rejects, nodeproto.XrayConn{IP: ip, N: n})
+	for ip, c := range w.rejects {
+		out.Rejects = append(out.Rejects, nodeproto.XrayConn{IP: ip, N: c.n, S: nodeproto.SecOf(w.from, c.at)})
 	}
 	sort.Slice(out.Conns, func(i, j int) bool { return out.Conns[i].N > out.Conns[j].N })
 	sort.Slice(out.Dests, func(i, j int) bool { return out.Dests[i].N > out.Dests[j].N })
@@ -325,7 +333,7 @@ func (x *xrayLogs) line(s string) {
 		x.closeLocked()
 		x.cur = newWindow(from)
 	}
-	x.cur.add(l)
+	x.cur.add(l, now)
 }
 
 func (x *xrayLogs) closeLocked() {

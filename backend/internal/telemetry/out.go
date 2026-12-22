@@ -68,7 +68,7 @@ func (s *Store) AddOut(node string, ws []nodeproto.OutWindow) error {
 					break
 				}
 				if inc := p.N - before[p.IP]; inc > 0 {
-					if err := histAdd(tx, w.At, node, HistOut, p.IP, portLabel(p.Port), inc); err != nil {
+					if err := histAdd(tx, nodeproto.LastIn(w.From, p.S, w.At), node, HistOut, p.IP, portLabel(p.Port), inc); err != nil {
 						return err
 					}
 				}
@@ -99,8 +99,8 @@ func cleanPeers(in []nodeproto.OutPeer) []nodeproto.OutPeer {
 }
 
 // EachOut calls fn for the addresses the nodes connected to in the windows
-// that overlap [from, to], of one node or all; at is when they were last
-// looked at.
+// that overlap [from, to], of one node or all; at is when each was last
+// seen connected.
 func (s *Store) EachOut(from, to time.Time, node string, fn func(node string, at time.Time, p nodeproto.OutPeer)) error {
 	return s.db.View(func(tx *bolt.Tx) error {
 		first := from.UTC().Add(-nodeproto.OutWindowLen)
@@ -125,7 +125,7 @@ func (s *Store) EachOut(from, to time.Time, node string, fn func(node string, at
 					continue
 				}
 				for _, p := range w.Peers {
-					fn(n, w.At, p)
+					fn(n, nodeproto.LastIn(w.From, p.S, w.At), p)
 				}
 			}
 		}

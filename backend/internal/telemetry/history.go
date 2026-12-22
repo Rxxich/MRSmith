@@ -174,9 +174,9 @@ func backfillHistory(tx *bolt.Tx) error {
 				return nil
 			}
 			_ = ts
-			at := w.From.Add(windowLen)
+			end := w.From.Add(windowLen)
 			for _, c := range w.Conns {
-				if err := histAdd(tx, at, node, HistClient, c.IP, c.User, c.N); err != nil {
+				if err := histAdd(tx, nodeproto.LastIn(w.From, c.S, end), node, HistClient, c.IP, c.User, c.N); err != nil {
 					return err
 				}
 			}

@@ -41,6 +41,8 @@ func (a *Agent) systemInfo(ctx context.Context) *nodeproto.SystemStatus {
 		}
 	}
 	st.Probe, st.Before = readProbe(optProbe), readProbe(optProbeBefore)
+	st.Checks = true
+	st.Sites, st.Region = readJSON[nodeproto.SitesCheck](optSites), readJSON[nodeproto.RegionCheck](optRegion)
 	if raw, err := os.ReadFile(rooted(optSysctl)); err == nil {
 		st.Optimized = true
 		st.SysctlOK, st.SysctlTotal, st.SysctlBad = verifySysctl(string(raw))

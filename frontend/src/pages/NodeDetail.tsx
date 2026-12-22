@@ -1,6 +1,7 @@
 import { type ReactNode, useCallback, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import {
+  IconActivityHeartbeat,
   IconCertificate,
   IconChartLine,
   IconClockUp,
@@ -23,9 +24,11 @@ import { useMe } from '../app/auth'
 import { api, errorText } from '../lib/api'
 import { dateTime, fmtBytes, fmtCompact, fmtSince, publicBase, relTime } from '../lib/format'
 import { useAsync, useInterval, useNow, useTitle } from '../lib/hooks'
-import type { CertsPage, NodeHistory, NodeView, ReputationReport, ReputationResult } from '../lib/types'
+import type { CertsPage, NodeHistory, NodeView } from '../lib/types'
 import { Button, CopyField, Field, Input, Loading, Notice, Segmented, Select } from '../ui/core'
 import { Modal, useOverlay } from '../ui/overlay'
+import { AttackBanner, AttackList, useAttacks } from './NodeAttacks'
+import { CheckPanel } from './NodeCheck'
 import { Containers } from './NodeContainers'
 import { CrowdSecCard } from './NodeCrowdSec'
 import { JobCard, type JobGroup, type NodeJobs, ProtectCard, RemnanodePanel, covers, jobGroup, jobTitle, useNodeJobs } from './NodeRemnanode'
@@ -34,16 +37,17 @@ import { NodeCharts, RANGE_OPTIONS, type Range, type Zoom, ZoomBar, cpuLine, use
 
 const MODE_LABEL = { manage: 'управление', observe: 'только наблюдение' }
 
-type Tab = 'charts' | 'remnanode' | 'protect' | 'server' | 'certs'
+type Tab = 'charts' | 'remnanode' | 'protect' | 'server' | 'check' | 'certs'
 const TABS: { id: Tab; label: string; icon: ReactNode }[] = [
   { id: 'charts', label: 'Мониторинг', icon: <IconChartLine size={16} /> },
   { id: 'remnanode', label: 'Remnanode', icon: <IconStack2 size={16} /> },
   { id: 'protect', label: 'Защита', icon: <IconShieldCheck size={16} /> },
   { id: 'server', label: 'Сервер', icon: <IconServer2 size={16} /> },
+  { id: 'check', label: 'Проверка', icon: <IconActivityHeartbeat size={16} /> },
   { id: 'certs', label: 'Сертификаты', icon: <IconCertificate size={16} /> },
 ]
 /** The tab that shows a job of each block. */
-const JOB_TAB: Record<JobGroup, Tab | undefined> = { remnanode: 'remnanode', protect: 'protect', system: 'server', agent: undefined }
+const JOB_TAB: Record<JobGroup, Tab | undefined> = { remnanode: 'remnanode', protect: 'protect', system: 'server', check: 'check', agent: undefined }
 
 export function NodeDetail() {
   const { id = '' } = useParams()
@@ -85,6 +89,7 @@ function NodePage({ node: n, reload, setNode }: { node: NodeView; reload: () => 
   const near = range === 'hour' || range === 'minute'
   useInterval(() => void reload(), near ? 10_000 : 60_000)
   useInterval(() => void hist.reload(), near ? 10_000 : 60_000, tab === 'charts' && range !== 'minute' && (!zoom || zoom.to > Date.now() - 60_000))
+  const attacks = useAttacks(n, tab === 'charts')
   const changed = useCallback(() => void reload(), [reload])
   const jobs = useNodeJobs(n, changed)
   const [renaming, setRenaming] = useState(false)
@@ -160,6 +165,7 @@ function NodePage({ node: n, reload, setNode }: { node: NodeView; reload: () => 
           </div>
         </Notice>
       )}
+      <AttackBanner node={n} />
       {agentJob && <JobCard job={agentJob} onHide={() => jobs.hide(agentJob.id)} />}
 
       <div className="node-tabs">
@@ -202,14 +208,27 @@ function NodePage({ node: n, reload, setNode }: { node: NodeView; reload: () => 
               onZoom={setZoom}
               clock={live.clock}
               live={live.state}
+              attacks={attacks}
             />
           ) : hist.error ? (
             <Notice tone="error">{hist.error.message}</Notice>
           ) : hist.data ? (
-            <NodeCharts node={n} samples={hist.data.samples} step={hist.data.step} range={range} onRange={setRange} zoom={zoom} onZoom={setZoom} />
+            <NodeCharts node={n} samples={hist.data.samples} step={hist.data.step} range={range} onRange={setRange} zoom={zoom} onZoom={setZoom} attacks={attacks} />
           ) : (
             <Loading />
           ))}
+        {tab === 'charts' && attacks.length > 0 && (
+          <div className="atk-list">
+            <AttackList
+              attacks={attacks}
+              onShow={(from, to) => {
+                if (range === 'minute') setRangeOnly('hour')
+                setZoom({ from, to })
+                window.scrollTo({ top: 0, behavior: 'smooth' })
+              }}
+            />
+          </div>
+        )}
         {tab === 'remnanode' && (
           <div className="stack">
             <RemnanodePanel node={n} jobs={jobs} />
@@ -226,6 +245,11 @@ function NodePage({ node: n, reload, setNode }: { node: NodeView; reload: () => 
           <div className="stack">
             <SystemPanel node={n} jobs={jobs} />
             <ServerFacts node={n} outdated={outdated} onAgent={() => setAgentDialog(true)} />
+          </div>
+        )}
+        {tab === 'check' && (
+          <div className="stack">
+            <CheckPanel node={n} jobs={jobs} />
           </div>
         )}
         {tab === 'certs' && (
@@ -573,7 +597,6 @@ function NodeDomain({ node: n, onDone }: { node: NodeView; onDone: (v: NodeView)
             Cloudflare не нужно: хватит DNS-доступа из «Сертификатов».
           </p>
         )}
-        <Reputation node={n} />
       </div>
       <Modal
         open={open}
@@ -633,115 +656,6 @@ function NodeDomain({ node: n, onDone }: { node: NodeView; onDone: (v: NodeView)
         )}
       </Modal>
     </section>
-  )
-}
-
-const REP_STATUS = { clean: 'не найден', listed: 'найден', unknown: 'не проверить' }
-
-/** How clean the address is: the weight of the lists that found nothing, out of those that answered. */
-function repScore(results: ReputationResult[]) {
-  const checked = results.filter((x) => x.status !== 'unknown')
-  const total = checked.reduce((a, x) => a + (x.weight || 1), 0)
-  const clean = checked.filter((x) => x.status === 'clean').reduce((a, x) => a + (x.weight || 1), 0)
-  return total ? Math.round((clean / total) * 100) : null
-}
-
-/** The node's address and domain against public block lists, checked on request. */
-function Reputation({ node: n }: { node: NodeView }) {
-  // The last check, if any; a new one only by the button.
-  const last = useAsync(() => api.get<ReputationReport | null>(`nodes/${n.id}/reputation`), [n.id, n.domain])
-  const [fresh, setFresh] = useState<{ rep: ReputationReport; domain?: string } | null>(null)
-  const [busy, setBusy] = useState(false)
-  const [err, setErr] = useState('')
-  const [open, setOpen] = useState(false)
-  // A check made before the domain changed no longer counts.
-  const r = (fresh && fresh.domain === n.domain ? fresh.rep : null) || last.data
-  const check = async () => {
-    setBusy(true)
-    setErr('')
-    try {
-      setFresh({ rep: await api.get<ReputationReport>(`nodes/${n.id}/reputation?refresh=1`), domain: n.domain })
-    } catch (e) {
-      setErr(errorText(e))
-    } finally {
-      setBusy(false)
-    }
-  }
-  const listed = r?.results.filter((x) => x.status === 'listed' && !x.info) || []
-  const near = r?.results.filter((x) => x.status === 'listed' && x.info) || []
-  const clean = r?.results.filter((x) => x.status === 'clean') || []
-  const unknown = r?.results.filter((x) => x.status === 'unknown') || []
-  const score = r ? repScore(r.results) : null
-  const tone = score === null ? 'muted' : score >= 90 && !listed.length ? 'ok' : score >= 60 ? 'warn' : 'error'
-  const verdict = !r
-    ? 'Ещё не проверялся. Проверка занимает несколько секунд.'
-    : listed.length
-      ? `Найден в списках: ${listed.map((x) => x.name).join(', ')}`
-      : near.length
-        ? `Сам адрес чист; в списках соседи по сети: ${near.map((x) => x.name).join(', ')}`
-        : clean.length
-          ? `Ни в одном списке не найден (${clean.length} из ${r.results.length})`
-          : 'Ни один список не ответил'
-  const row = (x: ReputationResult) => (
-    <div key={x.id} className="rep-row">
-      <span className={`dot ${x.status === 'clean' ? 'dot-ok' : x.status === 'listed' ? (x.info ? 'dot-pending' : 'dot-error') : 'dot-off'}`} aria-hidden />
-      <div className="grow">
-        <b>{x.name}</b> <span className="small muted">{x.kind === 'ip' ? r?.ip : r?.domain}</span>
-        <div className="small muted">
-          {x.status === 'listed' && <span className="rep-listed">{x.what ? `${x.what}. ` : 'Найден. '}</span>}
-          {x.status === 'unknown' ? `Не ответил: ${x.note}` : `Список: ${x.about}`}
-        </div>
-      </div>
-      <span className={`small rep-${x.status}`}>{REP_STATUS[x.status]}</span>
-      <a className="small" href={x.delist} target="_blank" rel="noreferrer noopener">
-        {x.status === 'listed' ? 'как убрать' : 'сайт'}
-      </a>
-    </div>
-  )
-  return (
-    <div className="rep">
-      <div className="rep-head">
-        <div className="grow">
-          <b>Репутация адреса</b>
-          <div className={`small pt-${tone}`}>{err || verdict}</div>
-          {r && score !== null && (
-            <div className="rep-score" title="Доля проверенных списков, где адреса и домена нет; важные списки весят больше">
-              <span className="rep-bar">
-                <i className={`rep-bar-${tone}`} style={{ width: `${Math.max(3, score)}%` }} />
-              </span>
-              <b className={`pt-${tone}`}>{score}%</b>
-              <span className="small muted">{unknown.some((x) => x.weight >= 20) ? 'чистота по ответившим' : 'чистота'}</span>
-            </div>
-          )}
-          {r && unknown.some((x) => x.weight >= 20) && (
-            <div className="small pt-warn">
-              Не ответили важные списки: {unknown.filter((x) => x.weight >= 20).map((x) => x.name).join(', ')}. Обычно это из-за DNS там, где работает
-              панель; проверьте адрес на их сайте.
-            </div>
-          )}
-          {r && (
-            <div className="small muted">
-              {r.ip}
-              {r.domain ? ` и ${r.domain}` : ''} · {unknown.length ? `не ответили: ${unknown.map((x) => x.name).join(', ')} · ` : ''}
-              {relTime(r.at)}
-            </div>
-          )}
-        </div>
-        <div className="row-flex">
-          {r && (
-            <Button size="sm" variant="ghost" onClick={() => setOpen((v) => !v)}>
-              {open ? 'Скрыть' : 'Подробно'}
-            </Button>
-          )}
-          <Button size="sm" busy={busy} onClick={check}>
-            {r ? 'Проверить заново' : 'Проверить'}
-          </Button>
-        </div>
-      </div>
-      {r && (open || listed.length > 0) && (
-        <div className="rep-list">{[...listed, ...near, ...(open ? [...clean, ...unknown] : [])].map(row)}</div>
-      )}
-    </div>
   )
 }
 

@@ -5,6 +5,7 @@ import { count, dateTime, flagOf, fmtNum, relTime } from '../lib/format'
 import { useAsync, useDebounced, useInterval } from '../lib/hooks'
 import type { AddrInfo, DestDetail, DestPart, DestReport, DestRow } from '../lib/types'
 import { Button, Loading, Notice, Pager, SearchBox, Segmented, Select } from '../ui/core'
+import { RuMark } from './XrayRussian'
 
 export type DestKind = 'site' | 'ip' | 'net'
 
@@ -139,7 +140,7 @@ export function Dests({
             </div>
             {r.rows.map((d) => (
               <Fragment key={d.key}>
-                <button type="button" className="dest-row" role="row" aria-expanded={open === d.key} onClick={() => setOpen(open === d.key ? '' : d.key)}>
+                <button type="button" className={d.ruConns ? 'dest-row dest-ru' : 'dest-row'} role="row" aria-expanded={open === d.key} onClick={() => setOpen(open === d.key ? '' : d.key)}>
                   <span role="cell" className="dest-name">
                     <IconChevronDown size={15} aria-hidden />
                     <span>
@@ -205,6 +206,7 @@ function Under({ d, kind }: { d: DestRow; kind: DestKind }) {
   const blocked = d.outs?.filter(isBlock) || []
   return (
     <>
+      <RuMark why={d.ru} blocked={!d.ruConns} />
       {kind === 'site' && d.names > 1 && <span>{count(d.names, NAMES)}</span>}
       {kind === 'ip' && (d.asn || d.country ? <Owner i={d} /> : <span>владелец неизвестен</span>)}
       {kind === 'net' && (
@@ -325,7 +327,7 @@ function Parts({
       <h3>{title}</h3>
       <div className="dest-scroll">
         {rows.map((p) => (
-          <div key={p.name} className="dest-part">
+          <div key={p.name} className={p.ru ? 'dest-part dest-ru' : 'dest-part'}>
             <span className="dest-part-name">
               {p.name ? (
                 <button type="button" className="link-btn mono truncate" title={hint} onClick={() => onPick(p.name)}>

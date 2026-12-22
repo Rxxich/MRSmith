@@ -40,6 +40,9 @@ const COUNTERS: Record<string, string> = {
   c_invalid: 'Invalid-пакеты',
   c_ban: 'От забаненных',
   c_connlimit: 'Лимит соединений',
+  c_udpflood: 'UDP-флуд',
+  c_reflect: 'Отражённый UDP',
+  c_stray: 'TCP вне соединений',
 }
 
 export function counterName(c: string) {
