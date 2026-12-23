@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { IconAlertTriangle, IconX } from '@tabler/icons-react'
+import { IconAlertTriangle, IconBan, IconX } from '@tabler/icons-react'
 import { api } from '../lib/api'
 import { count, dateTime, fmtClock, fmtCompact, fmtNum } from '../lib/format'
 import { useAsync, useDebounced, useInterval, useTitle } from '../lib/hooks'
@@ -30,6 +30,7 @@ export function XrayLogs() {
   const kind = (params.get('kind') as Kind) || 'host'
   const list = (params.get('list') as DestKind) || 'site'
   const ru = params.get('ru') === '1'
+  const blocked = params.get('block') === '1'
   const [text, setText] = useState(params.get('q') || '')
   const q = useDebounced(text.trim(), 350)
   const set = (patch: Record<string, string>) => {
@@ -41,7 +42,7 @@ export function XrayLogs() {
     setParams(next, { replace: true })
   }
   const nodes = useAsync(() => api.get<NodeList>('nodes'), [])
-  const qs = new URLSearchParams({ range, ...(node ? { node } : {}), ...(q ? { [kind]: q } : {}), ...(ru ? { ru: '1' } : {}) }).toString()
+  const qs = new URLSearchParams({ range, ...(node ? { node } : {}), ...(q ? { [kind]: q } : {}), ...(ru ? { ru: '1' } : {}), ...(blocked ? { block: '1' } : {}) }).toString()
   const rep = useAsync(() => api.get<{ report: XrayReport; keepDays: number }>(`xray?${qs}`), [qs])
   const errs = useAsync(() => api.get<LogLine[]>(`xray/errors${node ? `?node=${node}` : ''}`), [node])
   useInterval(() => {
@@ -74,7 +75,7 @@ export function XrayLogs() {
         nodeName={nodeName}
         onShow={(r) => {
           setText('')
-          set({ ru: '1', q: '', node: '', range: 'day', list: r.sites > 0 ? '' : 'ip' })
+          set({ ru: '1', block: '', q: '', node: '', range: 'day', list: r.sites > 0 ? '' : 'ip' })
         }}
       />
 
@@ -107,6 +108,16 @@ export function XrayLogs() {
             { value: 'ip', label: 'IP клиента' },
           ]}
         />
+        <button
+          type="button"
+          className="btn btn-secondary ru-toggle"
+          aria-pressed={blocked}
+          onClick={() => set({ block: blocked ? '' : '1' })}
+          title="Показать только то, что Xray заблокировал"
+        >
+          <IconBan size={16} aria-hidden />
+          BLOCK
+        </button>
         <RuFilter on={ru} onChange={(v) => set({ ru: v ? '1' : '' })} />
         <div className="xray-search">
           <Input
@@ -152,7 +163,10 @@ export function XrayLogs() {
               <b>
                 <Roll text={String(fmtNum(r.conns))} />
               </b>
-              <span>подключений{ru ? ' в Россию' : q ? ' по запросу' : ''}</span>
+              <span>
+                подключений{ru ? ' в Россию' : q && !blocked ? ' по запросу' : ''}
+                {blocked && ' заблокировано'}
+              </span>
             </div>
             <div>
               <b>
@@ -166,19 +180,22 @@ export function XrayLogs() {
               </b>
               <span>адресов клиентов</span>
             </div>
-            <div>
-              <b>
-                <Roll text={String(fmtNum(r.rejected))} />
-              </b>
-              <span>отклонено Xray</span>
-            </div>
+            {/* refused before they went anywhere: no rule there */}
+            {!blocked && (
+              <div>
+                <b>
+                  <Roll text={String(fmtNum(r.rejected))} />
+                </b>
+                <span>отклонено Xray</span>
+              </div>
+            )}
           </div>
           {r.dropped > 0 && (
             <Notice tone="warn">Часть строк ({fmtNum(r.dropped)}) не вошла в сводки: за 5 минут было слишком много разных адресов.</Notice>
           )}
           {r.timeline.length > 0 && (
             <LineChart
-              title={ru ? 'Подключения в Россию за 5 минут' : 'Подключения за 5 минут'}
+              title={`${blocked ? 'Заблокированные подключения' : 'Подключения'}${ru ? ' в Россию' : ''} за 5 минут`}
               times={r.timeline.map((p) => new Date(p.at).getTime())}
               series={[{ name: 'Подключения', values: r.timeline.map((p) => p.conns) }]}
               from={Date.now() - RANGE_MS[range]}
@@ -192,6 +209,7 @@ export function XrayLogs() {
           )}
           <Dests
             filter={qs}
+            empty={blocked ? 'За этот период Xray ничего такого не блокировал.' : 'За этот период пусто.'}
             kind={list}
             onKind={(v) => set({ list: v === 'site' ? '' : v })}
             nodeName={nodeName}
@@ -199,9 +217,9 @@ export function XrayLogs() {
             onHost={(h) => drill('host', h)}
           />
           <TopUsers rows={r.topUsers} nodeName={nodeName} onPick={(u) => drill('user', u)} />
-          <div className="grid-2">
-            <TopIPs title="Адреса клиентов" hint="Откуда подключались" rows={r.topIps} onPick={(ip) => drill('ip', ip)} />
-            <TopIPs title="Отклонённые" hint="Неверный ID, сканеры, пробы протокола" rows={r.rejects} onPick={(ip) => drill('ip', ip)} />
+          <div className={blocked ? undefined : 'grid-2'}>
+            <TopIPs title="Адреса клиентов" hint={blocked ? 'Откуда эти клиенты подключались в то же время' : 'Откуда подключались'} rows={r.topIps} onPick={(ip) => drill('ip', ip)} />
+            {!blocked && <TopIPs title="Отклонённые" hint="Неверный ID, сканеры, пробы протокола" rows={r.rejects} onPick={(ip) => drill('ip', ip)} />}
           </div>
           <p className="small muted">Сводки хранятся {rep.data?.keepDays} дней (MRSMITH_TELEMETRY_DAYS).</p>
         </>

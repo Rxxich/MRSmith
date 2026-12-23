@@ -526,7 +526,7 @@ function ListsTab({ nodes, nodeName }: TabProps) {
             </div>
             {counters.length === 0 ? (
               <div className="panel-body small muted">
-                Пока ничего не отбито — или на нодах нет защиты remnanode-tools. Счётчики приходят каждые 10 секунд вместе с метриками.
+                Пока ничего не отбито — или на нодах не включена защита. Счётчики приходят каждые 10 секунд вместе с метриками.
               </div>
             ) : (
               <div className="xray-table" role="table">

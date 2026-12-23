@@ -148,7 +148,7 @@ func (a *Agent) ipv6(ctx context.Context, sp *nodeproto.IPv6Spec, st *stepper) e
 		return errors.New("агент работает не от root")
 	}
 	if rntIPv6Off() {
-		return errors.New("IPv6 выключал remnanode-tools, копии настроек сети у него: управляйте им там же (rnt → IPv6)")
+		return errors.New("IPv6 выключал другой скрипт, копии настроек сети у него: управляйте IPv6 там же")
 	}
 	if sp.Off {
 		return a.ipv6Off(ctx, st)

@@ -25,6 +25,7 @@ type Job struct {
 	Updates  *nodeproto.UpdatesSpec  `json:"updates,omitempty"`
 	Cleanup  *nodeproto.CleanupSpec  `json:"cleanup,omitempty"`
 	IPv6     *nodeproto.IPv6Spec     `json:"ipv6,omitempty"`
+	Packages *nodeproto.PackagesSpec `json:"packages,omitempty"`
 	// Secret is the sealed SECRET_KEY of an install or the key of the
 	// CrowdSec console; it never leaves the panel except to the agent, and
 	// goes when the job ends.
@@ -120,6 +121,7 @@ type JobRequest struct {
 	Updates  *nodeproto.UpdatesSpec
 	Cleanup  *nodeproto.CleanupSpec
 	IPv6     *nodeproto.IPv6Spec
+	Packages *nodeproto.PackagesSpec
 }
 
 // CreateJob queues work for a node. An install takes the saved SECRET_KEY.
@@ -144,6 +146,10 @@ func (s *Service) CreateJob(node string, req JobRequest) (*Job, error) {
 		}
 		if req.IPv6 == nil {
 			return nil, apperr.Bad("не сказано, выключить IPv6 или включить")
+		}
+	case nodeproto.JobPackages:
+		if n.Info.Packages == nil {
+			return nil, apperr.Bad("агент этой ноды не умеет обновлять пакеты: обновите его")
 		}
 	default:
 		return nil, apperr.Bad("неизвестное задание")
@@ -239,6 +245,20 @@ func (s *Service) CreateJob(node string, req JobRequest) (*Job, error) {
 	case nodeproto.JobIPv6:
 		sp := *req.IPv6
 		j.IPv6 = &sp
+	case nodeproto.JobPackages:
+		sp := nodeproto.PackagesSpec{}
+		if req.Packages != nil {
+			sp.Names = slices.Compact(slices.Sorted(slices.Values(req.Packages.Names)))
+		}
+		if len(sp.Names) > nodeproto.MaxPackages {
+			return nil, apperr.Bad("не больше %d пакетов за раз", nodeproto.MaxPackages)
+		}
+		for _, name := range sp.Names {
+			if !nodeproto.PackageNameOK(name) {
+				return nil, apperr.Bad("неверное имя пакета")
+			}
+		}
+		j.Packages = &sp
 	}
 	if err := s.db.Put(store.NodeJobs, j.ID, j); err != nil {
 		return nil, err
@@ -330,7 +350,7 @@ func (s *Service) jobForAgent(node string, report *nodeproto.JobState) *nodeprot
 		if j.Status != JobQueued {
 			continue
 		}
-		out := &nodeproto.Job{ID: j.ID, Kind: j.Kind, CrowdSec: j.CrowdSec, Optimize: j.Optimize, Probe: j.Probe, SSH: j.SSH, Updates: j.Updates, Cleanup: j.Cleanup, IPv6: j.IPv6}
+		out := &nodeproto.Job{ID: j.ID, Kind: j.Kind, CrowdSec: j.CrowdSec, Optimize: j.Optimize, Probe: j.Probe, SSH: j.SSH, Updates: j.Updates, Cleanup: j.Cleanup, IPv6: j.IPv6, Packages: j.Packages}
 		if j.Install != nil {
 			key, err := s.box.Open(j.Secret, "job/"+j.ID)
 			if err != nil {

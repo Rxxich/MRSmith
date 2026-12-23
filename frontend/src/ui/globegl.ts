@@ -1,4 +1,5 @@
 import { geoEquirectangular, geoGraticule10, geoPath, type GeoPermissibleObjects } from 'd3-geo'
+import { ArcsGL } from './arcsgl'
 
 /**
  * The still layer of the map on the video card: sea, land, borders, the
@@ -8,6 +9,10 @@ import { geoEquirectangular, geoGraticule10, geoPath, type GeoPermissibleObjects
  * map back into longitude and latitude and reads it. City lights and heat
  * dots are glowing stamps, round on screen as before, added on top by the
  * video card too. Turning the globe then costs the processor nothing.
+ *
+ * Zoomed in past the texture the coast stays sharp: the shader finds the
+ * half-way line of the stretched land edge, the borders are drawn as lines
+ * and the graticule is worked out.
  */
 
 const TW = 4096
@@ -18,9 +23,8 @@ const TEX_PER_DEG = TW / 360
 const LINE_TEX = 1.25
 const LINE_PX = 0.6
 const RAD = Math.PI / 180
-// Above this many device pixels per degree the textures get soft: the map
-// draws vectors instead.
-export const GL_MAX_DEVPX_PER_DEG = 13
+// Above this many device pixels per degree the baked lines get soft and fat.
+const SHARP_DEVPX_PER_DEG = 13
 
 const VS = `#version 300 es
 in vec2 p;
@@ -41,8 +45,23 @@ uniform vec3 uBorder;
 uniform vec3 uChalk;
 uniform float uLineK;
 uniform bool uNight;
+uniform bool uNear; // zoomed in past the texture
+uniform float uAtmo;
+uniform vec2 uSun;
+uniform float uBreath;
 uniform sampler2D uLines;
 out vec4 o;
+const vec3 AIR = vec3(118.0, 176.0, 255.0) / 255.0;
+// how far along a gradient from circle (c0, r0) to (c1, r1) a point lies
+float between(vec2 p, vec2 c0, float r0, vec2 c1, float r1) {
+  vec2 pd = p - c0;
+  vec2 cd = c1 - c0;
+  float rd = r1 - r0;
+  float a = dot(cd, cd) - rd * rd;
+  float b = dot(pd, cd) + r0 * rd;
+  float c = dot(pd, pd) - r0 * r0;
+  return clamp((b - sqrt(max(0.0, b * b - a * c))) / a, 0.0, 1.0);
+}
 const float PI = 3.141592653589793;
 
 float neA(float p) { float p2 = p * p; return 0.8707 + p2 * (-0.131979 + p2 * (-0.013791 + p2 * p2 * p2 * (0.003971 - 0.001529 * p2))); }
@@ -89,8 +108,17 @@ void main() {
   gx.x -= floor(gx.x + 0.5);
   gy.x -= floor(gy.x + 0.5);
   vec3 L = textureGrad(uLines, uv, gx, gy).rgb;
+  if (uNear) {
+    L.r = clamp((L.r - 0.5) / max(fwidth(L.r), 1e-3) + 0.5, 0.0, 1.0);
+    L.g = 0.0;
+    // the graticule: every 10 degrees, up to 80 (every 90 up to the pole)
+    vec2 deg = vec2(lon, lat) * (18.0 / PI);
+    vec2 w = vec2(length(vec2(gx.x, gy.x)) * 36.0, length(vec2(gx.y, gy.y)) * 18.0);
+    vec2 g = clamp(0.8 - abs(fract(deg + 0.5) - 0.5) / max(w, vec2(1e-6)), 0.0, 1.0);
+    L.b = abs(lat) > 1.3963 ? 0.0 : max(g.x, g.y);
+  }
   vec3 col = uSea;
-  col = mix(col, uChalk, min(1.0, L.b * uLineK) * 0.045);
+  col = mix(col, uChalk, min(1.0, L.b * (uNear ? 1.0 : uLineK)) * 0.045);
   col = mix(col, uLand, L.r);
   col = mix(col, uBorder, min(1.0, L.g * uLineK));
   if (uNight) {
@@ -101,7 +129,20 @@ void main() {
     col = mix(col, nc, 0.10 * smoothstep(0.040, 0.066, dn));
     col = mix(col, nc, 0.08 * smoothstep(0.125, 0.153, dn));
   }
-  o = vec4(col * cover, cover);
+  vec4 rim = vec4(0.0);
+  if (uGlobe && uAtmo > 0.0) {
+    // a thin lit rim, thicker towards the Sun, and a haze at the limb
+    float haze = between(px, uT + uSun * uK * 0.12, uK * 0.6, uT, uK);
+    haze = haze < 0.7 ? haze / 0.7 * 0.03 : mix(0.03, 0.2 * uBreath, (haze - 0.7) / 0.3);
+    col = mix(col, AIR, haze * uAtmo);
+    float r = distance(px, uT);
+    if (r < uK * 1.085) {
+      float t = between(px, uT + uSun * uK * 0.05, uK * 0.99, uT, uK * 1.085);
+      float a = (t < 0.3 ? mix(0.34, 0.12, t / 0.3) : mix(0.12, 0.0, (t - 0.3) / 0.7)) * uAtmo * uBreath;
+      rim = vec4(AIR * a, a);
+    }
+  }
+  o = vec4(col * cover, cover) + rim * (1.0 - cover);
 }`
 
 // The glowing stamps: one quad each, placed like the vector map places
@@ -119,7 +160,6 @@ uniform vec4 uRotM;
 uniform float uLam;
 uniform vec3 uAnti;
 uniform float uGlow;
-uniform float uCity;
 uniform float uZs;
 uniform float uDpr;
 uniform float uLimb;
@@ -155,7 +195,7 @@ void main() {
     if (dn < -0.049) show = false;
     float dark = dn > 0.17 ? 1.0 : (dn + 0.049) / 0.219;
     // seen at a slant near the edge, lights crowd and shine brighter
-    a = min(1.6, rat.y * dark * uGlow * uCity * (1.0 + uLimb * edge * edge));
+    a = min(1.6, rat.y * dark * uGlow * (1.0 + uLimb * edge * edge));
   } else {
     a = min(1.0, rat.y * uGlow);
   }
@@ -241,10 +281,11 @@ export interface Frame {
   chalk: RGB
   glow: number
   night: boolean
-  city: number
   heat: boolean
   /** The size factor of the stamps (they grow slower than the zoom). */
   zs: number
+  /** The atmosphere: strength (0: none), the way to the Sun on screen, a slow breath. */
+  air: { k: number; sun: [number, number]; breath: number }
 }
 
 export class GlobeGL {
@@ -263,10 +304,21 @@ export class GlobeGL {
   private heat = 0
   lost = false
   linesReady = false
+  /** What moves over the globe. */
+  readonly arcs: ArcsGL
 
   static create(canvas: HTMLCanvasElement): GlobeGL | null {
     try {
-      const gl = canvas.getContext('webgl2', { alpha: true, premultipliedAlpha: true, antialias: false, depth: false, stencil: false })
+      // A browser that draws WebGL on the processor would take seconds a
+      // frame: it says so, and the map is drawn on a plain canvas instead.
+      const gl = canvas.getContext('webgl2', {
+        alpha: true,
+        premultipliedAlpha: true,
+        antialias: false,
+        depth: false,
+        stencil: false,
+        failIfMajorPerformanceCaveat: true,
+      })
       if (!gl || gl.getParameter(gl.MAX_TEXTURE_SIZE) < TW) return null
       return new GlobeGL(canvas, gl)
     } catch {
@@ -297,11 +349,11 @@ export class GlobeGL {
       return prog
     }
     this.prog = link(VS, FS)
-    for (const n of ['uView', 'uDpr', 'uGlobe', 'uT', 'uK', 'uRot', 'uAnti', 'uSea', 'uLand', 'uBorder', 'uChalk', 'uLineK', 'uNight', 'uLines']) {
+    for (const n of ['uView', 'uDpr', 'uGlobe', 'uT', 'uK', 'uRot', 'uAnti', 'uSea', 'uLand', 'uBorder', 'uChalk', 'uLineK', 'uNight', 'uNear', 'uAtmo', 'uSun', 'uBreath', 'uLines']) {
       this.u[n] = gl.getUniformLocation(this.prog, n)
     }
     this.sprite = link(SPRITE_VS, SPRITE_FS)
-    for (const n of ['uSize', 'uGlobe', 'uT', 'uK', 'uRotM', 'uLam', 'uAnti', 'uGlow', 'uCity', 'uZs', 'uDpr', 'uLimb']) {
+    for (const n of ['uSize', 'uGlobe', 'uT', 'uK', 'uRotM', 'uLam', 'uAnti', 'uGlow', 'uZs', 'uDpr', 'uLimb']) {
       this.su[n] = gl.getUniformLocation(this.sprite, n)
     }
     // one triangle over the whole canvas
@@ -342,6 +394,7 @@ export class GlobeGL {
     this.heatVAO = instanced(this.heatBuf)
     const ext = gl.getExtension('EXT_texture_filter_anisotropic')
     this.lines = this.texture()
+    this.arcs = new ArcsGL(gl, link)
     if (ext) gl.texParameterf(gl.TEXTURE_2D, ext.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(8, gl.getParameter(ext.MAX_TEXTURE_MAX_ANISOTROPY_EXT)))
   }
 
@@ -403,6 +456,7 @@ export class GlobeGL {
 
   /** Land, borders and the graticule, once. */
   bakeLines(land: GeoPermissibleObjects, borders: GeoPermissibleObjects) {
+    if ('coordinates' in borders && borders.type === 'MultiLineString') this.arcs.setBorders(borders.coordinates as [number, number][][])
     const { c, g } = this.canvas()
     const path = geoPath(geoEquirectangular().scale(TW / (2 * Math.PI)).translate([TW / 2, TH / 2]), g)
     g.beginPath()
@@ -452,6 +506,11 @@ export class GlobeGL {
     const lineCss = LINE_TEX / (TEX_PER_DEG / (f.scale * RAD))
     gl.uniform1f(u.uLineK, Math.max(0.2, Math.min(2.5, LINE_PX / lineCss)))
     gl.uniform1i(u.uNight, f.night ? 1 : 0)
+    const near = f.scale * f.dpr * RAD > SHARP_DEVPX_PER_DEG
+    gl.uniform1i(u.uNear, near ? 1 : 0)
+    gl.uniform1f(u.uAtmo, f.air.k)
+    gl.uniform2fv(u.uSun, f.air.sun)
+    gl.uniform1f(u.uBreath, f.air.breath)
     gl.activeTexture(gl.TEXTURE0)
     gl.bindTexture(gl.TEXTURE_2D, this.lines)
     gl.uniform1i(u.uLines, 0)
@@ -460,6 +519,7 @@ export class GlobeGL {
     gl.clear(gl.COLOR_BUFFER_BIT)
     gl.bindVertexArray(this.quadVAO)
     gl.drawArrays(gl.TRIANGLES, 0, 3)
+    if (near) this.arcs.drawBorders(f, f.border, LINE_PX)
 
     // the stamps, added: colour adds up, the coverage stays
     if ((f.night && this.cities) || (f.heat && this.heat)) {
@@ -473,7 +533,6 @@ export class GlobeGL {
       gl.uniform1f(v.uLam, f.rot[0] * RAD)
       gl.uniform3fv(v.uAnti, f.anti)
       gl.uniform1f(v.uGlow, f.glow)
-      gl.uniform1f(v.uCity, f.city)
       gl.uniform1f(v.uZs, f.zs)
       gl.uniform1f(v.uDpr, f.dpr)
       gl.uniform1f(v.uLimb, CITY_LIMB)

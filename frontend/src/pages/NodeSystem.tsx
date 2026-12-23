@@ -1,4 +1,5 @@
 import { type ReactNode, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { IconAdjustmentsHorizontal, IconArrowBackUp, IconBrush, IconKey, IconNetworkOff, IconRefreshAlert } from '@tabler/icons-react'
 import { fmtNum, relTime } from '../lib/format'
 import type { IPv6Status, MemoryStatus, NodeView, OptimizePlan, SSHStatus, SystemStatus } from '../lib/types'
@@ -77,7 +78,7 @@ export function SystemPanel({ node, jobs }: { node: NodeView; jobs: NodeJobs }) 
       <div className="panel-head">
         <div>
           <h2>Система</h2>
-          <p>Оптимизация сети, SSH и обновления — как в remnanode-tools</p>
+          <p>Оптимизация сети, IPv6, SSH и обновления</p>
         </div>
       </div>
       {!sys ? (
@@ -118,7 +119,7 @@ export function SystemPanel({ node, jobs }: { node: NodeView; jobs: NodeJobs }) 
             )}
           </SSHRow>
           {sys.ssh && (sys.ssh.managedPorts?.length ?? 0) > 1 && <ClosePorts ssh={sys.ssh} ip={publicIP(node)} disabled={!can} jobs={jobs} />}
-          <UpdatesRow sys={sys}>
+          <UpdatesRow sys={sys} node={node}>
             {sys.updates !== 'agent' && (
               <Button size="sm" icon={<IconRefreshAlert size={15} />} disabled={!can} onClick={() => updates(false)}>
                 {sys.updates === 'os' ? 'Исключить Docker' : 'Включить'}
@@ -163,7 +164,7 @@ function Row({ title, tone, state, more, actions }: { title: string; tone: Tone;
 function OptimizeRow({ sys, children }: { sys: SystemStatus; children: ReactNode }) {
   const t = 'Оптимизация сети и ядра'
   const now = [sys.congestion, sys.qdisc].filter(Boolean).join(' + ')
-  if (sys.optForeign) return <Row title={t} tone="warn" state="стоит оптимизация remnanode-tools: откатите её в rnt, чтобы управляла панель" />
+  if (sys.optForeign) return <Row title={t} tone="warn" state="стоит оптимизация другого скрипта: откатите её там же, чтобы управляла панель" />
   if (!sys.optimized)
     return (
       <Row
@@ -212,8 +213,8 @@ function IPv6Row({ v6, disabled, onSwitch }: { v6?: IPv6Status; disabled: boolea
       <Row
         title="IPv6"
         tone={v6.state === 'off' ? 'ok' : 'warn'}
-        state={v6.state === 'partial' ? `выключал remnanode-tools, но он снова работает на ${live}` : 'выключен через remnanode-tools'}
-        more="Управляется там же: rnt → IPv6"
+        state={v6.state === 'partial' ? `выключал другой скрипт, но он снова работает на ${live}` : 'выключен другим скриптом'}
+        more="Включить обратно можно там же, где выключали."
       />
     )
   const wrong = [
@@ -255,7 +256,7 @@ function IPv6Row({ v6, disabled, onSwitch }: { v6?: IPv6Status; disabled: boolea
 
 function SSHRow({ ssh, children }: { ssh?: SSHStatus; children: ReactNode }) {
   if (!ssh) return <Row title="SSH" tone="muted" state="нет данных" />
-  if (ssh.foreign) return <Row title="SSH" tone="warn" state="укреплён remnanode-tools: снимите его настройки в rnt, чтобы управляла панель" />
+  if (ssh.foreign) return <Row title="SSH" tone="warn" state="укреплён другим скриптом: снимите его настройки там же, чтобы управляла панель" />
   if (ssh.noInclude)
     return <Row title="SSH" tone="error" state="sshd_config не подключает sshd_config.d: настроить без правки основного файла нельзя" />
   if (ssh.note) return <Row title="SSH" tone="error" state={ssh.note} />
@@ -389,7 +390,8 @@ function CleanupDialog({ node, jobs, onClose }: { node: NodeView; jobs: NodeJobs
   )
 }
 
-function UpdatesRow({ sys, children }: { sys: SystemStatus; children: ReactNode }) {
+function UpdatesRow({ sys, node, children }: { sys: SystemStatus; node: NodeView; children: ReactNode }) {
+  const pk = node.info.packages
   const state =
     sys.updates === 'agent'
       ? 'включены: Docker не обновляется сам, без перезагрузок'
@@ -401,7 +403,19 @@ function UpdatesRow({ sys, children }: { sys: SystemStatus; children: ReactNode 
       title="Автообновления безопасности"
       tone={sys.updates ? 'ok' : 'muted'}
       state={state}
-      more={sys.rebootRequired ? <span className="pt-warn">Нужна перезагрузка: обновилось ядро или системные библиотеки.</span> : undefined}
+      more={
+        sys.rebootRequired || pk?.total ? (
+          <>
+            {sys.rebootRequired && <div className="pt-warn">Нужна перезагрузка: обновилось ядро или системные библиотеки.</div>}
+            {!!pk?.total && (
+              <div>
+                Ждут установки: {pk.total}
+                {!!pk.security && <span className="pt-error">, для безопасности {pk.security}</span>}. <Link to={`/infra/nodes/${node.id}`}>Список — в «Мониторинге»</Link>
+              </div>
+            )}
+          </>
+        ) : undefined
+      }
       actions={children}
     />
   )

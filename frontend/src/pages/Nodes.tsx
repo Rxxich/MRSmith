@@ -1,6 +1,6 @@
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { IconArrowDown, IconArrowUp, IconCircleCheck, IconPlus, IconServer2, IconTerminal2 } from '@tabler/icons-react'
+import { IconArrowDown, IconArrowUp, IconCircleCheck, IconPlus, IconServer2, IconShieldExclamation, IconTerminal2 } from '@tabler/icons-react'
 import { api, errorText } from '../lib/api'
 import { fmtBits, fmtBytes, relTime } from '../lib/format'
 import { useAsync, useInterval, useNow, useTitle } from '../lib/hooks'
@@ -108,6 +108,12 @@ function NodeRow({ n, version }: { n: NodeView; version: string }) {
           <div className="truncate">
             <b>{n.name}</b>
             {n.info.agent && n.info.agent !== version && <span className="tag tag-muted node-old">агент {n.info.agent}</span>}
+            {!!n.info.packages?.security && (
+              <span className="tag tag-error node-old" title={`Обновлений безопасности: ${n.info.packages.security}. Они на странице ноды, «Мониторинг»`}>
+                <IconShieldExclamation size={13} aria-hidden />
+                {n.info.packages.security}
+              </span>
+            )}
           </div>
           <div className="small muted truncate">
             {n.attack ? <span className="rep-listed">похоже на атаку</span> : n.online ? 'на связи' : `нет связи ${relTime(n.lastSeen)}`}

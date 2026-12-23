@@ -59,7 +59,7 @@ func (s *Server) handleXray(w http.ResponseWriter, r *http.Request) error {
 	rep, err := s.tm.QueryXray(telemetry.XrayQuery{
 		Node: node, From: now.Add(-span(r, 24*time.Hour)), To: now,
 		User: truncate(q.Get("user"), 100), IP: truncate(q.Get("ip"), 60), Host: truncate(q.Get("host"), 200), Limit: 100,
-		Ru: s.ruWhyNow(), OnlyRu: q.Get("ru") == "1",
+		Ru: s.ruWhyNow(), OnlyRu: q.Get("ru") == "1", OnlyBlocked: q.Get("block") == "1",
 	})
 	if err != nil {
 		return err
@@ -220,7 +220,7 @@ func (s *Server) destQuery(r *http.Request) (telemetry.DestQuery, error) {
 		XrayQuery: telemetry.XrayQuery{
 			Node: node, From: now.Add(-span(r, 24*time.Hour)), To: now,
 			User: truncate(q.Get("user"), 100), IP: truncate(q.Get("ip"), 60), Host: truncate(q.Get("host"), 200), Limit: PageSize,
-			Ru: s.ruWhyNow(), OnlyRu: q.Get("ru") == "1",
+			Ru: s.ruWhyNow(), OnlyRu: q.Get("ru") == "1", OnlyBlocked: q.Get("block") == "1",
 		},
 		Kind: q.Get("kind"), Text: truncate(q.Get("q"), 100), Sort: q.Get("sort"), Offset: pageOffset(r),
 	}

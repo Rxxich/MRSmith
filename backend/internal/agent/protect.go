@@ -203,7 +203,7 @@ func shapeOf(sp *nodeproto.GuardSpec) string {
 
 func (p *protector) apply(ctx context.Context, sp *nodeproto.GuardSpec) error {
 	if foreignGuard(ctx) {
-		return errors.New("на сервере стоит защита remnanode-tools: снимите её в rnt (или переустановите ноду), чтобы защитой управляла панель")
+		return errors.New("на сервере стоит защита другого скрипта: снимите её там же (или переустановите ноду), чтобы защитой управляла панель")
 	}
 	if _, ok := lookPath("nft"); !ok {
 		if _, err := runCmd(ctx, 5*time.Minute, "apt-get", append(aptOpts, "install", "nftables")...); err != nil {

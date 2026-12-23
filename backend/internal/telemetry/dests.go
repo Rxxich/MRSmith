@@ -172,7 +172,7 @@ func (s *Store) dests(q *XrayQuery, fn func(node string, start, at time.Time, d 
 		match := q.matcher(w)
 		for i := range w.Dests {
 			d := &w.Dests[i]
-			if match(d.User) && q.destOK(d.Host) {
+			if match(d.User) && q.destOK(d) {
 				fn(node, start, at, d)
 			}
 		}

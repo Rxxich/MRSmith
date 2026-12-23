@@ -284,7 +284,7 @@ func TestRussianDestinations(t *testing.T) {
 	e.agentDo(nodeproto.PathSync, de.Token, nodeproto.SyncRequest{
 		Xray: []nodeproto.XrayWindow{{From: now.Add(-5 * time.Minute).Truncate(5 * time.Minute),
 			Conns: []nodeproto.XrayConn{{User: "101", IP: "1.2.3.4", N: 9}},
-			Dests: []nodeproto.XrayDest{{User: "101", Host: "www.x.com", N: 3}, {User: "101", Host: "ozon.ru", N: 4}, {User: "101", Host: "one.example", N: 2}}}},
+			Dests: []nodeproto.XrayDest{{User: "101", Host: "www.x.com", N: 3}, {User: "101", Host: "ozon.ru", N: 4}, {User: "101", Host: "one.example", N: 2}, {User: "101", Host: "ads.test", Out: "BLOCK", N: 5}}}},
 	})
 	has := func(what string, b []byte, want ...string) {
 		t.Helper()
@@ -300,6 +300,12 @@ func TestRussianDestinations(t *testing.T) {
 	has("filter", b, `"total":1`, `"ruConns":4`)
 	_, b = e.do("GET", "/api/xray?range=hour&ru=1", nil, nil)
 	has("report", b, `"conns":4`, `"ru":4`)
+	_, b = e.do("GET", "/api/xray/dests?range=hour&kind=site&block=1", nil, nil)
+	has("blocked", b, `"total":1`, `"key":"ads.test"`, `"outs":["BLOCK"]`)
+	_, b = e.do("GET", "/api/xray?range=hour&block=1", nil, nil)
+	has("blocked report", b, `"conns":5`)
+	_, b = e.do("GET", "/api/xray/dest?range=hour&kind=site&key=x.com&block=1", nil, nil)
+	has("not blocked", b, `"conns":0`)
 
 	_, b = e.do("PUT", "/api/xray/russian", map[string]any{"seen": true}, nil)
 	has("seen", b, `"conns":0`)
@@ -426,6 +432,25 @@ func TestAlertsGuardAndMap(t *testing.T) {
 		t.Fatalf("recent: %s", b)
 	}
 
+	// a node left out takes all that is its own with it
+	for _, q := range []string{"range=hour", "range=month&heat=30"} {
+		_, b = e.do("GET", "/api/security/map?"+q+"&without="+de.NodeID, nil, nil)
+		for _, want := range []string{`"nodes":[]`, `"points":[]`, `"recent":[]`, `"totals":{}`, `"unplaced":0`, `"heat":[]`} {
+			if !strings.Contains(string(b), want) {
+				t.Fatalf("map without the node (%s): no %s in %s", q, want, b)
+			}
+		}
+	}
+	other := strings.Repeat("0", len(de.NodeID))
+	if _, b := e.do("GET", "/api/security/map?range=hour&without="+other, nil, nil); !strings.Contains(string(b), `"unplaced":2`) || !strings.Contains(string(b), "6.6.6.6") {
+		t.Fatalf("map without another node: %s", b)
+	}
+	for _, p := range []string{"map?without=nonsense", "map/heat?days=7&without=" + other + ",x"} {
+		if r, _ := e.do("GET", "/api/security/"+p, nil, nil); r.StatusCode != 400 {
+			t.Fatalf("%s = %d", p, r.StatusCode)
+		}
+	}
+
 	// map settings: by default only sources active in the last 15 minutes
 	if _, b := e.do("GET", "/api/security/map/settings", nil, nil); !strings.Contains(string(b), `"liveOnly":true`) || !strings.Contains(string(b), `"liveMinutes":15`) {
 		t.Fatalf("default settings: %s", b)
@@ -494,13 +519,27 @@ func TestAlertsGuardAndMap(t *testing.T) {
 	if code, _ := put("outTracer", "laser"); code != 400 {
 		t.Fatalf("bad tracer accepted: %d", code)
 	}
-	// where the node itself connects to: two addresses for the IP base
+	// where the node itself connects to: two addresses for the IP base; the
+	// one of ten minutes ago is not shown, whatever the map shows
+	old := now.Add(-15 * time.Minute).Truncate(nodeproto.OutWindowLen)
 	e.agentDo(nodeproto.PathSync, de.Token, nodeproto.SyncRequest{Out: []nodeproto.OutWindow{{
+		From: old, At: old.Add(nodeproto.OutWindowLen),
+		Peers: []nodeproto.OutPeer{{IP: "8.8.4.4", Port: 443, N: 3}},
+	}, {
 		From: now.Truncate(nodeproto.OutWindowLen), At: now,
 		Peers: []nodeproto.OutPeer{{IP: "9.9.9.9", Port: 443, N: 7}, {IP: "1.0.0.1", Port: 53, N: 2}, {IP: "nonsense", Port: 1, N: 1}},
 	}}})
-	if _, b := e.do("GET", "/api/security/map?live=15", nil, nil); !strings.Contains(string(b), `"unplaced":4`) {
+	if _, b := e.do("GET", "/api/security/map?live=15", nil, nil); !strings.Contains(string(b), `"unplaced":4`) || !strings.Contains(string(b), `"outFor":300`) {
 		t.Fatalf("outgoing: %s", b)
+	}
+	if _, b := e.do("GET", "/api/security/map?live=2", nil, nil); !strings.Contains(string(b), `"outFor":120`) {
+		t.Fatalf("outgoing of a short window: %s", b)
+	}
+	// four sources over the period and the two fresh addresses
+	for _, r := range []string{"day", "month"} {
+		if _, b := e.do("GET", "/api/security/map?range="+r, nil, nil); !strings.Contains(string(b), `"unplaced":6`) {
+			t.Fatalf("outgoing of the %s: %s", r, b)
+		}
 	}
 }
 
@@ -819,6 +858,40 @@ func TestSystemJobs(t *testing.T) {
 	res = nodeproto.SyncResponse{}
 	json.Unmarshal(b, &res)
 	if res.Job == nil || res.Job.Kind != "ipv6" || res.Job.IPv6 == nil || !res.Job.IPv6.Off {
+		t.Fatalf("agent got: %s", b)
+	}
+	done = nodeproto.JobState{ID: res.Job.ID, Kind: "ipv6", Status: "done", Started: time.Now(), Finished: time.Now(), Steps: []nodeproto.JobStep{}}
+	e.agentDo(nodeproto.PathSync, n.Token, nodeproto.SyncRequest{Info: info, Job: &done})
+	// packages: the list is kept apart from the node and cleaned
+	upd := func(names ...string) map[string]any {
+		return map[string]any{"kind": "packages", "packages": map[string]any{"names": names}}
+	}
+	if r, b := e.do("POST", jobs, upd("bash"), nil); r.StatusCode != 400 || !strings.Contains(string(b), "обновите") {
+		t.Fatalf("packages on an old agent: %d %s", r.StatusCode, b)
+	}
+	info.Packages = &nodeproto.PackagesStatus{At: time.Now(), Total: 2, Security: 1}
+	e.agentDo(nodeproto.PathSync, n.Token, nodeproto.SyncRequest{Info: info, Packages: &nodeproto.PackageList{Items: []nodeproto.PackageUpdate{
+		{Name: "bash", From: "1", To: "2", Security: true, Effect: "weird"}, {Name: "--force", From: "1", To: "2"}, {Name: "libstdc++6", From: "1", To: strings.Repeat("9", 200)},
+	}}})
+	e.agentDo(nodeproto.PathSync, n.Token, nodeproto.SyncRequest{Info: info}) // no list: unchanged
+	var got struct{ Packages []nodeproto.PackageUpdate }
+	_, b = e.do("GET", "/api/nodes/"+n.NodeID+"/packages", nil, nil)
+	json.Unmarshal(b, &got)
+	if len(got.Packages) != 2 || !got.Packages[0].Security || got.Packages[0].Effect != "" || len(got.Packages[1].To) != 100 {
+		t.Fatalf("packages: %s", b)
+	}
+	for _, bad := range []string{"-y", "a=1", "bash-", "a b", "~nbash", "?essential", "../x.deb"} {
+		if r, _ := e.do("POST", jobs, upd(bad), nil); r.StatusCode != 400 {
+			t.Fatalf("package name %q taken", bad)
+		}
+	}
+	if r, b := e.do("POST", jobs, upd("libstdc++6", "bash", "bash"), nil); r.StatusCode != 200 {
+		t.Fatalf("packages: %d %s", r.StatusCode, b)
+	}
+	_, b = e.agentDo(nodeproto.PathSync, n.Token, nodeproto.SyncRequest{Info: info})
+	res = nodeproto.SyncResponse{}
+	json.Unmarshal(b, &res)
+	if res.Job == nil || res.Job.Packages == nil || strings.Join(res.Job.Packages.Names, " ") != "bash libstdc++6" {
 		t.Fatalf("agent got: %s", b)
 	}
 }

@@ -26,13 +26,15 @@ type XrayQuery struct {
 	// asks. OnlyRu keeps only such destinations.
 	Ru     func(host string) string
 	OnlyRu bool
+	// OnlyBlocked keeps only what Xray sent to a blocking outbound.
+	OnlyBlocked bool
 }
 
 // byDest: the filter picks destinations, so connections are counted by them.
-func (q *XrayQuery) byDest() bool { return q.Host != "" || q.OnlyRu }
+func (q *XrayQuery) byDest() bool { return q.Host != "" || q.OnlyRu || q.OnlyBlocked }
 
-func (q *XrayQuery) destOK(host string) bool {
-	return (q.Host == "" || hostMatch(host, q.Host)) && (!q.OnlyRu || q.Ru != nil && q.Ru(host) != "")
+func (q *XrayQuery) destOK(d *nodeproto.XrayDest) bool {
+	return (!q.OnlyBlocked || Blocked(d.Out)) && (q.Host == "" || hostMatch(d.Host, q.Host)) && (!q.OnlyRu || q.Ru != nil && q.Ru(d.Host) != "")
 }
 
 // windowLen is how long one agent summary covers.
@@ -153,8 +155,8 @@ func (q *XrayQuery) matcher(w *nodeproto.XrayWindow) func(string) bool {
 	}
 	if q.byDest() {
 		hs := map[string]bool{}
-		for _, dst := range w.Dests {
-			if set[dst.User] && q.destOK(dst.Host) {
+		for i := range w.Dests {
+			if dst := &w.Dests[i]; set[dst.User] && q.destOK(dst) {
 				hs[dst.User] = true
 			}
 		}
@@ -222,8 +224,9 @@ func (s *Store) QueryXray(q XrayQuery) (*XrayReport, error) {
 				ip.last = last
 			}
 		}
-		for _, dst := range w.Dests {
-			if !match(dst.User) || !q.destOK(dst.Host) {
+		for i := range w.Dests {
+			dst := &w.Dests[i]
+			if !match(dst.User) || !q.destOK(dst) {
 				continue
 			}
 			u := users[dst.User]

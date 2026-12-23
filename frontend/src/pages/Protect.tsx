@@ -43,7 +43,7 @@ const lines = (s: string) =>
 /** How the protection stands on one node. */
 function nodeState(n: GuardPage['nodes'][number], version: string): { tone: 'ok' | 'warn' | 'error' | 'muted'; text: string } {
   const g = n.guard
-  if (g?.foreign) return { tone: 'warn', text: 'стоит защита remnanode-tools — снимите её в rnt, чтобы управляла панель' }
+  if (g?.foreign) return { tone: 'warn', text: 'стоит защита другого скрипта — снимите её там же, чтобы управляла панель' }
   if (n.mode !== 'manage') return { tone: 'muted', text: 'агент в режиме «только наблюдать»' }
   if (!n.protect) return g?.managed ? { tone: 'warn', text: 'снимается…' } : { tone: 'muted', text: 'выключена' }
   if (g?.error) return { tone: 'error', text: g.error }
@@ -147,7 +147,7 @@ export function Protect() {
         <div>
           <h1>Защита</h1>
           <p>
-            Защита нод на nftables, как в remnanode-tools: анти-скан, перебор SSH, SYN-, UDP- и ICMP-флуд, мусорные пакеты, блок-листы. Один профиль на все
+            Защита нод на nftables: анти-скан, перебор SSH, SYN-, UDP- и ICMP-флуд, мусорные пакеты, блок-листы. Один профиль на все
             ноды, включается на каждой. Порты она не закрывает (это делает ufw), а режет атаки на открытые. После применения агент проверяет связь с
             панелью: если её нет 2,5 минуты, защита снимается сама.
           </p>

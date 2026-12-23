@@ -254,7 +254,7 @@ func TestProtector(t *testing.T) {
 	sp4 := testSpec()
 	sp4.Version = "v4"
 	p.handle(ctx, sp4)
-	if p.pending != "" || !strings.Contains(p.err, "remnanode-tools") {
+	if p.pending != "" || !strings.Contains(p.err, "другого скрипта") {
 		t.Fatalf("foreign: %+v", p)
 	}
 	// observe mode never applies

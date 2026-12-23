@@ -56,6 +56,7 @@ type Agent struct {
 	// tuning is held while the kernel's values are changed: by a job or by
 	// the check after a reboot.
 	tuning sync.Mutex
+	pkgs   packages
 	// replaced: a new build of the agent is in place; it starts once the
 	// panel has heard the job ended (restart then).
 	replaced atomic.Bool
@@ -165,6 +166,9 @@ func (a *Agent) sync(ctx context.Context, failures *int) time.Duration {
 	sysCtx, sysCancel := context.WithTimeout(ctx, 30*time.Second)
 	info.System = a.systemInfo(sysCtx)
 	sysCancel()
+	var pkgs *nodeproto.PackageList
+	var pkgsGen int
+	info.Packages, pkgs, pkgsGen = a.pkgs.report()
 	report := a.certReport()
 	var windows []nodeproto.XrayWindow
 	var xerrs []nodeproto.LogLine
@@ -178,7 +182,7 @@ func (a *Agent) sync(ctx context.Context, failures *int) time.Duration {
 	res, err := a.client.Sync(ctx, nodeproto.SyncRequest{
 		Info: info, Samples: samples, Certs: report, Xray: windows, XrayErrors: xerrs,
 		CrowdSec: decisions, CrowdSecEmpty: noDecisions, CrowdSecAlerts: alerts, Guard: guard, Job: job,
-		Unbanned: a.unbanned, Out: outs,
+		Unbanned: a.unbanned, Out: outs, Packages: pkgs,
 	})
 	if err != nil {
 		if a.xray != nil {
@@ -207,6 +211,7 @@ func (a *Agent) sync(ctx context.Context, failures *int) time.Duration {
 	a.delivered(samples)
 	a.cs.sent(csHash)
 	a.out.sent(outs)
+	a.pkgs.delivered(pkgsGen)
 	a.unbanned = a.unban(ctx, res.Unban)
 	a.guard.sent(guard)
 	a.jobs.sent(job)
@@ -259,6 +264,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	go a.waitLoop(ctx)
 	go a.out.run(ctx)
 	go a.keepLoop(ctx)
+	go a.packagesLoop(ctx)
 	ports := time.NewTicker(sampleEvery)
 	defer ports.Stop()
 	// The first report goes out soon, so the node shows up at once.

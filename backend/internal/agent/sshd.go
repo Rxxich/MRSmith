@@ -140,7 +140,7 @@ func dropInPorts() []int {
 // already is left out: the agent's file comes first and would win.
 func renderSSHDropIn(sp *nodeproto.SSHSpec, eff map[string][]string, kbd string) string {
 	var b strings.Builder
-	b.WriteString("# MRSmith: укрепление SSH (как в remnanode-tools). Файл пишет агент, правки сотрутся.\n")
+	b.WriteString("# MRSmith: укрепление SSH. Файл пишет агент, правки сотрутся.\n")
 	if v, err := strconv.Atoi(first(eff, "logingracetime")); err != nil || v == 0 || v > 30 {
 		b.WriteString("LoginGraceTime 30\n")
 	}
@@ -270,7 +270,7 @@ func (a *Agent) hardenSSH(ctx context.Context, sp *nodeproto.SSHSpec, st *steppe
 			return "", errors.New(sshdConfig + " не подключает sshd_config.d: настроить без правки основного файла нельзя")
 		}
 		if exists(rooted(rntSSHDropIn)) {
-			return "", errors.New("SSH уже укреплён remnanode-tools: снимите его настройки в rnt (Защита → Снять защиту → Настройки sshd), чтобы управляла панель")
+			return "", errors.New("SSH уже укреплён другим скриптом: снимите его настройки там же, чтобы управляла панель")
 		}
 		users := sshKeyUsers()
 		if sp.AddKey != "" {

@@ -259,7 +259,7 @@ func TestOptimizeAndRollback(t *testing.T) {
 
 	// remnanode-tools tuned the server: hands off
 	os.WriteFile(filepath.Join(rootDir, "etc/sysctl.d/99-remnanode-tools.conf"), []byte("x = 1\n"), 0o644)
-	if _, err := runSysJob(a, nodeproto.Job{Kind: nodeproto.JobOptimize}); err == nil || !strings.Contains(err.Error(), "remnanode-tools") {
+	if _, err := runSysJob(a, nodeproto.Job{Kind: nodeproto.JobOptimize}); err == nil || !strings.Contains(err.Error(), "другого скрипта") {
 		t.Fatalf("foreign: %v", err)
 	}
 }

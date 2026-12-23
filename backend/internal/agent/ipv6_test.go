@@ -245,7 +245,7 @@ func TestIPv6OffRefused(t *testing.T) {
 	// remnanode-tools has the copies: hands off
 	put("var/lib/remnanode-tools/ipv6/%etc%network%interfaces.orig", "x")
 	for _, off := range []bool{true, false} {
-		if _, err := ipv6Job(a, off); err == nil || !strings.Contains(err.Error(), "remnanode-tools") {
+		if _, err := ipv6Job(a, off); err == nil || !strings.Contains(err.Error(), "другой скрипт") {
 			t.Fatalf("foreign, off=%v: %v", off, err)
 		}
 	}

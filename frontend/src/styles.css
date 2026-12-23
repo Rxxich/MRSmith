@@ -4676,13 +4676,13 @@ a.node-row:hover {
   text-align: left;
 }
 
-button.dest-row {
+.dest-item {
   cursor: pointer;
   transition: background-color 0.15s;
 }
 
-button.dest-row:hover,
-button.dest-row[aria-expanded='true'] {
+.dest-item:hover,
+.dest-item.is-open {
   background: color-mix(in srgb, var(--bevel) 45%, transparent);
 }
 
@@ -4701,15 +4701,79 @@ button.dest-row[aria-expanded='true'] {
   gap: 10px;
 }
 
-.dest-name > svg {
+.dest-toggle {
   flex: none;
+  display: grid;
+  padding: 4px;
+  margin: -4px;
+  border: 0;
+  border-radius: var(--r-xs);
+  background: none;
   color: var(--ash);
+  cursor: pointer;
+}
+
+.dest-toggle svg {
   transform: rotate(-90deg);
   transition: transform 0.18s;
 }
 
-[aria-expanded='true'] > .dest-name > svg {
+.dest-toggle[aria-expanded='true'] svg {
   transform: none;
+}
+
+/* only as wide as the address: the rest of the line opens the row */
+.dest-ip {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  justify-self: start;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.dest-ip a {
+  padding: 1px 4px;
+  margin: 0 -4px;
+  border-radius: var(--r-xs);
+  color: inherit;
+  text-decoration: none;
+}
+
+.dest-ip b {
+  padding: 0 4px;
+  margin: 0 -4px;
+}
+
+.dest-ip a:hover,
+.dest-ip a:focus-visible {
+  color: var(--straw-hi);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.dest-ip a:active,
+.dest-ip a.is-looked {
+  background: color-mix(in srgb, var(--straw) 24%, transparent);
+  color: var(--straw-hi);
+}
+
+.dest-ip .btn {
+  flex: none;
+  width: 24px;
+  height: 22px;
+  color: var(--ash);
+}
+
+.dest-ip .btn:hover {
+  color: var(--chalk);
+}
+
+@media (hover: none) {
+  .dest-ip .btn {
+    width: 36px;
+    height: 28px;
+  }
 }
 
 .dest-name > span {
@@ -4750,8 +4814,8 @@ button.dest-row[aria-expanded='true'] {
   box-shadow: inset 3px 0 0 var(--rust);
 }
 
-button.dest-row.dest-ru:hover,
-button.dest-row.dest-ru[aria-expanded='true'] {
+.dest-item.dest-ru:hover,
+.dest-item.dest-ru.is-open {
   background: color-mix(in srgb, var(--rust) 13%, transparent);
 }
 
@@ -5119,6 +5183,113 @@ button.dest-row.dest-ru[aria-expanded='true'] {
 
 /* ---- map ------------------------------------------------------------------------- */
 
+.map-nodes {
+  position: relative;
+}
+
+.map-nodes > .select {
+  max-width: 240px;
+  overflow: hidden;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.map-nodes-menu {
+  position: absolute;
+  z-index: 30;
+  top: calc(100% + 6px);
+  left: 0;
+  width: min(310px, calc(100vw - 32px)); /* fixed: the eyes stay put when the first row grows */
+  max-height: min(60vh, 440px);
+  overflow-y: auto;
+  padding: 5px;
+  background: var(--anvil);
+  border: 1px solid var(--seam);
+  border-radius: var(--r-m);
+  box-shadow: 0 14px 36px rgb(0 0 0 / 0.45);
+  animation: fade-in 0.12s ease-out;
+}
+
+.map-nodes-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.map-nodes-row:first-child {
+  margin-bottom: 4px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--seam-soft);
+}
+
+.map-nodes-row button {
+  display: inline-flex;
+  align-items: center;
+  min-height: 34px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: var(--r-s);
+  background: none;
+  color: var(--chalk);
+  font: 14px var(--ui);
+  cursor: pointer;
+}
+
+.map-nodes-row button:hover {
+  background: var(--bevel-hi);
+}
+
+.map-nodes-row button:focus-visible {
+  outline: 2px solid var(--straw);
+  outline-offset: -2px;
+}
+
+.map-nodes-row .map-nodes-name {
+  flex: 1 1 auto;
+  justify-content: space-between;
+  gap: 14px;
+  min-width: 0;
+  text-align: left;
+}
+
+.map-nodes-name span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.map-nodes-name svg {
+  flex: none;
+  color: var(--straw);
+}
+
+.map-nodes-row .map-nodes-eye {
+  flex: none;
+  justify-content: center;
+  width: 36px;
+  padding: 0;
+  color: var(--ash);
+}
+
+.map-nodes-row .map-nodes-eye:hover {
+  color: var(--chalk);
+}
+
+.map-nodes-row .map-nodes-all {
+  flex: none;
+  color: var(--straw);
+  font-size: 13px;
+}
+
+.map-nodes-row.is-off .map-nodes-name {
+  color: var(--ash-dim);
+}
+
+.map-nodes-row.is-off .map-nodes-eye {
+  color: var(--ash-dim);
+}
+
 .wm-layout {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 320px;
@@ -5306,10 +5477,9 @@ button.dest-row.dest-ru[aria-expanded='true'] {
 }
 
 .wm-feed {
-  display: flex;
-  flex-direction: column;
   overflow-y: auto;
   min-height: 0;
+  contain: layout paint style;
 }
 
 .wm-event {
@@ -5326,44 +5496,42 @@ button.dest-row.dest-ru[aria-expanded='true'] {
   cursor: pointer;
 }
 
-/* A new event comes into focus: out of a blur, a little from above, with a
-   short glow on its left edge. Only rows that just arrived move. */
-/* A new row of the feed: its slot opens, the row comes in from a few
-   pixels above and flashes once. */
+/* New rows push the list down and come in from a few pixels above, then
+   glow once. Only transforms and opacity move, so the video card does it:
+   the page is laid out once per batch, not on every frame. */
+.wm-feed-list {
+  display: flex;
+  flex-direction: column;
+}
+
 .wm-feed-row {
-  display: grid;
-  grid-template-rows: 1fr;
-  transition: grid-template-rows 0.25s cubic-bezier(0.22, 1, 0.36, 1);
+  position: relative;
+  flex: none;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 56px;
 }
 
-.wm-feed-row[data-state='closed'] {
-  grid-template-rows: 0fr;
-}
-
-.wm-feed-clip {
-  min-height: 0;
-  overflow: hidden;
-}
-
-.wm-feed-clip > .wm-event {
+.wm-feed-row > .wm-event {
   width: 100%;
-  transition:
-    opacity 0.25s cubic-bezier(0.22, 1, 0.36, 1),
-    translate 0.25s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.wm-feed-row[data-state='closed'] .wm-event {
+.wm-feed-row[data-new] > .wm-event {
+  animation: wm-in 0.25s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.wm-feed-row[data-new]::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: color-mix(in srgb, var(--straw) 10%, transparent);
   opacity: 0;
-  translate: 0 -4px;
-}
-
-.wm-feed-row[data-new] .wm-event:not(.is-picked) {
+  pointer-events: none;
   animation: wm-flash 1.2s ease-out;
 }
 
 @keyframes wm-flash {
   from {
-    background-color: color-mix(in srgb, var(--straw) 10%, transparent);
+    opacity: 1;
   }
 }
 
@@ -5381,8 +5549,7 @@ button.dest-row.dest-ru[aria-expanded='true'] {
 @keyframes wm-in {
   from {
     opacity: 0;
-    filter: blur(6px);
-    transform: translateY(-6px);
+    transform: translateY(-4px);
   }
 }
 
@@ -5541,14 +5708,10 @@ button.dest-row.dest-ru[aria-expanded='true'] {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .wm-feed-row[data-new] .wm-event,
+  .wm-feed-row[data-new] > .wm-event,
+  .wm-feed-row[data-new]::after,
   .wm-addrs {
     animation: none;
-  }
-
-  .wm-feed-row,
-  .wm-feed-clip > .wm-event {
-    transition: none;
   }
 }
 
@@ -6111,6 +6274,180 @@ button.dest-row.dest-ru[aria-expanded='true'] {
   border-top: 0;
   margin-top: 0;
   padding-top: 0;
+}
+
+/* ---- package updates ---------------------------------------------------------- */
+
+.pkg-panel {
+  margin-top: 16px;
+  scroll-margin-top: 16px;
+}
+
+.pkg-red {
+  color: var(--rust);
+}
+
+.pkg-job,
+.pkg-notes {
+  border-bottom: 1px solid var(--seam-soft);
+}
+
+.pkg-notes {
+  display: grid;
+  gap: 10px;
+}
+
+.pkg-ok {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--patina);
+}
+
+.pkg-tools {
+  align-items: center;
+}
+
+.pkg-row {
+  display: grid;
+  grid-template-columns: 18px minmax(150px, 1fr) minmax(0, 1.7fr) 100px 190px;
+  align-items: center;
+  gap: 16px;
+  padding: 8px 18px;
+  border-bottom: 1px solid var(--seam-soft);
+  font-size: 13.5px;
+}
+
+.pkg-row > span {
+  min-width: 0;
+}
+
+.pkg-row > :first-child {
+  display: flex;
+}
+
+label.pkg-row {
+  cursor: pointer;
+  transition: background-color 0.15s;
+}
+
+label.pkg-row:hover {
+  background: color-mix(in srgb, var(--bevel) 45%, transparent);
+}
+
+.pkg-th {
+  color: var(--ash);
+  font-size: 12px;
+}
+
+.pkg-sec {
+  background: color-mix(in srgb, var(--rust) 7%, transparent);
+  box-shadow: inset 3px 0 0 var(--rust);
+}
+
+label.pkg-sec:hover {
+  background: color-mix(in srgb, var(--rust) 13%, transparent);
+}
+
+.pkg-name {
+  display: grid;
+}
+
+.pkg-name b {
+  overflow-wrap: anywhere;
+  font-weight: 600;
+}
+
+.pkg-sec .pkg-name b {
+  color: var(--rust);
+}
+
+.pkg-name small {
+  color: var(--ash);
+  font-size: 12px;
+}
+
+.pkg-ver {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1.1fr);
+  gap: 10px;
+  color: var(--ash);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.pkg-ver i {
+  font-style: normal;
+  color: var(--ash-dim);
+}
+
+.pkg-ver b {
+  color: var(--chalk);
+  font-weight: 600;
+}
+
+.pkg-marks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.pkg-more {
+  display: flex;
+  justify-content: center;
+  padding: 8px 18px;
+  border-bottom: 1px solid var(--seam-soft);
+}
+
+.pkg-foot {
+  display: grid;
+  gap: 4px;
+  padding: 12px 18px;
+}
+
+.pkg-foot p {
+  margin: 0;
+}
+
+.node-info-red {
+  background: color-mix(in srgb, var(--rust) 18%, transparent);
+  color: var(--rust);
+}
+
+@media (max-width: 860px) {
+  /* below the bar with the sections */
+  .pkg-panel {
+    scroll-margin-top: 60px;
+  }
+
+  .pkg-row {
+    grid-template-columns: 18px minmax(0, 1fr) auto;
+    gap: 4px 12px;
+  }
+
+  .pkg-th > :nth-child(n + 3) {
+    display: none;
+  }
+
+  .pkg-row > .pkg-ver,
+  .pkg-row > .pkg-marks {
+    grid-column: 2 / -1;
+  }
+
+  .pkg-ver {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 1px 8px;
+  }
+
+  /* The change stands next to the name, the version goes under them. */
+  label.pkg-row > :nth-child(4) {
+    grid-area: 1 / 3;
+  }
+
+  .pkg-marks:empty {
+    display: none;
+  }
 }
 
 /* ---- attacks on a node -------------------------------------------------------- */

@@ -103,7 +103,7 @@ func wanIface() string {
 // renderSysctl is the sysctl file of optimize.sh for this plan.
 func renderSysctl(p nodeproto.OptimizePlan, cc string, reserved []int) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, `# MRSmith: оптимизация сети и ядра (как в remnanode-tools), RAM %d МБ, уровень %d
+	fmt.Fprintf(&b, `# MRSmith: оптимизация сети и ядра, RAM %d МБ, уровень %d
 net.core.default_qdisc = fq
 net.core.somaxconn = 65535
 net.core.netdev_max_backlog = %d
@@ -330,7 +330,7 @@ func (a *Agent) optimize(ctx context.Context, sp *nodeproto.OptimizeSpec, st *st
 			return "", errors.New("агент работает не от root")
 		}
 		if exists(rooted(rntSysctl)) {
-			return "", errors.New("здесь уже стоит оптимизация remnanode-tools: откатите её в rnt (Оптимизация → Откатить), чтобы управляла панель")
+			return "", errors.New("здесь уже стоит оптимизация другого скрипта: откатите её там же, чтобы управляла панель")
 		}
 		note := fmt.Sprintf("RAM %d МБ (уровень %d), ядер %d, сеть %s", h.memMB, p.Tier, h.cpus, orDash(h.wan))
 		if h.container {

@@ -648,6 +648,29 @@ export interface NodeInfo {
   remnanode?: RemnanodeStatus
   /** How the server is tuned: optimization, sshd, updates. */
   system?: SystemStatus
+  packages?: PackagesStatus
+}
+
+/** The pending package updates in numbers; the list comes apart. */
+export interface PackagesStatus {
+  at: string
+  /** When the server last fetched the package lists; none: never. */
+  lists?: string
+  total: number
+  security?: number
+  /** Updates apt keeps back: on hold, or another package would have to go. */
+  held?: string[]
+  error?: string
+}
+
+export interface PackageUpdate {
+  name: string
+  from: string
+  to: string
+  security?: boolean
+  /** node: restarts Docker; reboot: works only after a reboot. */
+  effect?: 'node' | 'reboot'
+  source?: string
 }
 
 /** The tuning for the RAM of the server, as in remnanode-tools optimize.sh. */
@@ -840,7 +863,7 @@ export interface RemnanodeStatus {
   canReplace?: boolean
 }
 
-export type JobKind = 'install' | 'restart' | 'update' | 'logs' | 'crowdsec' | 'optimize' | 'probe' | 'ssh' | 'updates' | 'cleanup' | 'ipv6' | 'agent'
+export type JobKind = 'install' | 'restart' | 'update' | 'logs' | 'crowdsec' | 'optimize' | 'probe' | 'ssh' | 'updates' | 'cleanup' | 'ipv6' | 'packages' | 'agent'
 
 export interface JobStep {
   name: string
@@ -895,6 +918,7 @@ export interface NodeJob {
   updates?: { off?: boolean }
   cleanup?: CleanupSpec
   ipv6?: { off?: boolean }
+  packages?: { names?: string[] }
   status: 'queued' | 'running' | 'done' | 'failed'
   state?: JobState
   createdAt: string
@@ -1534,6 +1558,8 @@ export interface MapData {
   live: number
   /** Seconds a source counts as active: arcs and the feed. */
   recentFor: number
+  /** The same for what the nodes connect to themselves: it ages sooner. */
+  outFor?: number
   heat: HeatCell[]
 }
 

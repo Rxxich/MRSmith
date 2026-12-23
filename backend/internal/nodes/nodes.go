@@ -328,6 +328,10 @@ func cleanInfo(in nodeproto.Info) nodeproto.Info {
 		}
 		g.Lists = lists
 	}
+	if p := in.Packages; p != nil {
+		p.Total, p.Security, p.Error = max(p.Total, 0), max(p.Security, 0), clip(p.Error, 400)
+		p.Held = clipList(p.Held, 20, 100)
+	}
 	if sy := in.System; sy != nil {
 		sy.Virt, sy.Congestion, sy.Qdisc = clip(sy.Virt, 40), clip(sy.Congestion, 40), clip(sy.Qdisc, 40)
 		if len(sy.SysctlBad) > 12 {
@@ -543,6 +547,9 @@ func (s *Service) Sync(id string, req nodeproto.SyncRequest, ip string) (*nodepr
 		return nil, err
 	}
 	s.attackNews(id, name, began, ended)
+	if req.Packages != nil {
+		s.savePackages(id, req.Packages.Items)
+	}
 	res := &nodeproto.SyncResponse{Interval: int(interval / time.Second)}
 	if info.Mode == nodeproto.ModeManage {
 		res.Job = s.jobForAgent(id, req.Job)
@@ -944,6 +951,7 @@ func (s *Service) Delete(id string) error {
 	s.forgetJobs(id)
 	s.forgetHistory(id)
 	_ = s.db.Delete(store.Meta, attackKey(id))
+	_ = s.db.Delete(store.Meta, packagesKey(id))
 	s.log.Info("node deleted", "node", id, "name", n.Name)
 	return nil
 }

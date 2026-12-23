@@ -46,8 +46,8 @@ var heatCache struct {
 
 // mapHeat sums the history of the heat days by place (cached for a minute:
 // the map asks every 15 seconds).
-func (s *Server) mapHeat(node string, days int) ([]heatCell, error) {
-	key := fmt.Sprintf("%s|%d", node, days)
+func (s *Server) mapHeat(node string, without []string, days int) ([]heatCell, error) {
+	key := fmt.Sprintf("%s|%s|%d", node, without, days)
 	heatCache.Lock()
 	defer heatCache.Unlock()
 	if heatCache.key == key && time.Since(heatCache.at) < time.Minute {
@@ -57,7 +57,7 @@ func (s *Server) mapHeat(node string, days int) ([]heatCell, error) {
 	pl := s.newPlacer()
 	cells := map[string]*heatCell{}
 	err := s.tm.EachHistory(now.Add(-time.Duration(days)*24*time.Hour), now, node, func(n, kind, ip string, h telemetry.HistRow) {
-		if kind == telemetry.HistClient || kind == telemetry.HistOut {
+		if kind == telemetry.HistClient || kind == telemetry.HistOut || slices.Contains(without, n) {
 			return
 		}
 		p := pl.place(ip)
@@ -107,11 +107,15 @@ func (s *Server) handleMapHeat(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	without, err := mapWithout(r)
+	if err != nil {
+		return err
+	}
 	days := map[string]int{"1": 1, "7": 7, "30": 30}[r.URL.Query().Get("days")]
 	if days == 0 {
 		return apperr.Bad("days: 1, 7 или 30")
 	}
-	cells, err := s.mapHeat(node, days)
+	cells, err := s.mapHeat(node, without, days)
 	if err != nil {
 		return err
 	}

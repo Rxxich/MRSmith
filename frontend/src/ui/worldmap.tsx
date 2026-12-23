@@ -18,7 +18,8 @@ import worldUrl from 'world-atlas/countries-110m.json?url'
 import type { HeatCell, MapEvent, MapKind, MapNode, MapPoint, MapVisual, Tracer } from '../lib/types'
 import { layerColors } from '../lib/security'
 import cityLights from './citylights.json'
-import { CITY_LIMB, GL_MAX_DEVPX_PER_DEG, GlobeGL, cssRGB } from './globegl'
+import { LOOK, SHAPE, type Bow } from './arcsgl'
+import { CITY_LIMB, GlobeGL, cssRGB } from './globegl'
 import { Sights, callSight } from './sights'
 
 type LonLat = [number, number]
@@ -98,6 +99,33 @@ function makeSprite(color: string, size = 64) {
   g.fillStyle = grad
   g.fillRect(0, 0, size, size)
   return c
+}
+
+/**
+ * The ISS as it is known: a long truss with two pairs of tall solar wings at
+ * each end, well apart from the modules in the middle. A thin dark rim keeps
+ * it apart from the lights and arcs under it.
+ */
+function drawISS(ctx: CanvasRenderingContext2D, x: number, y: number, axes: [number, number, number, number], size: number, hull: string) {
+  const wings = [-7.9, -5.8, 4.2, 6.3]
+  const parts = (pad: number, wing: string, body: string) => {
+    ctx.fillStyle = body
+    ctx.fillRect(-7.9 - pad, -0.45 - pad, 15.8 + pad * 2, 0.9 + pad * 2) // the truss
+    ctx.fillRect(-0.9 - pad, -3.4 - pad, 1.8 + pad * 2, 6.2 + pad * 2) // the modules along the flight
+    ctx.fillRect(-2.3 - pad, -1.9 - pad, 4.6 + pad * 2, 1.2 + pad * 2) // and across it
+    ctx.fillStyle = wing
+    for (const dx of wings) {
+      ctx.fillRect(dx - pad, -5.4 - pad, 1.6 + pad * 2, 4.5 + pad * 2)
+      ctx.fillRect(dx - pad, 0.9 - pad, 1.6 + pad * 2, 4.5 + pad * 2)
+    }
+  }
+  ctx.save()
+  ctx.transform(...axes, x, y)
+  ctx.scale(size, size)
+  parts(0.7, 'rgba(8, 11, 15, 0.6)', 'rgba(8, 11, 15, 0.6)')
+  ctx.globalAlpha = 0.92
+  parts(0, '#6d9ad8', hull)
+  ctx.restore()
 }
 
 /** Where the ISS is at a time (null when the orbit cannot be computed). */
@@ -376,6 +404,8 @@ interface Props {
   mode: 'globe' | 'flat'
   /** Seconds a source counts as active: its arc runs, its feed events fly. */
   liveFor: number
+  /** The same for what the nodes connect to: it ages sooner. */
+  outFor: number
   /** Points fade as their last event gets older (the map shows only active sources). */
   fade: boolean
   /** Where unwanted traffic came from over the heat days. */
@@ -461,10 +491,17 @@ function withAlpha(hex: string, a: number) {
 }
 
 const ARC_N = 48 // segments of an arc
-const MAX_ARCS_BY_KIND = 120
-// With many nodes there are hundreds of live arcs: lights run on the
-// busiest and freshest of them only, the rest show as quiet lines.
-const MAX_LIT = 80
+// The busiest arcs of a layer. The nodes' own connections are many and say
+// little one by one.
+const MAX_ARCS: Record<MapKind, number> = { crowdsec: 120, guard: 120, list: 120, client: 120, out: 60 }
+// Lights run on the busiest and freshest arcs only, the rest show as quiet
+// lines. Between places close on screen a few lights are enough: more of
+// them run into one bright patch.
+const SHORT = 220 // pixels: an arc shorter than this is a short one
+const TOUCH = 24 // shorter than this the point stands next to its node: no arc
+const LONG_LIT = { all: 64, kind: 24, lane: 2 }
+const SHORT_LIT = { all: 14, kind: 5, lane: 1 }
+const SHORT_FLASHES = 5
 const ARCS_A_STROKE = 24
 const SHAPES_A_PATH = 40
 const BURST_TRAVEL = 1.8 // seconds along the arc
@@ -542,6 +579,43 @@ function projFront(v: View, ll: LonLat) {
   return projRad(v, ll[0] * RAD, ll[1] * RAD, 0) && (!v.globe || PZ > 0.02)
 }
 
+/**
+ * How something flying level from one place to another lies on screen: its
+ * right side and its nose as the axes of a canvas transform. It keeps to the
+ * globe, not to the screen, so it leans over towards the edge; never so far
+ * that nothing is left of it.
+ */
+function level(v: View, from: LonLat, to: LonLat): [number, number, number, number] {
+  const p = unit(to[0], to[1])
+  const q = unit(from[0], from[1])
+  const k = p[0] * q[0] + p[1] * q[1] + p[2] * q[2]
+  let nose = [p[0] * k - q[0], p[1] * k - q[1], p[2] * k - q[2]]
+  const len = Math.hypot(nose[0], nose[1], nose[2]) || 1
+  nose = nose.map((a) => a / len)
+  if (!v.globe) {
+    const east = nose[1] * Math.cos(to[0] * RAD) - nose[0] * Math.sin(to[0] * RAD)
+    const north = nose[2] / Math.max(0.01, Math.cos(to[1] * RAD))
+    return [north, east, east, -north]
+  }
+  const side = [nose[1] * p[2] - nose[2] * p[1], nose[2] * p[0] - nose[0] * p[2], nose[0] * p[1] - nose[1] * p[0]]
+  projXYZ(v, p[0], p[1], p[2], 0)
+  const f = PZ // 1 in the middle of the globe, 0 at its edge
+  const out = Math.hypot(PX - v.cx, PY - v.cy) || 1
+  const nx = (PX - v.cx) / out
+  const ny = (PY - v.cy) / out
+  const axis = (d: number[]) => {
+    projXYZ(v, d[0], d[1], d[2], 0)
+    const x = (PX - v.cx) / v.R
+    const y = (PY - v.cy) / v.R
+    const flat = x * nx + y * ny // its part towards the edge, as foreshortened
+    const more = (flat * f - PZ * (out / v.R)) * Math.max(f, 0.45) - flat
+    return [x + nx * more, y + ny * more]
+  }
+  const [a, b] = axis(side)
+  const [c, d] = axis(nose)
+  return [a, b, c, d]
+}
+
 /** A great-circle arc between two places, lifted in the middle. */
 interface Path {
   n: number
@@ -554,9 +628,20 @@ interface Path {
   at: number // the frame it was projected for
 }
 
+/** How high an arc goes: short ones stay low, so they do not bulge. */
+const arcLift = (angle: number) => Math.min(0.32, 0.05 + angle * 0.16, angle * 0.35)
+
+/** An arc for the video card. */
+function makeBow(from: LonLat, to: LonLat): Bow {
+  const [ax, ay, az] = unit(from[0], from[1])
+  const [bx, by, bz] = unit(to[0], to[1])
+  const angle = geoDistance(from, to)
+  return { ax, ay, az, bx, by, bz, angle, lift: arcLift(angle) }
+}
+
 function makePath(from: LonLat, to: LonLat, n = ARC_N): Path {
   const it = geoInterpolate(from, to)
-  const lift = Math.min(0.32, 0.05 + geoDistance(from, to) * 0.16)
+  const lift = arcLift(geoDistance(from, to))
   const p: Path = {
     n,
     xyz: new Float32Array((n + 1) * 3),
@@ -622,7 +707,11 @@ interface Arc {
   id: string
   pk: string // the point it comes from: kind|lat|lon
   kind: MapKind
-  path: Path
+  from: LonLat
+  to: LonLat
+  bow: Bow
+  path: Path | null // worked out only without a video card
+  crowd: number // arcs that run side by side with it on screen, itself included
   weight: number // 0..1 among its kind, as drawn: eases to target
   target: number
   phase: number
@@ -639,8 +728,24 @@ interface Burst {
   kind: MapKind
   from: LonLat
   to: LonLat | null
+  bow: Bow | null
   path: Path | null
   start: number
+  /** Whether it runs along its arc: known when it starts. */
+  runs?: boolean
+}
+
+function makeBurst(kind: MapKind, from: LonLat, to: LonLat | null, start: number): Burst {
+  return { kind, from, to, bow: to && makeBow(from, to), path: null, start }
+}
+
+/** Where the name of a node stands: which spot, and how far it has moved there. '' holds when they were last arranged. */
+interface Tag {
+  spot: number
+  x: number
+  y: number
+  since: number
+  hidden?: boolean
 }
 
 interface Hit {
@@ -661,7 +766,11 @@ function makeArc(id: string, pk: string, kind: MapKind, from: LonLat, to: LonLat
     id,
     pk,
     kind,
-    path: makePath(from, to),
+    from,
+    to,
+    bow: makeBow(from, to),
+    path: null,
+    crowd: 1,
     weight,
     target: weight,
     phase: hash01(id),
@@ -674,21 +783,287 @@ function makeArc(id: string, pk: string, kind: MapKind, from: LonLat, to: LonLat
   }
 }
 
-/** Picks the arcs that get lights: the busiest and freshest live ones. */
-function pickLit(arcs: Arc[], now: number, liveFor: number) {
-  const live = arcs.filter((a) => (now - a.last) / 1000 < liveFor)
-  if (live.length <= MAX_LIT) {
-    for (const a of arcs) a.lit = true
-    return
+/**
+ * Picks the arcs that get lights: the busiest and freshest live ones, a few
+ * for every lane (arcs that run side by side on screen, R pixels being the
+ * radius of the globe) and layer. The turn changes now and then, so others
+ * get their go.
+ */
+function pickLit(arcs: Arc[], now: number, lifeOf: (k: MapKind) => number, R: number) {
+  const cell = 48 / R
+  const spot = (x: number, y: number, z: number) => `${Math.round(x / cell)},${Math.round(y / cell)},${Math.round(z / cell)}`
+  const lanes = new Map<string, number>()
+  const live: { a: Arc; lane: string; score: number }[] = []
+  const turn = Math.floor(now / 12000)
+  for (const a of arcs) {
+    a.lit = false
+    a.crowd = 1
+    const age = (now - a.last) / 1000 / lifeOf(a.kind)
+    if (age >= 1 || a.bow.angle * R < TOUCH) continue
+    const f = spot(a.bow.ax, a.bow.ay, a.bow.az)
+    const t = spot(a.bow.bx, a.bow.by, a.bow.bz)
+    const lane = f < t ? `${f}|${t}` : `${t}|${f}`
+    lanes.set(lane, (lanes.get(lane) || 0) + 1)
+    live.push({ a, lane, score: a.target + 1 - age + 0.6 * hash01(`${turn}${a.id}`) })
   }
-  const score = (a: Arc) => a.target + 1 - (now - a.last) / 1000 / liveFor
-  const top = new Set(live.sort((a, b) => score(b) - score(a)).slice(0, MAX_LIT))
-  for (const a of arcs) a.lit = top.has(a)
+  live.sort((x, y) => y.score - x.score)
+  const used = new Map<string, number>()
+  const take = (key: string, max: number) => (used.get(key) || 0) < max
+  for (const { a, lane } of live) {
+    a.crowd = lanes.get(lane)!
+    const short = a.bow.angle * R < SHORT
+    const cap = short ? SHORT_LIT : LONG_LIT
+    const keys = [`${short}`, `${short}${a.kind}`, lane]
+    if (!take(keys[0], cap.all) || !take(keys[1], cap.kind) || !take(keys[2], cap.lane)) continue
+    a.lit = true
+    for (const k of keys) used.set(k, (used.get(k) || 0) + 1)
+  }
+}
+
+// ---- names of the nodes ---------------------------------------------------------
+
+type Box = [number, number, number, number]
+
+/**
+ * The spots around a node where its name may stand, the best first: right
+ * and left of it, then round it, then further out with a thin lead.
+ */
+const SPOTS = (() => {
+  const out: { dx: number; dy: number; far: boolean }[] = []
+  const ring = (d: number, angles: number[]) => {
+    for (const a of angles) out.push({ dx: Math.cos(a * RAD) * d, dy: Math.sin(a * RAD) * d, far: d > 20 })
+  }
+  ring(11, [0, 180])
+  ring(16, [35, -35, 145, -145, 90, -90])
+  for (const d of [22, 30, 40, 52, 66, 82]) ring(d, [0, 180, 25, -25, 155, -155, 50, -50, 130, -130, 75, -75, 105, -105])
+  return out
+})()
+
+/** The box of a name w wide at a spot: the text begins at its left edge + 2. */
+function spotBox(i: number, x: number, y: number, w: number): Box {
+  const { dx, dy } = SPOTS[i]
+  const c = dx / Math.hypot(dx, dy)
+  const left = x + dx - (c > 0.4 ? 0 : c < -0.4 ? w : w / 2)
+  return [left - 2, y + dy - 8, left + w + 2, y + dy + 8]
+}
+
+const touches = (a: Box, b: Box, gap: number) => a[0] - gap < b[2] && a[2] + gap > b[0] && a[1] - gap < b[3] && a[3] + gap > b[1]
+
+/** How far a place is from a box. */
+const apart = (b: Box, x: number, y: number) => Math.hypot(Math.max(b[0] - x, 0, x - b[2]), Math.max(b[1] - y, 0, y - b[3]))
+
+/** How far a place is from the piece of a line a-b. */
+function toSegment(x: number, y: number, ax: number, ay: number, bx: number, by: number) {
+  const dx = bx - ax
+  const dy = by - ay
+  const k = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy || 1)))
+  return Math.hypot(x - ax - k * dx, y - ay - k * dy)
+}
+
+interface Named {
+  id: string
+  x: number
+  y: number
+  w: number
+}
+
+const BAD = 150 // from here on a name covers something
+const DEAR = 10 // a name this dear stands far out or in the way
+
+/**
+ * Puts the names of the nodes so that none covers another name or a node,
+ * and each is plainly the name of its own node. Every spot has a price (far
+ * from the node, towards its neighbours, across a lead). Names move to
+ * cheaper spots in turns; where that leaves one far out, it takes a near
+ * spot and its neighbours look for new ones. A name keeps its spot while it
+ * is fine, so nothing jumps as the globe turns. What fits nowhere is left
+ * out: it shows on hover.
+ */
+function placeNames(list: Named[], tags: Map<string, Tag>, t: number, w: number, h: number) {
+  const ids = new Set(list.map((n) => n.id))
+  for (const id of tags.keys()) if (id && !ids.has(id)) tags.delete(id)
+  const n = list.length
+  const S = SPOTS.length
+  const boxes: Box[] = new Array(n * S)
+  const own = new Float64Array(n * S).fill(-1) // what a spot costs by itself
+  const boxOf = (i: number, spot: number) => (boxes[i * S + spot] ||= spotBox(spot, list[i].x, list[i].y, list[i].w))
+  // does the lead of a (to its name c) run over the box b
+  const across = (b: Box, a: Named, c: Box) => {
+    const ex = Math.max(c[0], Math.min(c[2], a.x))
+    const ey = Math.max(c[1], Math.min(c[3], a.y))
+    for (let k = 1; k <= 5; k++) {
+      const x = a.x + ((ex - a.x) * k) / 6
+      const y = a.y + ((ey - a.y) * k) / 6
+      if (x > b[0] - 2 && x < b[2] + 2 && y > b[1] - 2 && y < b[3] + 2) return true
+    }
+    return false
+  }
+  const alone = (i: number, spot: number) => {
+    const at = i * S + spot
+    if (own[at] >= 0) return own[at]
+    const a = list[i]
+    const b = boxOf(i, spot)
+    if (b[0] < 0 || b[1] < 0 || b[2] > w || b[3] > h) return (own[at] = 1000)
+    const { dx, dy, far } = SPOTS[spot]
+    const d = Math.hypot(dx, dy)
+    const gap = apart(b, a.x, a.y)
+    const ex = Math.max(b[0], Math.min(b[2], a.x))
+    const ey = Math.max(b[1], Math.min(b[3], a.y))
+    let sum = spot < 2 ? spot : far ? 4 + (gap * gap) / 50 : 3
+    for (let k = 0; k < n; k++) {
+      if (k === i) continue
+      const o = list[k]
+      const od = Math.hypot(o.x - a.x, o.y - a.y) || 1
+      if (od < 80) sum += (3 * Math.max(0, (dx * (o.x - a.x) + dy * (o.y - a.y)) / (d * od)) * (80 - od)) / 80
+      if (b[0] < o.x + 8 && b[2] > o.x - 8 && b[1] < o.y + 8 && b[3] > o.y - 8) sum += BAD
+      else if (apart(b, o.x, o.y) < gap + 3) sum += far ? 4 : 10
+      if (far && toSegment(o.x, o.y, a.x, a.y, ex, ey) < 9) sum += 15
+    }
+    return (own[at] = sum)
+  }
+  // what two names cost each other
+  const pair = (i: number, si: number, k: number, sk: number) => {
+    const b = boxOf(i, si)
+    const c = boxOf(k, sk)
+    let sum = touches(b, c, 0) ? BAD : 0
+    if (SPOTS[si].far && across(c, list[i], b)) sum += 20
+    if (SPOTS[sk].far && across(b, list[k], c)) sum += 20
+    return sum
+  }
+  const price = (i: number, spot: number, spots: number[], most = Infinity) => {
+    let sum = alone(i, spot)
+    for (let k = 0; k < n && sum < most; k++) if (k !== i && spots[k] >= 0) sum += pair(i, spot, k, spots[k])
+    return sum
+  }
+  const total = (spots: number[]) => {
+    let sum = 0
+    for (let i = 0; i < n; i++) {
+      sum += spots[i] < 0 ? 2 * BAD : alone(i, spots[i])
+      for (let k = i + 1; k < n; k++) if (spots[i] >= 0 && spots[k] >= 0) sum += pair(i, spots[i], k, spots[k])
+    }
+    return sum
+  }
+  /** The cheapest spot of a name among the others; its own is `stay` cheaper. */
+  const cheapest = (i: number, spots: number[], stay: number) => {
+    let best = spots[i]
+    let least = best < 0 ? 1e9 : price(i, best, spots) - stay
+    for (let k = 0; k < S; k++) {
+      if (k === spots[i] || alone(i, k) >= least) continue
+      const p = price(i, k, spots, least)
+      if (p < least - 0.01) {
+        least = p
+        best = k
+      }
+    }
+    return best
+  }
+  // names move to cheaper spots in turns until none wants to
+  const settle = (spots: number[], stay: number) => {
+    for (let pass = 0, moved = true; pass < 4 && moved; pass++) {
+      moved = false
+      for (let i = 0; i < n; i++) {
+        const best = cheapest(i, spots, stay)
+        if (best !== spots[i]) moved = true
+        spots[i] = best
+      }
+    }
+    return spots
+  }
+  // a dear name takes a near spot, whoever stands there moves on
+  const improve = (spots: number[]) => {
+    let sum = total(spots)
+    for (let round = 0; round < 5; round++) {
+      const before = sum
+      const dear = spots.map((spot, i) => ({ i, p: spot < 0 ? 2 * BAD : price(i, spot, spots) })).filter((x) => x.p > DEAR)
+      dear.sort((x, y) => y.p - x.p)
+      for (const { i } of dear.slice(0, 8)) {
+        const near = SPOTS.map((_, k) => k).filter((k) => k !== spots[i] && alone(i, k) < DEAR * 2.5)
+        near.sort((x, y) => alone(i, x) - alone(i, y))
+        for (const spot of near.slice(0, 12)) {
+          const next = [...spots]
+          next[i] = spot
+          const queue = next.map((_, k) => k).filter((k) => k !== i && next[k] >= 0 && pair(i, spot, k, next[k]) > 0)
+          for (let q = 0; q < queue.length && q < 16; q++) {
+            const k = queue[q]
+            const to = cheapest(k, next, 0)
+            if (to === next[k]) continue
+            next[k] = to
+            for (let o = 0; o < n; o++) if (o !== i && o !== k && next[o] >= 0 && pair(k, to, o, next[o]) > 0) queue.push(o)
+          }
+          const now = total(next)
+          if (now < sum - 0.5) {
+            sum = now
+            spots = next
+          }
+        }
+      }
+      if (sum > before - 0.5) break
+    }
+    return spots
+  }
+  let spots = list.map((a) => tags.get(a.id)?.spot ?? -1)
+  const last = tags.get('')
+  // the same picture as at the last look: nothing to do
+  const seen = list.reduce((sum, a, i) => sum + (a.x + a.y * 1.7 + a.w) * (i + 1), w + h)
+  if (n && (!last || Math.abs(seen - last.x) > 0.5)) {
+    const hit = spots.some((spot, i) => spot < 0 || price(i, spot, spots) >= BAD)
+    if (t - (last?.since ?? -1e9) > (hit ? 0.25 : 1)) {
+      const fresh = improve(settle(new Array<number>(n).fill(-1), 0))
+      spots = settle([...spots], hit ? 2 : 6)
+      if (total(fresh) < total(spots) - 12) spots = fresh
+      tags.set('', { spot: -1, x: seen, y: 0, since: t })
+    }
+  }
+  spots.forEach((spot, i) => {
+    const a = list[i]
+    if (spot < 0) return
+    const tag = tags.get(a.id)
+    // what still covers another name goes, the later of the two
+    const c = spotBox(spot, a.x, a.y, a.w)
+    const bad = spots.some((o, k) => k < i && o >= 0 && touches(c, spotBox(o, list[k].x, list[k].y, list[k].w), -2))
+    if (bad) spots[i] = -1
+    if (!tag) tags.set(a.id, { spot, x: c[0] - a.x, y: c[1] - a.y, since: t, hidden: bad })
+    else {
+      tag.spot = spot
+      tag.hidden = bad
+    }
+  })
+}
+
+/** Moves markers that would cover each other a little apart. */
+function spread(list: { x: number; y: number }[], gap: number) {
+  for (let pass = 0; pass < 6; pass++) {
+    let moved = false
+    for (let i = 0; i < list.length; i++) {
+      for (let j = i + 1; j < list.length; j++) {
+        const a = list[i]
+        const b = list[j]
+        let dx = b.x - a.x
+        let dy = b.y - a.y
+        let d = Math.hypot(dx, dy)
+        if (d >= gap - 0.01) continue
+        if (d < 0.01) {
+          // the same place: apart along a direction of their own
+          const ang = (i * 2.4 + j) % TAU
+          dx = Math.cos(ang)
+          dy = Math.sin(ang)
+          d = 1
+        }
+        const push = (gap - Math.min(d, gap)) / 2 / d
+        a.x -= dx * push
+        a.y -= dy * push
+        b.x += dx * push
+        b.y += dy * push
+        moved = true
+      }
+    }
+    if (!moved) return
+  }
 }
 
 const reduceMotion = () => typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
 
-export function WorldMap({ nodes, points, events, fresh, mode, liveFor, fade, heat, visual, iss, focus, mark, selected, onSelect, renderTip }: Props) {
+export function WorldMap({ nodes, points, events, fresh, mode, liveFor, outFor, fade, heat, visual, iss, focus, mark, selected, onSelect, renderTip }: Props) {
   const wrap = useRef<HTMLDivElement>(null)
   const canvas = useRef<HTMLCanvasElement>(null)
   const glCanvas = useRef<HTMLCanvasElement>(null)
@@ -713,6 +1088,11 @@ export function WorldMap({ nodes, points, events, fresh, mode, liveFor, fade, he
     flight: null as null | { from: LonLat; to: LonLat; start: number },
     arcs: [] as Arc[],
     litAt: 0,
+    litR: 0,
+    tags: new Map<string, Tag>(),
+    pointsVer: 0,
+    cost: 0, // of a frame, ms on average
+    pace: { at: 0, gap: 16, since: 0, res: 1, was: 0, done: false },
     nodes: [] as MapNode[],
     points: [] as MapPoint[],
     pointLast: new Float64Array(0),
@@ -722,6 +1102,7 @@ export function WorldMap({ nodes, points, events, fresh, mode, liveFor, fade, he
     primed: false,
     mode,
     liveFor,
+    outFor,
     fade,
     heat: [] as HeatCell[],
     heatMax: 1,
@@ -760,8 +1141,9 @@ export function WorldMap({ nodes, points, events, fresh, mode, liveFor, fade, he
   }, [mode])
   useEffect(() => {
     st.current.liveFor = liveFor
+    st.current.outFor = Math.min(outFor, liveFor)
     st.current.fade = fade
-  }, [liveFor, fade])
+  }, [liveFor, outFor, fade])
   useEffect(() => {
     st.current.heat = heat
     st.current.heatMax = Math.max(1, ...heat.map((h) => h.ips))
@@ -799,6 +1181,7 @@ export function WorldMap({ nodes, points, events, fresh, mode, liveFor, fade, he
     const s = st.current
     s.nodes = nodes
     s.points = points
+    s.pointsVer++
     s.pointLast = Float64Array.from(points, (p) => Date.parse(p.last) || 0)
     const maxBy: Record<string, number> = {}
     for (const p of points) maxBy[p.kind] = Math.max(maxBy[p.kind] || 1, p.n)
@@ -816,7 +1199,7 @@ export function WorldMap({ nodes, points, events, fresh, mode, liveFor, fade, he
         .flatMap((p) => (p.nodes?.length ? p.nodes : [{ name: p.node, count: p.n }]).map((n) => ({ p, node: n.name, n: n.count })))
         .filter((x) => at.has(x.node))
         .sort((a, b) => b.n - a.n)
-        .slice(0, MAX_ARCS_BY_KIND)
+        .slice(0, MAX_ARCS[kind])
       const max = Math.max(1, ...pairs.map((x) => x.n))
       for (const { p, node, n } of pairs) {
         const to = at.get(node)!
@@ -883,7 +1266,7 @@ export function WorldMap({ nodes, points, events, fresh, mode, liveFor, fade, he
       .forEach((e, i) => {
         const to = at.get(e.node) || null
         const from: LonLat = [e.lon, e.lat]
-        s.bursts.push({ kind: e.kind, from, to, path: to ? makePath(from, to) : null, start: now + (first ? i * 0.45 : i * 0.25) })
+        s.bursts.push(makeBurst(e.kind, from, to, now + (first ? i * 0.45 : i * 0.25)))
       })
     // Only what is listed now can come again: the set stays small.
     s.seen = new Set(events.map(eventKey))
@@ -905,8 +1288,7 @@ export function WorldMap({ nodes, points, events, fresh, mode, liveFor, fade, he
     s.mark = { at: from, kind: mark.kind, label: mark.label, start: now }
     const n = mark.node ? s.nodes.find((x) => x.id === mark.node && x.placed) : undefined
     if (n) {
-      const to: LonLat = [n.lon, n.lat]
-      s.bursts.push({ kind: mark.kind, from, to, path: makePath(from, to), start: now + 0.8 })
+      s.bursts.push({ ...makeBurst(mark.kind, from, [n.lon, n.lat], now + 0.8), runs: true })
     }
   }, [mark])
 
@@ -930,12 +1312,12 @@ export function WorldMap({ nodes, points, events, fresh, mode, liveFor, fade, he
     return () => ro.disconnect()
   }, [])
 
-  // The frame loop. The still layer (sea, land, night, city lights, the
-  // heat) is drawn by the video card from world textures; when it cannot,
-  // or when the map is zoomed in further than the textures are sharp, it
-  // is drawn as vectors into a base canvas, again only when the view
-  // turned by about a pixel. What moves is drawn on top every frame: 60
-  // frames a second (20 in economy), none while unseen.
+  // The frame loop. The video card draws the globe (sea, land, night, city
+  // lights, the heat) and what runs over it (arcs, lights, points); names,
+  // nodes and rare sights go on a canvas on top. Without a video card all of
+  // it goes on that canvas, the globe as vectors redrawn when the view
+  // turned by about a pixel. 60 frames a second or more (20 in economy),
+  // none while unseen.
   useEffect(() => {
     if (!world) return
     const cv = canvas.current!
@@ -981,19 +1363,59 @@ export function WorldMap({ nodes, points, events, fresh, mode, liveFor, fade, he
     let baseAt = { r0: NaN, r1: NaN, zoom: 0, panY: 0, w: 0, h: 0, dpr: 0, bdpr: 0, globe: false, key: '' }
     let baseMs = 0
     const groups = new Map<string, Arc[]>()
+    let pointsKey = ''
+    const rgbs = new Map<string, [number, number, number]>()
+    const rgbOf = (col: string) => {
+      let v = rgbs.get(col)
+      if (!v) {
+        if (rgbs.size > 60) rgbs.clear()
+        rgbs.set(col, (v = cssRGB(col)))
+      }
+      return v
+    }
+
+    // When frames come late though the processor has little to do, the video
+    // card cannot keep up: what it draws gets coarser in two steps (names and
+    // nodes stay sharp). If that changes nothing, the screen itself is slow,
+    // and the detail comes back.
+    const keepPace = (ms: number) => {
+      const s = st.current
+      const p = s.pace
+      const gap = ms - p.at
+      p.at = ms
+      if (p.done) return
+      if (gap > 250) {
+        p.since = ms
+        p.gap = 16
+        return
+      }
+      p.gap += (gap - p.gap) * 0.04
+      if (ms - p.since < 3000) return
+      if (p.was && p.gap > p.was * 0.85) {
+        p.res = Math.min(1, p.res + 0.25)
+        p.done = true
+      } else if (p.gap > 27 && s.cost < 8 && p.res > 0.5) {
+        p.was = p.gap
+        p.res -= 0.25
+        p.since = ms
+      } else p.was = 0
+    }
 
     const frame = (ms: number) => {
       raf = requestAnimationFrame(frame)
       const s = st.current
       if (!s.visible || document.hidden) return
+      keepPace(ms)
       const c = s.colors
       const t = ms / 1000
       const v = s.visual
       const interacting = !!s.drag || s.pinch > 0 || !!s.flight || Math.abs(s.vel[0]) + Math.abs(s.vel[1]) > 0.01
       const moving = interacting || s.bursts.length > 0 || !!s.ufo || !!s.mark || (v.spin && s.mode === 'globe')
-      // 60 frames a second; economy: 20, and once a second while nothing moves.
-      const every = v.economy ? (moving ? 50 : 1000) : 15
+      // 60 frames a second, more on a fast screen while a frame is cheap;
+      // economy: 20, and once a second while nothing moves.
+      const every = v.economy ? (moving ? 50 : 1000) : s.cost < 3 ? 8 : 15
       if (ms - s.lastDraw < every) return
+      const began = performance.now()
       const dt = s.lastT ? Math.min(0.25, t - s.lastT) : 0
       s.lastT = t
       s.lastDraw = ms
@@ -1020,8 +1442,10 @@ export function WorldMap({ nodes, points, events, fresh, mode, liveFor, fade, he
         if (k >= 1) s.flight = null
       } else if (!s.drag && !s.pinch) {
         if (Math.abs(s.vel[0]) + Math.abs(s.vel[1]) > 0.01) {
-          s.rot = [s.rot[0] + s.vel[0], Math.max(-85, Math.min(85, s.rot[1] + s.vel[1]))]
-          s.vel = [s.vel[0] * 0.93, s.vel[1] * 0.93]
+          // speed is per 1/60 s, whatever the screen's own rate
+          const k = dt * 60
+          s.rot = [s.rot[0] + s.vel[0] * k, Math.max(-85, Math.min(85, s.rot[1] + s.vel[1] * k))]
+          s.vel = [s.vel[0] * 0.93 ** k, s.vel[1] * 0.93 ** k]
         } else if (v.spin && s.mode === 'globe' && !still && !s.inside && performance.now() - s.lastTouch > 3000) {
           s.rot = [s.rot[0] + SPIN_SPEED[v.spinSpeed] * dt, s.rot[1]]
           spinning = true
@@ -1068,14 +1492,20 @@ export function WorldMap({ nodes, points, events, fresh, mode, liveFor, fade, he
       }
       const night = v.nightLights && fancy
       const heatOn = v.heat && s.heat.length > 0
-      // with the heat on, the cities step back so the heat stands out
-      const cityK = heatOn ? 0.6 : 1
       s.heatShown = heatOn
       const anti = unit(s.sun[0] + 180, -s.sun[1])
 
-      // The still layer on the video card while it is sharp enough.
-      const useGL = !!gl && !gl.lost && gl.linesReady && R * dpr * RAD <= GL_MAX_DEVPX_PER_DEG
-      if (useGL && gl) {
+      // The atmosphere breathes slowly; on screen the Sun is that way.
+      const tt = fancy ? t : 0
+      const breathe = 1 + 0.06 * Math.sin(tt * 0.33) + 0.03 * Math.sin(tt * 0.11 + 1.3)
+      const sv = geoRotation([s.rot[0], s.rot[1], 0])(s.sun)
+      const sx = Math.cos(sv[1] * RAD) * Math.sin(sv[0] * RAD)
+      const sy = -Math.sin(sv[1] * RAD)
+
+      const shown = !!gl && !gl.lost && gl.linesReady ? gl : null
+      const useGL = !!shown
+      const seen3 = { w, h, dpr: dpr * s.pace.res, globe, translate: [cx, cy] as [number, number], scale: R, rot: [s.rot[0], globe ? s.rot[1] : 0] as [number, number] }
+      if (gl && useGL) {
         if (heatVer !== s.heatVer) {
           heatVer = s.heatVer
           gl.setHeat(
@@ -1084,13 +1514,7 @@ export function WorldMap({ nodes, points, events, fresh, mode, liveFor, fade, he
           )
         }
         gl.render({
-          w,
-          h,
-          dpr,
-          globe,
-          translate: [cx, cy],
-          scale: R,
-          rot: [s.rot[0], globe ? s.rot[1] : 0],
+          ...seen3,
           anti,
           sea: rgb.sea,
           land: rgb.land,
@@ -1098,9 +1522,9 @@ export function WorldMap({ nodes, points, events, fresh, mode, liveFor, fade, he
           chalk: rgb.chalk,
           glow: glowK,
           night,
-          city: cityK,
           heat: heatOn,
           zs: Math.min(1.8, Math.sqrt(s.zoom)),
+          air: { k: v.atmosphere ? glowK : 0, sun: [sx, sy], breath: breathe },
         })
         if (!glShown) {
           glCanvas.current!.style.visibility = 'visible'
@@ -1202,7 +1626,7 @@ export function WorldMap({ nodes, points, events, fresh, mode, liveFor, fade, he
               const r = (1.1 + CITIES[i][2] * 0.55) * zs
               // as on the video card: brighter towards the edge, a sharp core
               const edge = globe ? 1 - (x * cv3[0] + y * cv3[1] + z * cv3[2]) : 0
-              const a = Math.min(1.6, (0.16 + CITIES[i][2] * 0.06) * dark * glowK * cityK * (1 + CITY_LIMB * edge * edge))
+              const a = Math.min(1.6, (0.16 + CITIES[i][2] * 0.06) * dark * glowK * (1 + CITY_LIMB * edge * edge))
               b.globalAlpha = Math.min(1, a)
               b.drawImage(lightSprite, q[0] - r, q[1] - r, r * 2, r * 2)
               const cr = 1.3 / bdpr
@@ -1256,12 +1680,7 @@ export function WorldMap({ nodes, points, events, fresh, mode, liveFor, fade, he
       // The atmosphere: a thin lit rim, thicker towards the Sun, and a haze
       // at the limb, both breathing slowly. Then the aurora.
       if (v.atmosphere) {
-        const tt = fancy ? t : 0
-        if (globe) {
-          const sv = geoRotation([s.rot[0], s.rot[1], 0])(s.sun)
-          const sx = Math.cos(sv[1] * RAD) * Math.sin(sv[0] * RAD)
-          const sy = -Math.sin(sv[1] * RAD)
-          const breathe = 1 + 0.06 * Math.sin(tt * 0.33) + 0.03 * Math.sin(tt * 0.11 + 1.3)
+        if (globe && !useGL) {
           const rim = ctx.createRadialGradient(cx + sx * R * 0.05, cy + sy * R * 0.05, R * 0.99, cx, cy, R * 1.085)
           rim.addColorStop(0, ATMO(0.34 * glowK * breathe))
           rim.addColorStop(0.3, ATMO(0.12 * glowK * breathe))
@@ -1610,24 +2029,38 @@ export function WorldMap({ nodes, points, events, fresh, mode, liveFor, fade, he
       const colorOf = (k: MapKind) => cols[k]
       ctx.lineCap = 'round'
       const nowMs = Date.now()
+      const lifeOf = (k: MapKind) => (k === 'out' ? s.outFor : s.liveFor)
+      const card = shown?.arcs
+      card?.begin(rgb.chalk)
       const sel = s.selected?.type === 'point' ? s.selected.point : null
       const selKey = sel ? pointKey(sel) : ''
       const ease = Math.min(1, dt * 1.5)
-      if (nowMs - s.litAt > 3000) {
-        pickLit(s.arcs, nowMs, s.liveFor)
+      if (nowMs - s.litAt > 3000 || Math.abs(R / s.litR - 1) > 0.15) {
+        pickLit(s.arcs, nowMs, lifeOf, R)
         s.litAt = nowMs
+        s.litR = R
       }
       groups.clear()
       for (const a of s.arcs) {
         a.weight += (a.target - a.weight) * ease
         const age = (nowMs - a.last) / 1000
-        const live = age < s.liveFor
+        const life = lifeOf(a.kind)
+        const live = age < life
         // An arc means "going on now": older sources of a period keep their
         // point, and their arc shows only while the point is selected.
-        if (!live && a.pk !== selKey) continue
-        const fade = live ? 1 - age / s.liveFor : 0
-        const alpha = live ? (still ? 0.5 : (0.14 + a.weight * 0.22) * (0.4 + 0.6 * fade)) : 0.45
+        const picked = a.pk === selKey
+        const px = a.bow.angle * R
+        if (!picked && (!live || px < TOUCH)) continue
+        const fade = live ? 1 - age / life : 0
+        // short arcs, and many side by side, are drawn fainter: together
+        // they are as bright as one
+        const thin = (0.5 + 0.5 * smooth(60, 260, px)) / a.crowd ** 0.35
+        const alpha = picked ? 0.45 : (still ? 0.5 : (0.14 + a.weight * 0.22) * (0.4 + 0.6 * fade)) * thin
         const width = live ? 0.8 + a.weight * 1.2 : 1.2
+        if (card) {
+          card.line(a.bow, rgbOf(colorOf(a.kind)), alpha, width)
+          continue
+        }
         const base = `${colorOf(a.kind)}|${Math.round(alpha * 60)}|${Math.round(width * 5)}`
         // a stroke of many hundreds of segments drops the browser to a far
         // slower way of drawing it: a few dozen arcs a stroke at most
@@ -1645,6 +2078,7 @@ export function WorldMap({ nodes, points, events, fresh, mode, liveFor, fade, he
         const [stroke, qa, qw] = gk.split('|')
         ctx.beginPath()
         for (const a of list) {
+          a.path ??= makePath(a.from, a.to)
           projectPath(a.path, view, frameNo)
           tracePath(ctx, a.path, view)
         }
@@ -1656,9 +2090,9 @@ export function WorldMap({ nodes, points, events, fresh, mode, liveFor, fade, he
 
       if (!still && v.arcs) {
         for (const a of s.arcs) {
-          const age = (nowMs - a.last) / 1000
-          if (age >= s.liveFor) continue
-          const fade = 1 - age / s.liveFor
+          const fade = 1 - (nowMs - a.last) / 1000 / lifeOf(a.kind)
+          const px = a.bow.angle * R
+          if (fade <= 0 || px < TOUCH) continue
           // The older the source, the rarer and fainter its light: fresh, it
           // runs back to back (two lights at once at first); by the end of
           // the window it rests up to eight runs between flights and is
@@ -1679,13 +2113,20 @@ export function WorldMap({ nodes, points, events, fresh, mode, liveFor, fade, he
           const col = colorOf(a.kind)
           const glow = 0.12 + 0.88 * fade ** 1.5
           const look = styleOf(a.kind)
-          const k = (0.35 + a.weight * 0.5) * glow * (look === 'comet' ? 1 : look === 'flow' ? 1.6 : 1.3)
+          // on a short arc the light is smaller and quieter
+          const q = smooth(60, 260, px)
+          const k = (0.35 + a.weight * 0.5) * glow * (look === 'comet' ? 1 : look === 'flow' ? 1.6 : 1.3) * (0.6 + 0.4 * q)
+          const size = a.weight * (0.5 + 0.5 * q) - 0.35 * (1 - q)
+          const run = (u: number, k: number) => {
+            if (card) card.light(a.bow, LOOK[look], rgbOf(col), rgbOf(pale(col)), u, k, size, false, px)
+            else tracer(look, (a.path ??= makePath(a.from, a.to)), u, col, k, size, false)
+          }
           const u = a.clock / a.period
-          if (u < 1) tracer(look, a.path, u, col, k, a.weight, false)
-          if (f < 0.2) {
+          if (u < 1) run(u, k)
+          if (f < 0.2 && q > 0.5) {
             // a second light half a run behind, fading out as the source ages
             const u2 = ((a.clock + a.period / 2) % cycle) / a.period
-            if (u2 < 1) tracer(look, a.path, u2, col, k * (1 - f / 0.2) * 0.8, a.weight, false)
+            if (u2 < 1) run(u2, k * (1 - f / 0.2) * 0.8)
           }
         }
       }
@@ -1698,7 +2139,38 @@ export function WorldMap({ nodes, points, events, fresh, mode, liveFor, fade, he
       // The cores go out in a few paths (one per step of fading), not one
       // per point: a thousand points cost as much as ten.
       let selXY: [number, number, number] | null = null
-      for (const kind of KINDS) {
+      const strength = (p: MapPoint) => Math.sqrt(p.n / (s.maxBy[p.kind] || 1))
+      // Showing only active sources: a point fades as its last event gets
+      // older and leaves when the window is over (0: gone, 8: fresh).
+      const stepOf = (i: number) => {
+        if (!s.fade) return 8
+        const age = (nowMs - s.pointLast[i]) / 1000 / lifeOf(s.points[i].kind)
+        return age > 1 ? 0 : Math.round(8 * (1 - 0.65 * Math.max(0, age)))
+      }
+      if (card) {
+        // they change slowly: once a second is enough
+        const key = `${s.pointsVer}|${KINDS.map(colorOf)}|${glowK}|${s.liveFor}|${s.outFor}|${s.fade ? Math.floor(nowMs / 1000) : ''}`
+        if (key !== pointsKey) {
+          pointsKey = key
+          card.newPoints()
+          for (const kind of KINDS) {
+            const glow = rgbOf(colorOf(kind))
+            const core = rgbOf(towardWhite(colorOf(kind), kind === 'client' ? 0.15 : 0.35))
+            const shape = kind === 'list' ? SHAPE.diamond : kind === 'out' ? SHAPE.triangle : kind === 'guard' ? SHAPE.square : kind === 'client' ? SHAPE.ring : SHAPE.dot
+            for (let i = 0; i < s.points.length; i++) {
+              const p = s.points[i]
+              const step = p.kind === kind ? stepOf(i) : 0
+              if (!step) continue
+              const k = strength(p)
+              const [x, y, z] = unit(p.lon, p.lat)
+              card.addPoint(x, y, z, shape, glow, Math.min(1, (0.2 + 0.3 * k) * glowK * (step / 8)), core, step / 8, 4 + 9 * k, 1.3 + 1.9 * k)
+            }
+          }
+          card.donePoints()
+        }
+        if (sel && projFront(view, [sel.lon, sel.lat])) selXY = [PX, PY, 3.3 + 1.9 * strength(sel)]
+      }
+      for (const kind of card ? [] : KINDS) {
         const col = colorOf(kind)
         const core = towardWhite(col, kind === 'client' ? 0.15 : 0.35)
         const glow = glowOf(col)
@@ -1708,18 +2180,12 @@ export function WorldMap({ nodes, points, events, fresh, mode, liveFor, fade, he
         for (let i = 0; i < s.points.length; i++) {
           const p = s.points[i]
           if (p.kind !== kind) continue
-          // Showing only active sources: a point fades as its last event
-          // gets older and leaves when the window is over.
-          let step = 8
-          if (s.fade) {
-            const age = (nowMs - s.pointLast[i]) / 1000
-            if (age > s.liveFor) continue
-            step = Math.round(8 * (1 - 0.65 * Math.max(0, age / s.liveFor)))
-          }
+          const step = stepOf(i)
+          if (!step) continue
           if (!projFront(view, [p.lon, p.lat])) continue
           const qx = PX
           const qy = PY
-          const k = Math.sqrt(p.n / (s.maxBy[kind] || 1))
+          const k = strength(p)
           const gr = 4 + 9 * k
           ctx.globalAlpha = Math.min(1, (0.2 + 0.3 * k) * glowK * (step / 8))
           ctx.drawImage(glow, qx - gr, qy - gr, gr * 2, gr * 2)
@@ -1773,32 +2239,46 @@ export function WorldMap({ nodes, points, events, fresh, mode, liveFor, fade, he
 
       // Live events: a bright tracer and ripples.
       s.bursts = s.bursts.filter((b) => t - b.start < BURST_TRAVEL + 1.2)
+      let shortRuns = 0
       for (const b of s.bursts) {
         const age = t - b.start
         if (age < 0) continue
         const col = colorOf(b.kind)
+        const px = b.bow ? b.bow.angle * R : 0
+        const q = b.bow ? smooth(60, 260, px) : 1
+        // Between places close on screen only a few run at once; the rest
+        // show as a ripple where they came from.
+        if (b.runs === undefined) {
+          const short = px < SHORT
+          b.runs = !!b.bow && px >= TOUCH && (!short || shortRuns < SHORT_FLASHES)
+        }
+        if (b.runs && px < SHORT && age < BURST_TRAVEL) shortRuns++
         if (age < BURST_RIPPLE && projFront(view, b.from)) {
           const k = age / BURST_RIPPLE
           ctx.beginPath()
-          ctx.arc(PX, PY, 4 + k * 22, 0, Math.PI * 2)
+          ctx.arc(PX, PY, 4 + k * (9 + 13 * q), 0, Math.PI * 2)
           ctx.strokeStyle = withAlpha(col, 0.9 * (1 - k))
-          ctx.lineWidth = 2
+          ctx.lineWidth = 1.2 + 0.8 * q
           ctx.stroke()
         }
-        if (b.path && b.to) {
+        if (b.runs && b.bow && b.to) {
           const u = Math.min(1, age / BURST_TRAVEL)
           if (u < 1 && !still) {
-            tracer(styleOf(b.kind), b.path, u, col, 1, 1, true)
+            const look = styleOf(b.kind)
+            // the looks of an exchange have no flash of their own
+            if (card) card.light(b.bow, LOOK[look === 'flow' || look === 'wave' ? 'comet' : look], rgbOf(col), rgbOf(col), u, 0.65 + 0.35 * q, 0.5 + 0.5 * q, true, px)
+            else tracer(look, (b.path ??= makePath(b.from, b.to)), u, col, 1, 1, true)
           } else if (u >= 1 && projFront(view, b.to)) {
             const k = Math.min(1, (age - BURST_TRAVEL) / 1.2)
             ctx.beginPath()
-            ctx.arc(PX, PY, 8 + k * 18, 0, Math.PI * 2)
-            ctx.strokeStyle = withAlpha(col, 0.8 * (1 - k))
-            ctx.lineWidth = 2
+            ctx.arc(PX, PY, 8 + k * (6 + 12 * q), 0, Math.PI * 2)
+            ctx.strokeStyle = withAlpha(col, 0.8 * (1 - k) * (0.5 + 0.5 * q))
+            ctx.lineWidth = 1.2 + 0.8 * q
             ctx.stroke()
           }
         }
       }
+      if (shown) shown.arcs.draw(seen3, t)
 
       // The place picked in the feed: three rings run out of it, a steady
       // ring and the address stay for a few seconds, then fade.
@@ -1878,29 +2358,35 @@ export function WorldMap({ nodes, points, events, fresh, mode, liveFor, fade, he
           s.issAt = t
         }
         const lift = s.issNow ? s.issNow.alt / 6371 : 0.065
-        ctx.beginPath()
+        // the trail, fading away from the station
+        ctx.strokeStyle = c.chalk
+        ctx.lineWidth = 1.1
         let pen = false
         let px = 0
-        for (const ll of s.issTrail) {
-          if (!projRad(view, ll[0] * RAD, ll[1] * RAD, lift)) {
-            pen = false
-            continue
+        let py = 0
+        for (let i = 0; i < s.issTrail.length; i++) {
+          const ll = s.issTrail[i]
+          const on = projRad(view, ll[0] * RAD, ll[1] * RAD, lift)
+          if (on && pen && (globe || Math.abs(PX - px) < w * 0.4)) {
+            ctx.globalAlpha = Math.min(0.6, 0.38 * glowK) * (i / s.issTrail.length) ** 1.5
+            ctx.beginPath()
+            ctx.moveTo(px, py)
+            ctx.lineTo(PX, PY)
+            ctx.stroke()
           }
-          if (pen && (globe || Math.abs(PX - px) < w * 0.4)) ctx.lineTo(PX, PY)
-          else ctx.moveTo(PX, PY)
-          pen = true
+          pen = on
           px = PX
+          py = PY
         }
-        ctx.strokeStyle = withAlpha(c.chalk, 0.22 * glowK)
-        ctx.lineWidth = 1
-        ctx.stroke()
-        if (s.issNow && projRad(view, s.issNow.lon * RAD, s.issNow.lat * RAD, lift)) {
-          ctx.fillStyle = withAlpha(c.chalk, 0.95)
-          ctx.fillRect(PX - 1.6, PY - 1.6, 3.2, 3.2) // the hull
-          ctx.fillStyle = withAlpha('#5b8fd9', 0.9)
-          ctx.fillRect(PX - 7, PY - 1, 4.2, 2) // solar wings
-          ctx.fillRect(PX + 2.8, PY - 1, 4.2, 2)
-          extra.push({ x: PX, y: PY, r: 9, item: { type: 'iss', iss: s.issNow } })
+        ctx.globalAlpha = 1
+        const from = s.issTrail[s.issTrail.length - 2]
+        if (s.issNow && from && projRad(view, s.issNow.lon * RAD, s.issNow.lat * RAD, lift)) {
+          const x = PX
+          const y = PY
+          // close up it grows a little: there is something to see then
+          const size = Math.max(1, Math.min(2, 0.7 + s.zoom * 0.3))
+          drawISS(ctx, x, y, level(view, from, [s.issNow.lon, s.issNow.lat]), size, c.chalk)
+          extra.push({ x, y, r: 10 * size, item: { type: 'iss', iss: s.issNow } })
         }
       }
 
@@ -2096,8 +2582,8 @@ export function WorldMap({ nodes, points, events, fresh, mode, liveFor, fade, he
       }
 
       // Nodes on top, with names. Nodes in one place (two servers in one
-      // data centre) stand in a small ring around it; a name that would
-      // cover another one is left out (it shows on hover).
+      // data centre) or close to each other stand a little apart; a name
+      // finds a free spot around its node, further out with a thin lead.
       ctx.font = `560 12px ${c.font}`
       ctx.textBaseline = 'middle'
       const placedNodes: { n: MapNode; x: number; y: number }[] = []
@@ -2105,19 +2591,7 @@ export function WorldMap({ nodes, points, events, fresh, mode, liveFor, fade, he
         if (!n.placed || !projFront(view, [n.lon, n.lat])) continue
         placedNodes.push({ n, x: PX, y: PY })
       }
-      for (let i = 0; i < placedNodes.length; i++) {
-        const a = placedNodes[i]
-        const same = placedNodes.filter((b) => Math.abs(b.x - a.x) < 3 && Math.abs(b.y - a.y) < 3)
-        if (same.length < 2 || same[0] !== a) continue
-        const ax = a.x
-        const ay = a.y
-        same.forEach((b, j) => {
-          const ang = -Math.PI / 2 + (j / same.length) * TAU
-          b.x = ax + Math.cos(ang) * 9
-          b.y = ay + Math.sin(ang) * 9
-        })
-      }
-      const labels: [number, number, number, number][] = []
+      spread(placedNodes, 15)
       const nodeXY: Hit[] = []
       for (const { n, x, y } of placedNodes) {
         const col = n.online ? c.chalk : c.ash
@@ -2149,27 +2623,50 @@ export function WorldMap({ nodes, points, events, fresh, mode, liveFor, fade, he
         }
         nodeXY.push({ x, y, r: 12, item: { type: 'node', node: n } })
       }
-      ctx.lineWidth = 3
-      ctx.strokeStyle = withAlpha(c.sea, 0.85)
+      placeNames(
+        placedNodes.map(({ n, x, y }) => ({ id: n.id, x, y, w: ctx.measureText(n.name).width })),
+        s.tags,
+        t,
+        w,
+        h,
+      )
+      const glide = still ? 1 : Math.min(1, dt * 9)
       for (const { n, x, y } of placedNodes) {
+        const tag = s.tags.get(n.id)
+        if (!tag || tag.hidden) continue
         const tw = ctx.measureText(n.name).width
-        // to the right if there is room, else to the left
-        let lx = x + 11
-        let box: [number, number, number, number] = [lx - 2, y - 8, lx + tw + 2, y + 8]
-        const hit = (b: typeof box) => labels.some((o) => b[0] < o[2] && b[2] > o[0] && b[1] < o[3] && b[3] > o[1])
-        if (hit(box) || lx + tw > w) {
-          lx = x - 11 - tw
-          box = [lx - 2, y - 8, lx + tw + 2, y + 8]
-          if (hit(box) || lx < 0) continue
+        const box = spotBox(tag.spot, x, y, tw)
+        tag.x += (box[0] - x - tag.x) * glide
+        tag.y += (box[1] - y - tag.y) * glide
+        const lx = x + tag.x + 2
+        const ly = y + tag.y + 8
+        if (SPOTS[tag.spot].far) {
+          // the lead: from the marker to the nearest edge of the name
+          const ex = Math.max(lx - 3, Math.min(lx + tw + 3, x))
+          const ey = Math.max(ly - 7, Math.min(ly + 7, y))
+          const d = Math.hypot(ex - x, ey - y)
+          if (d > 9) {
+            ctx.beginPath()
+            ctx.moveTo(x + ((ex - x) / d) * 8, y + ((ey - y) / d) * 8)
+            ctx.lineTo(ex, ey)
+            ctx.strokeStyle = withAlpha(c.sea, 0.7)
+            ctx.lineWidth = 3
+            ctx.stroke()
+            ctx.strokeStyle = withAlpha(c.chalk, 0.55)
+            ctx.lineWidth = 1
+            ctx.stroke()
+          }
         }
-        labels.push(box)
+        ctx.lineWidth = 3
+        ctx.strokeStyle = withAlpha(c.sea, 0.85)
         ctx.fillStyle = n.online ? c.chalk : c.ash
-        ctx.strokeText(n.name, lx, y)
-        ctx.fillText(n.name, lx, y)
+        ctx.strokeText(n.name, lx, ly)
+        ctx.fillText(n.name, lx, ly)
       }
       ctx.textBaseline = 'alphabetic'
       s.nodeXY = nodeXY
       s.extraHits = extra
+      s.cost += (performance.now() - began - s.cost) * 0.05
     }
     raf = requestAnimationFrame(frame)
     return () => cancelAnimationFrame(raf)
@@ -2213,7 +2710,7 @@ export function WorldMap({ nodes, points, events, fresh, mode, liveFor, fade, he
     for (const h of s.extraHits) consider(h, 0)
     const now = Date.now()
     s.points.forEach((p, i) => {
-      if (s.fade && (now - s.pointLast[i]) / 1000 > s.liveFor) return
+      if (s.fade && (now - s.pointLast[i]) / 1000 > (p.kind === 'out' ? s.outFor : s.liveFor)) return
       if (!projFront(v, [p.lon, p.lat])) return
       if (Math.abs(PX - x) > 20 || Math.abs(PY - y) > 20) return
       const r = 2.2 + 5.5 * Math.sqrt(p.n / (s.maxBy[p.kind] || 1))

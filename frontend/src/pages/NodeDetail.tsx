@@ -12,6 +12,7 @@ import {
   IconHistory,
   IconLink,
   IconMemory,
+  IconPackage,
   IconPencil,
   IconPlugConnected,
   IconServer2,
@@ -32,6 +33,7 @@ import { CheckPanel } from './NodeCheck'
 import { Containers } from './NodeContainers'
 import { CrowdSecCard } from './NodeCrowdSec'
 import { JobCard, type JobGroup, type NodeJobs, ProtectCard, RemnanodePanel, covers, jobGroup, jobTitle, useNodeJobs } from './NodeRemnanode'
+import { PackagesPanel } from './NodePackages'
 import { SystemPanel } from './NodeSystem'
 import { NodeCharts, RANGE_OPTIONS, type Range, type Zoom, ZoomBar, cpuLine, useLive } from './NodeCharts'
 
@@ -47,7 +49,7 @@ const TABS: { id: Tab; label: string; icon: ReactNode }[] = [
   { id: 'certs', label: 'Сертификаты', icon: <IconCertificate size={16} /> },
 ]
 /** The tab that shows a job of each block. */
-const JOB_TAB: Record<JobGroup, Tab | undefined> = { remnanode: 'remnanode', protect: 'protect', system: 'server', check: 'check', agent: undefined }
+const JOB_TAB: Record<JobGroup, Tab | undefined> = { remnanode: 'remnanode', protect: 'protect', system: 'server', check: 'check', packages: 'charts', agent: undefined }
 
 export function NodeDetail() {
   const { id = '' } = useParams()
@@ -101,6 +103,11 @@ function NodePage({ node: n, reload, setNode }: { node: NodeView; reload: () => 
   const running = jobs.busy ? jobs.last : undefined
   const runningTab = running ? JOB_TAB[jobGroup(running.kind)] : undefined
 
+  const showPackages = () => {
+    setTab('charts')
+    window.setTimeout(() => document.getElementById('packages')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60)
+  }
+
   const remove = async () => {
     const ok = await confirm({
       title: `Удалить ноду «${n.name}»?`,
@@ -149,7 +156,7 @@ function NodePage({ node: n, reload, setNode }: { node: NodeView; reload: () => 
             <Button variant="ghost" iconOnly icon={<IconTrash size={16} />} title="Удалить ноду" aria-label="Удалить ноду" onClick={remove} />
           </div>
         </div>
-        <InfoBar node={n} outdated={outdated} onAgent={() => setAgentDialog(true)} />
+        <InfoBar node={n} outdated={outdated} onAgent={() => setAgentDialog(true)} onPackages={showPackages} />
       </div>
 
       {outdated && !agentJob && (
@@ -228,6 +235,7 @@ function NodePage({ node: n, reload, setNode }: { node: NodeView; reload: () => 
             />
           </div>
         )}
+        {tab === 'charts' && <PackagesPanel node={n} jobs={jobs} />}
         {tab === 'remnanode' && (
           <div className="stack">
             <RemnanodePanel node={n} jobs={jobs} />
@@ -268,7 +276,8 @@ function NodePage({ node: n, reload, setNode }: { node: NodeView; reload: () => 
 }
 
 /** The node at a glance, under its name. */
-function InfoBar({ node: n, outdated, onAgent }: { node: NodeView; outdated: boolean; onAgent: () => void }) {
+function InfoBar({ node: n, outdated, onAgent, onPackages }: { node: NodeView; outdated: boolean; onAgent: () => void; onPackages: () => void }) {
+  const pk = n.info.packages
   const items: { icon: ReactNode; text: ReactNode; title: string }[] = []
   const addr = n.info.addrs?.[0] || n.ip
   items.push({
@@ -306,6 +315,13 @@ function InfoBar({ node: n, outdated, onAgent }: { node: NodeView; outdated: boo
         агент {n.info.agent || '—'}
         {outdated ? <span className="node-info-badge">обновить</span> : <IconDownload size={14} />}
       </button>
+      {!!pk?.total && (
+        <button type="button" className="node-info-agent" onClick={onPackages} title="Обновления пакетов на сервере">
+          <IconPackage size={15} />
+          обновления: {pk.total}
+          {!!pk.security && <span className="node-info-badge node-info-red">безопасность: {pk.security}</span>}
+        </button>
+      )}
     </div>
   )
 }

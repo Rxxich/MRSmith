@@ -13,7 +13,7 @@ import (
 const crowdsecGrace = 2 * time.Minute
 
 // crowdsecJobs restart CrowdSec.
-var crowdsecJobs = []string{nodeproto.JobCrowdSec, nodeproto.JobInstall, nodeproto.JobOptimize}
+var crowdsecJobs = []string{nodeproto.JobCrowdSec, nodeproto.JobInstall, nodeproto.JobOptimize, nodeproto.JobPackages}
 
 // crowdsecDown: it is installed and does not work. Agents before 1.1.1 do
 // not say that it is installed.

@@ -4,7 +4,7 @@ import { api } from '../lib/api'
 import { count, dateTime, flagOf, fmtNum, relTime } from '../lib/format'
 import { useAsync, useDebounced, useInterval } from '../lib/hooks'
 import type { AddrInfo, DestDetail, DestPart, DestReport, DestRow } from '../lib/types'
-import { Button, Loading, Notice, Pager, SearchBox, Segmented, Select } from '../ui/core'
+import { Button, CopyButton, Loading, Notice, Pager, SearchBox, Segmented, Select } from '../ui/core'
 import { RuMark } from './XrayRussian'
 
 export type DestKind = 'site' | 'ip' | 'net'
@@ -47,6 +47,7 @@ function share(n: number, of: number) {
 /** Where the clients went: sites, bare addresses, and whose networks those are. */
 export function Dests({
   filter,
+  empty,
   kind,
   onKind,
   nodeName,
@@ -55,6 +56,8 @@ export function Dests({
 }: {
   /** The query string of the page's filters. */
   filter: string
+  /** What to say when there is nothing. */
+  empty: string
   kind: DestKind
   onKind: (k: DestKind) => void
   nodeName: (id: string) => string
@@ -65,6 +68,8 @@ export function Dests({
   const [sort, setSort] = useState('conns')
   const [page, setPage] = useState(0)
   const [open, setOpen] = useState('')
+  // the address looked up last stays marked: easy to find on the way back
+  const [looked, setLooked] = useState('')
   const q = useDebounced(text.trim(), 300)
   useEffect(() => {
     setPage(0)
@@ -127,7 +132,7 @@ export function Dests({
       {!r ? (
         !res.error && <Loading />
       ) : r.rows.length === 0 ? (
-        <div className="panel-body small muted">{q ? 'Ничего не нашлось.' : 'За этот период пусто.'}</div>
+        <div className="panel-body small muted">{q ? 'Ничего не нашлось.' : empty}</div>
       ) : (
         <>
           <div className="dest-list" role="table" aria-busy={res.loading}>
@@ -140,11 +145,21 @@ export function Dests({
             </div>
             {r.rows.map((d) => (
               <Fragment key={d.key}>
-                <button type="button" className={d.ruConns ? 'dest-row dest-ru' : 'dest-row'} role="row" aria-expanded={open === d.key} onClick={() => setOpen(open === d.key ? '' : d.key)}>
+                <div
+                  className={`dest-row dest-item${d.ruConns ? ' dest-ru' : ''}${open === d.key ? ' is-open' : ''}`}
+                  role="row"
+                  onClick={() => {
+                    // text being selected with the mouse is not a click
+                    if (!window.getSelection()?.toString()) setOpen(open === d.key ? '' : d.key)
+                  }}
+                >
                   <span role="cell" className="dest-name">
-                    <IconChevronDown size={15} aria-hidden />
+                    {/* its click is the row's; here for the keyboard */}
+                    <button type="button" className="dest-toggle" aria-expanded={open === d.key} aria-label={`Подробнее: ${d.title || d.org || d.key}`}>
+                      <IconChevronDown size={15} aria-hidden />
+                    </button>
                     <span>
-                      <Title d={d} kind={kind} />
+                      {kind === 'ip' ? <Address ip={d.key} looked={looked === d.key} onLook={() => setLooked(d.key)} /> : <Title d={d} kind={kind} />}
                       <small>
                         <Under d={d} kind={kind} />
                       </small>
@@ -167,7 +182,7 @@ export function Dests({
                   <span role="cell" className="small muted" title={dateTime(d.last)}>
                     {relTime(d.last)}
                   </span>
-                </button>
+                </div>
                 {open === d.key && <Detail d={d} kind={kind} filter={filter} nodeName={nodeName} onUser={onUser} onHost={onHost} />}
               </Fragment>
             ))}
@@ -179,9 +194,30 @@ export function Dests({
   )
 }
 
+/** An address: a click looks it up on ipinfo.io, the button copies it. */
+function Address({ ip, looked, onLook }: { ip: string; looked: boolean; onLook: () => void }) {
+  return (
+    <span className="dest-ip" onClick={(e) => e.stopPropagation()}>
+      <b className="mono truncate">
+        <a
+          className={looked ? 'is-looked' : undefined}
+          href={`https://ipinfo.io/${ip}`}
+          target="_blank"
+          rel="noopener noreferrer"
+          title="Открыть на ipinfo.io"
+          onClick={onLook}
+          onAuxClick={onLook}
+        >
+          {ip}
+        </a>
+      </b>
+      <CopyButton text={ip} label="Скопировать адрес" />
+    </span>
+  )
+}
+
 function Title({ d, kind }: { d: DestRow; kind: DestKind }) {
   if (kind === 'site') return <b className="truncate">{d.title || d.key}</b>
-  if (kind === 'ip') return <b className="mono truncate">{d.key}</b>
   return <b className="truncate">{d.asn ? d.org || `AS${d.asn}` : 'Владелец неизвестен'}</b>
 }
 

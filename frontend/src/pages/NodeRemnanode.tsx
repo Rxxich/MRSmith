@@ -34,6 +34,7 @@ const KIND_TITLE: Record<JobKind, string> = {
   updates: 'Автообновления безопасности',
   cleanup: 'Очистка сервера',
   ipv6: 'Включение IPv6',
+  packages: 'Проверка обновлений',
   agent: 'Обновление агента',
 }
 
@@ -43,14 +44,15 @@ export function jobTitle(j: NodeJob): string {
   if (j.kind === 'ssh' && j.ssh?.rollback) return 'Откат настроек SSH'
   if (j.kind === 'updates' && j.updates?.off) return 'Выключение автообновлений'
   if (j.kind === 'ipv6' && j.ipv6?.off) return 'Выключение IPv6'
+  if (j.kind === 'packages' && j.packages?.names?.length) return `Обновление пакетов: ${j.packages.names.length}`
   return KIND_TITLE[j.kind] || j.kind
 }
 
 /** Which block of the node page shows a job. */
-export type JobGroup = 'remnanode' | 'protect' | 'system' | 'check' | 'agent'
+export type JobGroup = 'remnanode' | 'protect' | 'system' | 'check' | 'packages' | 'agent'
 export const jobGroup = (k: JobKind): JobGroup =>
-  k === 'agent'
-    ? 'agent'
+  k === 'agent' || k === 'packages'
+    ? k
     : k === 'crowdsec'
       ? 'protect'
       : k === 'probe'
@@ -267,7 +269,7 @@ export function RemnanodePanel({ node, jobs }: { node: NodeView; jobs: NodeJobs 
               {rn.stealth && <span className="muted"> · скрытный режим</span>}
             </dd>
             <dt>Кто ставил</dt>
-            <dd>{rn.byAgent ? 'агент MRSmith' : 'скрипт remnanode-tools или вручную'}</dd>
+            <dd>{rn.byAgent ? 'агент MRSmith' : 'вручную или другим скриптом'}</dd>
             {rn.docker && (
               <>
                 <dt>Docker</dt>
@@ -278,7 +280,7 @@ export function RemnanodePanel({ node, jobs }: { node: NodeView; jobs: NodeJobs 
         ) : (
           <p className="muted small">
             {rn?.note ||
-              'Remnanode на этом сервере не найдена. Агент поставит её так же, как remnanode-tools: Docker, nginx с сертификатом из панели и заглушкой, нода и выбранные дополнения.'}
+              'Remnanode на этом сервере не найдена. Агент поставит Docker, nginx с сертификатом из панели и заглушкой, ноду и выбранные дополнения.'}
           </p>
         )}
         {shown && <JobCard job={shown} onLogs={() => jobs.showLogs(shown)} onHide={() => jobs.hide(shown.id)} />}
@@ -824,7 +826,7 @@ export function ProtectCard({ node, onChanged }: { node: NodeView; onChanged: ()
     }
   }
   let text = node.protect ? 'ждёт агента' : 'выключена'
-  if (g?.foreign) text = 'стоит защита remnanode-tools: панель её не трогает'
+  if (g?.foreign) text = 'стоит защита другого скрипта: панель её не трогает'
   else if (node.protect && g?.error) text = g.error
   else if (node.protect && g?.pending) text = 'применяется, ждёт подтверждения связи…'
   else if (node.protect && g?.applied) text = 'действует'

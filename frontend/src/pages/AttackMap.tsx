@@ -1,4 +1,4 @@
-import { type ReactNode, createContext, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { IconChevronDown, IconChevronUp, IconPlayerPause, IconPlayerPlay, IconSettings, IconX } from '@tabler/icons-react'
 import { api } from '../lib/api'
@@ -6,11 +6,12 @@ import { count, fmtClock, fmtNum, relTime } from '../lib/format'
 import { useAsync, useInterval, useNow, useTitle } from '../lib/hooks'
 import { COLOR_PRESETS, MAP_KINDS, kindCount, layerColors, listName, scenarioText } from '../lib/security'
 import type { Count, HeatCell, MapData, MapEvent, MapKind, MapNode, MapPoint, MapSettings, MapVisual, NodeList } from '../lib/types'
-import { Button, CopyChip, Notice, Pager, Segmented, Select } from '../ui/core'
+import { Button, CopyChip, Notice, Pager, Segmented } from '../ui/core'
 import { useOverlay } from '../ui/overlay'
 import { OwnerLine, useIPInfo } from '../ui/ipinfo'
 import { Counter } from '../ui/counter'
 import { DEFAULT_VISUAL, WorldMap, type MapItem } from '../ui/worldmap'
+import { MapNodes } from './MapNodes'
 import { MapSettingsPanel, useMapSettings } from './MapSettings'
 
 type Mode = 'globe' | 'flat'
@@ -184,6 +185,7 @@ function useTrickle(all: MapEvent[], points: MapPoint[], view: string) {
 }
 
 const EMPTY_HEAT: HeatCell[] = []
+const EMPTY_NODES: NodeList['nodes'] = []
 const EMPTY_EVENTS: MapEvent[] = []
 const EMPTY_POINTS: MapPoint[] = []
 
@@ -204,6 +206,10 @@ export default function AttackMap() {
     else next.delete(k)
     setParams(next, { replace: true })
   }
+  // Nodes taken off the map with their eye; a node asked for by itself shows.
+  const [off, setOff] = useState<Set<string>>(() => new Set(stored('mrsmith.map.nodesOff', '').split(',').filter(Boolean)))
+  useEffect(() => store('mrsmith.map.nodesOff', [...off].join(',')), [off])
+  const whose: Record<string, string> = node ? { node } : off.size ? { without: [...off].sort().join(',') } : {}
   const { toast } = useOverlay()
   const saved = useAsync(() => api.get<MapSettings>('security/map/settings'), [])
   const { cfg, save: saveCfg, load } = useMapSettings((text) => toast(text, 'error'))
@@ -225,7 +231,7 @@ export default function AttackMap() {
   const qs = cfg
     ? new URLSearchParams({
         ...(live ? { live: String(live) } : { range }),
-        ...(node ? { node } : {}),
+        ...whose,
       }).toString()
     : ''
   const data = useAsync(() => (qs ? api.get<MapData>(`security/map?${qs}`) : new Promise<MapData>(() => {})), [qs])
@@ -234,7 +240,7 @@ export default function AttackMap() {
   useInterval(() => void (qs && !document.hidden && data.reload()), POLL_MS)
   const allNodes = useAsync(() => api.get<NodeList>('nodes'), [])
   // The heat changes slowly: it comes on its own every two minutes.
-  const heatQS = cfg && visual.heat ? new URLSearchParams({ days: String(visual.heatDays), ...(node ? { node } : {}) }).toString() : ''
+  const heatQS = cfg && visual.heat ? new URLSearchParams({ days: String(visual.heatDays), ...whose }).toString() : ''
   const heat = useAsync(
     () => (heatQS ? api.get<{ heat: HeatCell[] }>(`security/map/heat?${heatQS}`) : Promise.resolve({ heat: [] as HeatCell[] })),
     [heatQS],
@@ -277,6 +283,7 @@ export default function AttackMap() {
     return list.length > 1 ? `${nodeName(list[0].name)} и ещё ${count(list.length - 1, ['нода', 'ноды', 'нод'])}` : nodeName(list[0].name)
   }
   const recentMin = Math.round((d?.recentFor || 900) / 60)
+  const outMin = Math.round((d?.outFor || 300) / 60)
   const toggle = (k: MapKind) =>
     setHidden((h) => {
       const next = new Set(h)
@@ -287,6 +294,10 @@ export default function AttackMap() {
   const select = (item: MapItem | null) => {
     setSelected(item)
     if (item) setShowCfg(false)
+  }
+  const hideNodes = (ids: Set<string>) => {
+    setOff(ids)
+    if (selected?.type === 'node' && ids.has(selected.node.id)) setSelected(null)
   }
   const flyTo = (lon: number, lat: number) => setFocus({ lon, lat, key: Date.now() })
   const [mark, setMark] = useState<{ lon: number; lat: number; kind: MapKind; label: string; node?: string; key: number }>()
@@ -418,22 +429,15 @@ export default function AttackMap() {
           <p>
             Откуда идут атаки на ноды, кто стучится из блок-листов, где ваши клиенты и куда подключаются сами ноды. Дуги с бегущими огнями — то, что происходит сейчас, новые
             события пролетают вспышкой.{' '}
-            {live ? `Точка гаснет и уходит, если с этого места ${live} мин не было событий.` : 'Точки — всё за выбранный период.'} Чем больше точка,
-            тем чаще; одно место на все ноды. Тепловая карта — откуда приходили за {heatDaysText}. Места приблизительные: по базе адресов. Тяните
+            {live ? `Точка гаснет и уходит, если с этого места ${live} мин не было событий` : 'Точки — всё за выбранный период'}
+            {!live || live > outMin ? `, исходящие соединения — за последние ${outMin} мин.` : '.'} Чем больше точка, тем чаще; одно место на все ноды. Тепловая карта — откуда приходили за {heatDaysText}. Места приблизительные: по базе адресов. Тяните
             глобус мышью, колесо — масштаб.
           </p>
         </div>
       </div>
 
       <div className="xray-filters">
-        <Select value={node} onChange={(e) => set('node', e.target.value)} aria-label="Нода">
-          <option value="">Все ноды</option>
-          {(allNodes.data?.nodes || []).map((n) => (
-            <option key={n.id} value={n.id}>
-              {n.name}
-            </option>
-          ))}
-        </Select>
+        <MapNodes nodes={allNodes.data?.nodes || EMPTY_NODES} node={node} hidden={off} onNode={(id) => set('node', id)} onHidden={hideNodes} />
         {cfg && !cfg.liveOnly && (
           <Segmented
             label="Период"
@@ -483,7 +487,7 @@ export default function AttackMap() {
 
       <div className="wm-legend" role="group" aria-label="Слои карты">
         {MAP_KINDS.map((k) => (
-          <button key={k.kind} type="button" className="wm-layer" aria-pressed={!hidden.has(k.kind)} onClick={() => toggle(k.kind)}>
+          <button key={k.kind} type="button" className="wm-layer" aria-pressed={!hidden.has(k.kind)} onClick={() => toggle(k.kind)} title={k.hint}>
             <Swatch kind={k.kind} />
             <span>{k.label}</span>
             <b>{fmtNum(d?.totals[k.kind] || 0)}</b>
@@ -531,6 +535,7 @@ export default function AttackMap() {
             fresh={fresh}
             mode={mode}
             liveFor={d?.recentFor || 900}
+            outFor={d?.outFor || 300}
             fade={live > 0}
             heat={heat.data?.heat || EMPTY_HEAT}
             visual={visual}
@@ -587,7 +592,8 @@ export default function AttackMap() {
           </div>
           {top.length === 0 ? (
             <div className="panel-body small muted">
-              {live ? `За последние ${live} мин активных источников нет.` : 'За этот период на карте ничего нет.'} Данные приходят от агентов: алерты
+              {live ? `За последние ${live} мин активных источников нет.` : 'За этот период на карте ничего нет.'}{' '}
+              {!node && off.size > 0 && 'Часть нод скрыта в списке над картой. '}Данные приходят от агентов: алерты
               и баны CrowdSec, попадания по блок-листам nftables, подключения из логов Xray и соединения самих нод.
             </div>
           ) : (
@@ -684,32 +690,31 @@ export default function AttackMap() {
   return <LayerColors.Provider value={layerColors(visual)}>{page}</LayerColors.Provider>
 }
 
-/** A feed row that, when new, opens its slot, fades in from just above and flashes once. */
-function FeedRow({ enter, children }: { enter: boolean; children: ReactNode }) {
-  const [open, setOpen] = useState(!enter)
-  const [flash, setFlash] = useState(enter)
-  useEffect(() => {
-    if (open) return
-    // Two frames: the closed slot is painted before it opens.
-    let b = 0
-    const a = requestAnimationFrame(() => {
-      b = requestAnimationFrame(() => setOpen(true))
+/**
+ * Slides the feed down when rows come in on top: the list jumps up by what
+ * was added and glides back. The browser lays the page out once per batch,
+ * the glide itself is the video card's.
+ */
+function useSlide(first: string) {
+  const list = useRef<HTMLDivElement>(null)
+  const prev = useRef({ first: '', el: null as Element | null })
+  useLayoutEffect(() => {
+    const el = list.current
+    const was = prev.current
+    prev.current = { first, el: el?.firstElementChild || null }
+    if (!el || !was.el || was.first === first || was.el.parentElement !== el) return
+    // Scrolled down, the browser itself keeps the rows in place.
+    if ((el.parentElement?.scrollTop || 0) > 4 || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+    const added = (was.el as HTMLElement).offsetTop - (el.firstElementChild as HTMLElement).offsetTop
+    if (added <= 0) return
+    const now = new DOMMatrix(getComputedStyle(el).transform).m42
+    for (const a of el.getAnimations()) a.cancel()
+    el.animate([{ transform: `translateY(${now - Math.min(added, 400)}px)` }, { transform: 'none' }], {
+      duration: 250,
+      easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
     })
-    return () => {
-      cancelAnimationFrame(a)
-      cancelAnimationFrame(b)
-    }
-  }, [open])
-  useEffect(() => {
-    if (!flash) return
-    const t = window.setTimeout(() => setFlash(false), 1500)
-    return () => window.clearTimeout(t)
-  }, [flash])
-  return (
-    <div className="wm-feed-row" data-state={open ? 'open' : 'closed'} data-new={flash || undefined}>
-      <div className="wm-feed-clip">{children}</div>
-    </div>
-  )
+  }, [first])
+  return list
 }
 
 function LiveFeed({
@@ -729,6 +734,7 @@ function LiveFeed({
   picked: string
   onPick: (e: MapEvent) => void
 }) {
+  const list = useSlide(events.length ? eventKey(events[0]) : '')
   return (
     <>
       <div className="panel-head">
@@ -741,29 +747,31 @@ function LiveFeed({
         <div className="panel-body small muted">Тихо: за последние {minutes} мин новых атак и попаданий по блок-листам не было.</div>
       ) : (
         <div className="wm-feed">
-          {events.map((e) => {
-            const k = eventKey(e)
-            return (
-              <FeedRow key={k} enter={fresh.has(k)}>
-                <button
-                  type="button"
-                  className={`wm-event ${picked === k ? 'is-picked' : ''}`}
-                  aria-current={picked === k || undefined}
-                  title={picked === k ? 'Снять отметку (Esc)' : 'Показать на карте'}
-                  onClick={() => onPick(e)}
-                >
-                  <Swatch kind={e.kind} />
-                  <span className="wm-event-main">
-                    <span className="mono small">{e.ip}</span>
-                    <span className="small muted truncate">
-                      {labelText(e.kind, e.label)} → {nodeName(e.node)}
+          <div className="wm-feed-list" ref={list}>
+            {events.map((e) => {
+              const k = eventKey(e)
+              return (
+                <div key={k} className="wm-feed-row" data-new={fresh.has(k) || undefined}>
+                  <button
+                    type="button"
+                    className={`wm-event ${picked === k ? 'is-picked' : ''}`}
+                    aria-current={picked === k || undefined}
+                    title={picked === k ? 'Снять отметку (Esc)' : 'Показать на карте'}
+                    onClick={() => onPick(e)}
+                  >
+                    <Swatch kind={e.kind} />
+                    <span className="wm-event-main">
+                      <span className="mono small">{e.ip}</span>
+                      <span className="small muted truncate">
+                        {labelText(e.kind, e.label)} → {nodeName(e.node)}
+                      </span>
                     </span>
-                  </span>
-                  <span className="small muted tnum">{fmtClock(e.at)}</span>
-                </button>
-              </FeedRow>
-            )
-          })}
+                    <span className="small muted tnum">{fmtClock(e.at)}</span>
+                  </button>
+                </div>
+              )
+            })}
+          </div>
         </div>
       )}
     </>

@@ -5,8 +5,10 @@ import (
 	"math"
 	"net/http"
 	"net/netip"
+	"slices"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"mrsmith/internal/apperr"
@@ -14,6 +16,7 @@ import (
 	"mrsmith/internal/nodeproto"
 	"mrsmith/internal/nodes"
 	"mrsmith/internal/prefs"
+	"mrsmith/internal/store"
 	"mrsmith/internal/telemetry"
 )
 
@@ -239,7 +242,10 @@ const (
 	kindOut      = telemetry.HistOut
 	// liveFor: how long a source counts as active when the map shows a
 	// whole period (arcs, the feed).
-	liveFor         = 15 * time.Minute
+	liveFor = 15 * time.Minute
+	// outLive: the nodes' own connections are many and change all the time,
+	// so on the map they are always the present, whatever is shown.
+	outLive         = 5 * time.Minute
 	maxPointsByKind = 300
 	maxRecent       = 200
 	maxAddrs        = 30
@@ -298,9 +304,13 @@ type mapBuilder struct {
 	unplaced map[string]bool
 	now      time.Time
 	window   time.Duration // events this fresh go to the feed
+	without  []string      // nodes left out of the map
 }
 
 func (b *mapBuilder) add(kind, node, ip, label string, n int, at time.Time, user string) *ipinfo.Place {
+	if slices.Contains(b.without, node) {
+		return nil
+	}
 	p := b.pl.place(ip)
 	if p == nil {
 		b.unplaced[ip] = true
@@ -338,7 +348,7 @@ func (b *mapBuilder) add(kind, node, ip, label string, n int, at time.Time, user
 }
 
 func (b *mapBuilder) event(kind, node, ip, label string, at time.Time, p *ipinfo.Place) {
-	if p == nil || b.now.Sub(at) > b.window {
+	if p == nil || b.now.Sub(at) > b.window || slices.Contains(b.without, node) {
 		return
 	}
 	b.recent = append(b.recent, mapEvent{Kind: kind, Node: node, IP: ip, Label: label, Lat: p.Lat, Lon: p.Lon, Place: placeText(p), At: at})
@@ -378,6 +388,10 @@ func (s *Server) handleMap(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	without, err := mapWithout(r)
+	if err != nil {
+		return err
+	}
 	// By default the map shows what goes on now: a source quiet for the
 	// live window leaves it, so many nodes over days do not smear it. The map
 	// settings can show the whole period instead.
@@ -391,7 +405,8 @@ func (s *Server) handleMap(w http.ResponseWriter, r *http.Request) error {
 		active = time.Duration(live) * time.Minute
 		from = now.Add(-active)
 	}
-	b := &mapBuilder{pl: s.newPlacer(), points: map[string]*mapPoint{}, totals: map[string]int{}, unplaced: map[string]bool{}, now: now, window: active}
+	outFor := min(active, outLive)
+	b := &mapBuilder{pl: s.newPlacer(), points: map[string]*mapPoint{}, totals: map[string]int{}, unplaced: map[string]bool{}, now: now, window: active, without: without}
 
 	views, err := s.nodeViews(node)
 	if err != nil {
@@ -399,7 +414,9 @@ func (s *Server) handleMap(w http.ResponseWriter, r *http.Request) error {
 	}
 	ns := make([]mapNode, 0, len(views))
 	for _, v := range views {
-		ns = append(ns, placeNode(b.pl, v))
+		if !slices.Contains(without, v.ID) {
+			ns = append(ns, placeNode(b.pl, v))
+		}
 	}
 
 	// A week or a month comes from the daily history; an hour or a day from
@@ -409,7 +426,9 @@ func (s *Server) handleMap(w http.ResponseWriter, r *http.Request) error {
 	if hist {
 		rawFrom = now.Add(-active)
 		err = s.tm.EachHistory(from, now, node, func(n, kind, ip string, h telemetry.HistRow) {
-			b.add(kind, n, ip, h.Label, h.N, h.Last, "")
+			if kind != kindOut {
+				b.add(kind, n, ip, h.Label, h.N, h.Last, "")
+			}
 		})
 		if err != nil {
 			return err
@@ -466,19 +485,18 @@ func (s *Server) handleMap(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 	}
-	if !hist {
-		err = s.tm.EachOut(from, now, node, func(n string, at time.Time, p nodeproto.OutPeer) {
-			label := ""
-			if p.Port > 0 {
-				label = strconv.Itoa(p.Port)
-			}
-			if !at.Before(from) {
-				b.add(kindOut, n, p.IP, label, p.N, at, "")
-			}
-		})
-		if err != nil {
-			return err
+	outFrom := now.Add(-outFor)
+	err = s.tm.EachOut(outFrom, now, node, func(n string, at time.Time, p nodeproto.OutPeer) {
+		label := ""
+		if p.Port > 0 {
+			label = strconv.Itoa(p.Port)
 		}
+		if !at.Before(outFrom) {
+			b.add(kindOut, n, p.IP, label, p.N, at, "")
+		}
+	})
+	if err != nil {
+		return err
 	}
 	// What happens unplaced: addresses the IP base does not know.
 	for ip := range b.unplaced {
@@ -549,7 +567,7 @@ func (s *Server) handleMap(w http.ResponseWriter, r *http.Request) error {
 	heat := []heatCell{}
 	if d := r.URL.Query().Get("heat"); d == "1" || d == "7" || d == "30" {
 		days := map[string]int{"1": 1, "7": 7, "30": 30}[d]
-		if heat, err = s.mapHeat(node, days); err != nil {
+		if heat, err = s.mapHeat(node, without, days); err != nil {
 			return err
 		}
 	}
@@ -561,10 +579,27 @@ func (s *Server) handleMap(w http.ResponseWriter, r *http.Request) error {
 		"recentTotal": len(b.recent), "recentKinds": recentByKind,
 		"unplaced": len(b.unplaced), "geo": geo, "from": from, "to": now,
 		// live: the window in minutes (0: the whole period); recentFor: how
-		// long a source counts as active (arcs, the feed).
-		"live": live, "recentFor": int(active.Seconds()),
+		// long a source counts as active (arcs, the feed); outFor: the same
+		// for what the nodes connect to.
+		"live": live, "recentFor": int(active.Seconds()), "outFor": int(outFor.Seconds()),
 	})
 	return nil
+}
+
+// mapWithout are the nodes the map leaves out: ?without=id,id, sorted.
+func mapWithout(r *http.Request) ([]string, error) {
+	v := r.URL.Query().Get("without")
+	if v == "" {
+		return nil, nil
+	}
+	ids := strings.Split(v, ",")
+	for _, id := range ids {
+		if !store.IsID(id) {
+			return nil, apperr.Bad("without: неизвестная нода")
+		}
+	}
+	slices.Sort(ids)
+	return ids, nil
 }
 
 // mapLive is the live window asked for: ?live=N minutes, ?range= for the

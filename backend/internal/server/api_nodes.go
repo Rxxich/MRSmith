@@ -129,6 +129,18 @@ func (s *Server) handleNodeAttacks(w http.ResponseWriter, r *http.Request) error
 	return nil
 }
 
+func (s *Server) handleNodePackages(w http.ResponseWriter, r *http.Request) error {
+	if err := s.nodesOn(); err != nil {
+		return err
+	}
+	list, err := s.nodes.Packages(r.PathValue("id"))
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"packages": list})
+	return nil
+}
+
 func (s *Server) handleNodeMetrics(w http.ResponseWriter, r *http.Request) error {
 	if err := s.nodesOn(); err != nil {
 		return err

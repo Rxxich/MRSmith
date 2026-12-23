@@ -41,6 +41,8 @@ func (a *Agent) runJob(ctx context.Context, job nodeproto.Job, st *stepper) erro
 		return a.hardenSSH(ctx, job.SSH, st)
 	case nodeproto.JobUpdates:
 		return autoUpdates(ctx, job.Updates, st)
+	case nodeproto.JobPackages:
+		return a.updatePackages(ctx, job.Packages, st)
 	case nodeproto.JobCleanup:
 		return a.cleanup(ctx, job.Cleanup, st)
 	case nodeproto.JobAgent:

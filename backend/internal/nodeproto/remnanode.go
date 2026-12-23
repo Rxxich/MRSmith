@@ -44,6 +44,7 @@ type Job struct {
 	Updates  *UpdatesSpec  `json:"updates,omitempty"`
 	Cleanup  *CleanupSpec  `json:"cleanup,omitempty"`
 	IPv6     *IPv6Spec     `json:"ipv6,omitempty"`
+	Packages *PackagesSpec `json:"packages,omitempty"`
 }
 
 // CrowdSecSpec is how CrowdSec is set up (as in remnanode-tools).

@@ -49,6 +49,8 @@ type Info struct {
 	Remnanode *RemnanodeStatus `json:"remnanode,omitempty"`
 	// System is the tuning of the server: optimization, sshd, updates.
 	System *SystemStatus `json:"system,omitempty"`
+	// Packages sums up the pending package updates.
+	Packages *PackagesStatus `json:"packages,omitempty"`
 }
 
 // Target is a place for certificates on a node. The list is defined by the
@@ -202,6 +204,8 @@ type SyncRequest struct {
 	Job *JobState `json:"job,omitempty"`
 	// Unbanned are the addresses of the last answer's Unban, now lifted.
 	Unbanned []string `json:"unbanned,omitempty"`
+	// Packages is the list behind Info.Packages, sent when it changes.
+	Packages *PackageList `json:"packages,omitempty"`
 }
 
 // The guard is the nftables table of remnanode-tools (protect.sh): it bans

@@ -99,12 +99,12 @@ export function decisionText(type?: string, sec?: number) {
 
 /** Map layers. The colour tells the kind, the shape tells it once more
  * (dot, square, diamond, ring, triangle), so no layer depends on colour alone. */
-export const MAP_KINDS: { kind: MapKind; label: string; unit: [string, string, string] }[] = [
-  { kind: 'crowdsec', label: 'CrowdSec', unit: ['алерт', 'алерта', 'алертов'] },
-  { kind: 'guard', label: 'nftables: баны', unit: ['бан', 'бана', 'банов'] },
-  { kind: 'list', label: 'Блок-листы: стучались', unit: ['адрес', 'адреса', 'адресов'] },
-  { kind: 'client', label: 'Клиенты Xray', unit: ['подключение', 'подключения', 'подключений'] },
-  { kind: 'out', label: 'Куда ходят ноды', unit: ['соединение', 'соединения', 'соединений'] },
+export const MAP_KINDS: { kind: MapKind; label: string; hint: string; unit: [string, string, string] }[] = [
+  { kind: 'crowdsec', label: 'CrowdSec', hint: 'Атаки, которые заметил CrowdSec', unit: ['алерт', 'алерта', 'алертов'] },
+  { kind: 'guard', label: 'nftables', hint: 'Кого забанила защита nftables', unit: ['бан', 'бана', 'банов'] },
+  { kind: 'list', label: 'Блок-листы', hint: 'Адреса из блок-листов, которые стучались на ноды', unit: ['адрес', 'адреса', 'адресов'] },
+  { kind: 'client', label: 'Клиенты', hint: 'Откуда подключаются клиенты Xray', unit: ['подключение', 'подключения', 'подключений'] },
+  { kind: 'out', label: 'Исходящие', hint: 'Куда подключаются сами ноды, не дольше 5 минут', unit: ['соединение', 'соединения', 'соединений'] },
 ]
 
 const colors = (crowdsec: string, guard: string, list: string, client: string, out: string): Record<MapKind, string> => ({ crowdsec, guard, list, client, out })

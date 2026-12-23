@@ -19,6 +19,7 @@ const (
 	uuConf  = "/etc/apt/apt.conf.d/52mrsmith-unattended"
 	uuBlock = "/etc/apt/apt.conf.d/99-node-no-unattended"
 	nrConf  = "/etc/needrestart/conf.d/50-mrsmith.conf"
+	nrBody  = "$nrconf{override_rc}{qr(^docker)} = 0;\n$nrconf{override_rc}{qr(^containerd)} = 0;\n"
 )
 
 func autoUpdates(ctx context.Context, sp *nodeproto.UpdatesSpec, st *stepper) error {
@@ -61,8 +62,7 @@ func autoUpdates(ctx context.Context, sp *nodeproto.UpdatesSpec, st *stepper) er
 			return "", err
 		}
 		if exists(rooted("/etc/needrestart")) {
-			nr := "$nrconf{override_rc}{qr(^docker)} = 0;\n$nrconf{override_rc}{qr(^containerd)} = 0;\n"
-			if err := putFile(nrConf, []byte(nr), 0o644); err != nil {
+			if err := putFile(nrConf, []byte(nrBody), 0o644); err != nil {
 				return "", err
 			}
 		}
