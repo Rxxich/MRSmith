@@ -43,13 +43,19 @@ func (a *Agent) systemInfo(ctx context.Context) *nodeproto.SystemStatus {
 	st.Probe, st.Before = readProbe(optProbe), readProbe(optProbeBefore)
 	st.Checks = true
 	st.Sites, st.Region = readJSON[nodeproto.SitesCheck](optSites), readJSON[nodeproto.RegionCheck](optRegion)
-	if raw, err := os.ReadFile(rooted(optSysctl)); err == nil {
+	raw, err := os.ReadFile(rooted(optSysctl))
+	if err != nil {
+		raw, err = os.ReadFile(rooted(optSysctlOld)) // an observing agent renames nothing
+	}
+	if err == nil {
 		st.Optimized = true
 		st.SysctlOK, st.SysctlTotal, st.SysctlBad = verifySysctl(string(raw))
 		if len(st.SysctlBad) > 12 {
 			st.SysctlBad = st.SysctlBad[:12]
 		}
+		st.Kept = readJSON[nodeproto.KeptStatus](optKept)
 	}
+	st.IPv6 = ipv6Status(ctx)
 	st.SSH = sshStatus(ctx)
 	st.Updates = updatesState(ctx)
 	st.Memory = memoryStatus()

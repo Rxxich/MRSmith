@@ -1,8 +1,8 @@
 import { type ReactNode, useState } from 'react'
-import { IconAdjustmentsHorizontal, IconArrowBackUp, IconBrush, IconKey, IconRefreshAlert } from '@tabler/icons-react'
-import { fmtNum } from '../lib/format'
-import type { MemoryStatus, NodeView, OptimizePlan, SSHStatus, SystemStatus } from '../lib/types'
-import { Button, Field, Input, Notice, Select, Switch } from '../ui/core'
+import { IconAdjustmentsHorizontal, IconArrowBackUp, IconBrush, IconKey, IconNetworkOff, IconRefreshAlert } from '@tabler/icons-react'
+import { fmtNum, relTime } from '../lib/format'
+import type { IPv6Status, MemoryStatus, NodeView, OptimizePlan, SSHStatus, SystemStatus } from '../lib/types'
+import { Button, Field, Input, Notice, Select, Switch, Textarea } from '../ui/core'
 import { Modal, useOverlay } from '../ui/overlay'
 import { PlanNotes, PlanTable } from './NodeProbe'
 import { JobCard, type NodeJobs } from './NodeRemnanode'
@@ -48,6 +48,17 @@ export function SystemPanel({ node, jobs }: { node: NodeView; jobs: NodeJobs }) 
     })
     if (ok) await jobs.start({ kind: 'ssh', ssh: { rollback: true } })
   }
+  const ipv6 = async (off: boolean) => {
+    const ok = await confirm({
+      title: off ? 'Выключить IPv6?' : 'Включить IPv6?',
+      body: off
+        ? 'IPv6 выключится сразу и останется выключенным после перезагрузки, внутренний адрес ::1 продолжит работать. Сначала агент проверит IPv4 и связь с панелью. Если у домена ноды есть запись AAAA, удалите её. SSH, открытый по IPv6, оборвётся.'
+        : 'Агент снимет запреты и вернёт настройки сети из копии. Адреса, прописанные вручную, появятся после перезагрузки.',
+      confirm: off ? 'Выключить' : 'Включить',
+      danger: off,
+    })
+    if (ok) await jobs.start({ kind: 'ipv6', ipv6: { off } })
+  }
   const updates = async (off: boolean) => {
     const os = sys?.updates === 'os'
     const ok = await confirm({
@@ -90,6 +101,7 @@ export function SystemPanel({ node, jobs }: { node: NodeView; jobs: NodeJobs }) 
               </Button>
             )}
           </OptimizeRow>
+          <IPv6Row v6={sys.ipv6} disabled={!can} onSwitch={ipv6} />
           <SSHRow ssh={sys.ssh}>
             <Button
               size="sm"
@@ -163,21 +175,80 @@ function OptimizeRow({ sys, children }: { sys: SystemStatus; children: ReactNode
       />
     )
   const full = sys.sysctlOk === sys.sysctlTotal
+  const kept = sys.kept
   return (
     <Row
       title={t}
       tone={full ? 'ok' : 'warn'}
       state={`применена · sysctl ${sys.sysctlOk} из ${sys.sysctlTotal} · ${now}${sys.rps ? ' · RPS' : ''}`}
       more={
-        !full && sys.sysctlBad ? (
-          <>
-            Не применилось или перебито другим файлом в /etc/sysctl.d
-            {sys.container ? ' (в контейнере это нормально: ключи принадлежат ядру хоста)' : ''}:
-            <span className="mono sys-bad">{sys.sysctlBad.join('\n')}</span>
-          </>
-        ) : undefined
+        <>
+          {!full && sys.sysctlBad && (
+            <>
+              Не применилось или перебито другим файлом в /etc/sysctl.d
+              {sys.container ? ' (в контейнере это нормально: ключи принадлежат ядру хоста)' : ''}:
+              <span className="mono sys-bad">{sys.sysctlBad.join('\n')}</span>
+            </>
+          )}
+          {kept && !kept.fixed && `Проверено после перезагрузки ${relTime(kept.at)}: ничего не сбросилось`}
+          {kept?.fixed && (
+            <>
+              После перезагрузки сбросилось, агент вернул {relTime(kept.at)}:
+              <span className="mono sys-bad">{kept.fixed.join('\n')}</span>
+            </>
+          )}
+        </>
       }
       actions={children}
+    />
+  )
+}
+
+function IPv6Row({ v6, disabled, onSwitch }: { v6?: IPv6Status; disabled: boolean; onSwitch: (off: boolean) => void }) {
+  if (!v6) return <Row title="IPv6" tone="muted" state="нет данных: обновите агента" />
+  const live = v6.live?.join(', ')
+  if (v6.foreign)
+    return (
+      <Row
+        title="IPv6"
+        tone={v6.state === 'off' ? 'ok' : 'warn'}
+        state={v6.state === 'partial' ? `выключал remnanode-tools, но он снова работает на ${live}` : 'выключен через remnanode-tools'}
+        more="Управляется там же: rnt → IPv6"
+      />
+    )
+  const wrong = [
+    v6.broken && 'В /etc/network/interfaces остался inet6: после перезагрузки упадёт networking.service.',
+    v6.noLoopback && 'Нет внутреннего адреса ::1: службы, которым он нужен, не запустятся.',
+    v6.state === 'off' && !v6.ours && 'Выключал не агент: после перезагрузки IPv6 может включиться снова.',
+    v6.state === 'kernel' && 'Включить можно только на сервере: убрать параметр из /etc/default/grub, выполнить update-grub и перезагрузить.',
+  ].filter(Boolean)
+  const state = {
+    on: `включён${v6.addrs?.length ? ` · ${v6.addrs.join(', ')}` : ' · внешнего адреса нет'}`,
+    off: v6.ours ? 'выключен, после перезагрузки не включится' : 'выключен',
+    partial: v6.ours ? `снова включился на ${live}: агент выключит его за 5 минут` : `выключен не до конца: работает на ${live}`,
+    kernel: 'выключен в ядре (ipv6.disable=1)',
+  }[v6.state]
+  const fix = v6.state !== 'on' && (v6.broken || (!v6.ours && v6.state !== 'kernel'))
+  return (
+    <Row
+      title="IPv6"
+      tone={v6.state === 'on' ? 'muted' : wrong.length || v6.state === 'partial' ? 'warn' : 'ok'}
+      state={state}
+      more={wrong.length ? wrong.map((w) => <div key={String(w)}>{w}</div>) : undefined}
+      actions={
+        <>
+          {(v6.state === 'on' || fix) && (
+            <Button size="sm" icon={<IconNetworkOff size={15} />} disabled={disabled} onClick={() => onSwitch(true)}>
+              {fix ? 'Исправить' : 'Выключить'}
+            </Button>
+          )}
+          {v6.state !== 'on' && v6.state !== 'kernel' && (
+            <Button size="sm" variant="ghost" disabled={disabled} onClick={() => onSwitch(false)}>
+              Включить
+            </Button>
+          )}
+        </>
+      }
     />
   )
 }
@@ -473,8 +544,23 @@ function SSHDialog({ open, node, ssh, jobs, onClose }: { open: boolean; node: No
   const keys = ssh?.keyUsers || []
   const cur = ssh?.ports?.length ? ssh.ports : [22]
   const [keyOnly, setKeyOnly] = useState(!ssh?.passwordAuth && keys.length > 0)
+  const [key, setKey] = useState('')
+  const [user, setUser] = useState(ssh?.rootLogin === 'no' ? '' : 'root')
   const [port, setPort] = useState('')
   const [busy, setBusy] = useState(false)
+  const newKey = key.trim()
+  // A private key must not even reach the panel.
+  const keyError = !newKey
+    ? undefined
+    : newKey.includes('PRIVATE KEY')
+      ? 'Это приватный ключ, его нельзя никому передавать. Нужен публичный, из файла .pub'
+      : /[\r\n]/.test(newKey)
+        ? 'Один ключ, одной строкой'
+        : !/^(ssh-(ed25519|rsa)|ecdsa-sha2-\S+|sk-\S+) AAAA\S+/.test(newKey)
+          ? 'Публичный ключ начинается с ssh-ed25519, ssh-rsa или ecdsa-sha2'
+          : undefined
+  const userError = newKey && !/^[a-z_][a-z0-9_.-]{0,31}$/.test(user.trim()) ? 'имя пользователя на сервере' : undefined
+  const hasKey = keys.length > 0 || (!!newKey && !keyError)
   const newPort = port.trim() ? Number(port) : 0
   const portError =
     port.trim() && (!Number.isInteger(newPort) || newPort < 1 || newPort > 65535)
@@ -488,9 +574,10 @@ function SSHDialog({ open, node, ssh, jobs, onClose }: { open: boolean; node: No
     setBusy(true)
     // A new port comes next to the current ones; the drop-in keeps its own otherwise.
     const ports = newPort ? [...cur, newPort] : ssh?.managedPorts || []
-    const ok = await jobs.start({ kind: 'ssh', ssh: { keyOnly, ports } })
+    const ok = await jobs.start({ kind: 'ssh', ssh: { keyOnly: keyOnly && hasKey, ports, ...(newKey && { addKey: newKey, keyUser: user.trim() }) } })
     setBusy(false)
     if (ok) {
+      setKey('')
       setPort('')
       onClose()
     }
@@ -505,7 +592,7 @@ function SSHDialog({ open, node, ssh, jobs, onClose }: { open: boolean; node: No
           <Button variant="ghost" onClick={onClose}>
             Отмена
           </Button>
-          <Button variant="primary" busy={busy} disabled={!!portError} onClick={submit}>
+          <Button variant="primary" busy={busy} disabled={!!portError || !!keyError || !!userError} onClick={submit}>
             Применить
           </Button>
         </>
@@ -525,17 +612,52 @@ function SSHDialog({ open, node, ssh, jobs, onClose }: { open: boolean; node: No
         <p className="small muted">
           Настройки ложатся отдельным файлом в sshd_config.d и проверяются sshd -t; что в системе строже, не ослабляется. Текущие сеансы не рвутся.
         </p>
+        {ssh?.canAddKey && (
+          <>
+            <Field
+              label="Добавить свой ключ SSH"
+              error={keyError}
+              hint="необязательно. Публичный ключ, строка из файла .pub в папке .ssh на вашем компьютере. Если ключа нет, создайте: ssh-keygen -t ed25519"
+            >
+              {(id) => (
+                <Textarea
+                  id={id}
+                  rows={3}
+                  className="textarea ssh-key"
+                  autoComplete="off"
+                  placeholder="ssh-ed25519 AAAA… me@pc"
+                  value={key}
+                  onChange={(e) => setKey(e.target.value)}
+                />
+              )}
+            </Field>
+            {newKey && !keyError && (
+              <Field label="Для пользователя" error={userError} hint="под кем вы входите на сервер">
+                {(id) => <Input id={id} mono autoComplete="off" value={user} onChange={(e) => setUser(e.target.value)} />}
+              </Field>
+            )}
+          </>
+        )}
         <Switch
-          checked={keyOnly}
-          disabled={keys.length === 0}
+          checked={keyOnly && hasKey}
+          disabled={!hasKey}
           onChange={setKeyOnly}
           label="Вход только по ключу"
           hint={
             keys.length
               ? `пароль выключится, root — только по ключу. Ключи есть у: ${keys.join(', ')}`
-              : 'SSH-ключей нет: сначала добавьте ключ в ~/.ssh/authorized_keys'
+              : hasKey
+                ? 'пароль выключится, root — только по ключу'
+                : ssh?.canAddKey
+                  ? 'на сервере нет SSH-ключей: сначала добавьте свой выше'
+                  : 'на сервере нет SSH-ключей. Добавить ключ из панели умеет агент 1.1.3: обновите агента'
           }
         />
+        {keyOnly && hasKey && ssh?.passwordAuth && (
+          <Notice tone="warn">
+            Проверьте вход по ключу в новом окне, пока текущее не закрыто. Если не пускает, нажмите «Убрать» в строке SSH: вход по паролю вернётся.
+          </Notice>
+        )}
         <Field
           label="Добавить порт SSH"
           error={portError}
@@ -557,7 +679,6 @@ function SSHDialog({ open, node, ssh, jobs, onClose }: { open: boolean; node: No
             />
           )}
         </Field>
-        {keyOnly && ssh?.passwordAuth && <Notice tone="warn">Проверьте вход по ключу в новом окне, пока текущее не закрыто.</Notice>}
       </div>
     </Modal>
   )

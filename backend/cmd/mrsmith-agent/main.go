@@ -37,6 +37,11 @@ func main() {
 		err = run(os.Args[2:])
 	case "status":
 		err = status(os.Args[2:])
+	case "authorize-key": // the agent calls it itself, see agent/sshkey.go
+		var out string
+		if out, err = agent.AuthorizeKeyCommand(os.Args[2:]); out != "" {
+			fmt.Println(out)
+		}
 	case "version", "--version", "-v":
 		fmt.Println(version.Version)
 	case "help", "--help", "-h":

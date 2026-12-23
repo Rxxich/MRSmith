@@ -682,6 +682,11 @@ code,
   font-size: 12.5px;
 }
 
+.textarea.ssh-key {
+  min-height: 0;
+  word-break: break-all;
+}
+
 .textarea {
   height: auto;
   min-height: 96px;
@@ -3747,8 +3752,58 @@ a.node-row:hover {
   flex: none;
 }
 
-.node-info-on {
-  color: var(--patina);
+.node-info > .node-live {
+  --live: var(--rust);
+  gap: 7px;
+  margin-right: 12px;
+  padding: 2px 11px 2px 9px;
+  border: 1px solid color-mix(in srgb, var(--live) 34%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--live) 13%, transparent);
+  color: color-mix(in srgb, var(--live) 78%, var(--chalk));
+  font-size: 12px;
+  font-weight: 620;
+  letter-spacing: 0.02em;
+}
+
+.node-info > .node-live-on {
+  --live: var(--patina);
+}
+
+.node-live i {
+  position: relative;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--live);
+}
+
+.node-live-on i::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: var(--live);
+  animation: live-ring 2.4s ease-out infinite;
+}
+
+@keyframes live-ring {
+  0% {
+    transform: scale(1);
+    opacity: 0.6;
+  }
+  70%,
+  100% {
+    transform: scale(2.7);
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .node-live-on i::after {
+    animation: none;
+    opacity: 0;
+  }
 }
 
 .node-info-off {
@@ -5503,6 +5558,12 @@ button.dest-row.dest-ru[aria-expanded='true'] {
   flex-direction: column;
   gap: 18px;
   display: flex;
+}
+
+.wiz-replace {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
 }
 
 .wiz-section {

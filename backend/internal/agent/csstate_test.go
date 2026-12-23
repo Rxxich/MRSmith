@@ -67,6 +67,17 @@ func TestCrowdSecFacts(t *testing.T) {
 	if len(cmds) != n || a.cs.full().Scope != "ssh" {
 		t.Fatalf("asked again: %v; scope %s", cmds[n:], a.cs.full().Scope)
 	}
+	// a bouncer that was down is asked about every time, cscli is not
+	a.cs.about.Bouncer, h.bouncerUp, h.upAfter = false, false, 1
+	a.cs.facts(ctx)
+	if a.cs.full().Bouncer {
+		t.Fatal("the bouncer is not up yet")
+	}
+	a.cs.facts(ctx)
+	if !a.cs.full().Bouncer || strings.Contains(strings.Join(cmds[n:], ";"), "cscli") {
+		t.Fatalf("the bouncer is up: %+v, asked %v", a.cs.full(), cmds[n:])
+	}
+	n = len(cmds)
 	// a job changed something: at once
 	a.cs.dirty.Store(true)
 	a.cs.facts(ctx)

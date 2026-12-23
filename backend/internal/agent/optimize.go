@@ -27,17 +27,20 @@ import (
 
 const (
 	optStateDir = "/var/lib/mrsmith-agent/optimize"
-	optSysctl   = "/etc/sysctl.d/99-mrsmith.conf"
-	optModLoad  = "/etc/modules-load.d/mrsmith.conf"
-	optModProbe = "/etc/modprobe.d/mrsmith-conntrack.conf"
-	optLimits   = "/etc/security/limits.d/99-mrsmith.conf"
-	optSystemd  = "/etc/systemd/system.conf.d/99-mrsmith.conf"
-	optJournal  = "/etc/systemd/journald.conf.d/99-mrsmith.conf"
-	optRPSBin   = "/usr/local/sbin/mrsmith-rps"
-	optRPSUnit  = "/etc/systemd/system/mrsmith-rps.service"
-	optRPSRef   = "mrsmith-rps.service"
-	optSwapFile = "/swapfile"
-	rntSysctl   = "/etc/sysctl.d/99-remnanode-tools.conf"
+	// The last file wins at boot. 99-mrsmith.conf, its name before 1.1.3,
+	// came before 99-sysctl.conf (/etc/sysctl.conf on Debian 12 and Ubuntu).
+	optSysctl    = "/etc/sysctl.d/zz-mrsmith.conf"
+	optSysctlOld = "/etc/sysctl.d/99-mrsmith.conf"
+	optModLoad   = "/etc/modules-load.d/mrsmith.conf"
+	optModProbe  = "/etc/modprobe.d/mrsmith-conntrack.conf"
+	optLimits    = "/etc/security/limits.d/99-mrsmith.conf"
+	optSystemd   = "/etc/systemd/system.conf.d/99-mrsmith.conf"
+	optJournal   = "/etc/systemd/journald.conf.d/99-mrsmith.conf"
+	optRPSBin    = "/usr/local/sbin/mrsmith-rps"
+	optRPSUnit   = "/etc/systemd/system/mrsmith-rps.service"
+	optRPSRef    = "mrsmith-rps.service"
+	optSwapFile  = "/swapfile"
+	rntSysctl    = "/etc/sysctl.d/99-remnanode-tools.conf"
 )
 
 // host is what the tuning depends on.
@@ -402,6 +405,8 @@ func optApplySysctl(ctx context.Context, p nodeproto.OptimizePlan) (string, erro
 	if err := putFile(optSysctl, []byte(conf), 0o644); err != nil {
 		return "", err
 	}
+	_ = os.Remove(rooted(optSysctlOld))
+	_ = os.Remove(rooted(optKept)) // these values have not been through a reboot
 	// -e skips keys this kernel lacks; a container refuses some: the check
 	// below says which.
 	_, _ = runCmd(ctx, time.Minute, "sysctl", "-e", "-p", rooted(optSysctl))
@@ -585,7 +590,7 @@ func swapInFstab(fstab string) bool {
 
 func optRollback(ctx context.Context, st *stepper) error {
 	orig := filepath.Join(rooted(optStateDir), "sysctl.orig")
-	if !exists(rooted(optSysctl)) && !exists(orig) {
+	if !exists(rooted(optSysctl)) && !exists(rooted(optSysctlOld)) && !exists(orig) {
 		return errors.New("оптимизация агентом не применялась — откатывать нечего")
 	}
 	st.plan(
@@ -595,7 +600,9 @@ func optRollback(ctx context.Context, st *stepper) error {
 		[2]string{"swap", "Своп-файл"},
 	)
 	if err := st.do("sysctl", func() (string, error) {
-		_ = os.Remove(rooted(optSysctl))
+		for _, f := range []string{optSysctl, optSysctlOld, optKept} {
+			_ = os.Remove(rooted(f))
+		}
 		raw, err := os.ReadFile(orig)
 		if err != nil {
 			return "исходные значения не сохранялись", nil

@@ -1,9 +1,12 @@
 package nodeproto
 
+import "time"
+
 // Server tuning as in remnanode-tools: optimize.sh (network and kernel) and
 // the SSH and auto-update parts of protect.sh.
 const (
 	JobOptimize = "optimize" // sysctl, limits, journal, RPS, fq, swap; or their rollback
+	JobIPv6     = "ipv6"     // turns IPv6 off for good, or on again
 	JobSSH      = "ssh"      // sshd limits, key-only login, ports; or rollback
 	JobUpdates  = "updates"  // automatic security updates on or off
 	JobProbe    = "probe"    // measures the server, so the tuning fits it
@@ -29,11 +32,19 @@ type OptimizeSpec struct {
 	Swap     bool `json:"swap,omitempty"`
 }
 
+// IPv6Spec: Off turns IPv6 off, now and after a reboot; ::1 stays.
+type IPv6Spec struct {
+	Off bool `json:"off,omitempty"`
+}
+
 // SSHSpec is the whole wanted state of the agent's sshd drop-in.
 type SSHSpec struct {
 	Rollback bool `json:"rollback,omitempty"`
 	// KeyOnly turns off password login (the agent refuses it without keys).
 	KeyOnly bool `json:"keyOnly,omitempty"`
+	// AddKey is a public key for authorized_keys of KeyUser (root).
+	AddKey  string `json:"addKey,omitempty"`
+	KeyUser string `json:"keyUser,omitempty"`
 	// Ports sshd listens on (empty: as the system has it). A new port comes
 	// next to the old ones; the old go in a second job, once the owner has
 	// logged in on the new one.
@@ -60,6 +71,10 @@ type SystemStatus struct {
 	SysctlOK    int      `json:"sysctlOk,omitempty"`
 	SysctlTotal int      `json:"sysctlTotal,omitempty"`
 	SysctlBad   []string `json:"sysctlBad,omitempty"`
+	// Kept is the check of these values after the last reboot; nil when
+	// they have not been through one.
+	Kept *KeptStatus `json:"kept,omitempty"`
+	IPv6 *IPv6Status `json:"ipv6,omitempty"`
 	// OptForeign: remnanode-tools tuned this server; the agent keeps off.
 	OptForeign bool   `json:"optForeign,omitempty"`
 	Congestion string `json:"congestion,omitempty"`
@@ -88,6 +103,31 @@ type SystemStatus struct {
 	// about 200 MB; on one core it parses a log flood 40 times slower); the
 	// optimization tunes it.
 	CrowdSecUntuned bool `json:"crowdsecUntuned,omitempty"`
+}
+
+// KeptStatus: what a reboot left of the tuning.
+type KeptStatus struct {
+	Boot string    `json:"boot"` // boot_id of the kernel
+	At   time.Time `json:"at"`   // when it was checked
+	// Fixed were lost ("key=got") and the agent put them back.
+	Fixed []string `json:"fixed,omitempty"`
+}
+
+// IPv6Status is IPv6 on the server's outer interfaces.
+type IPv6Status struct {
+	// State: "on", "off", "partial" (turned off, but on again on Live) or
+	// "kernel" (ipv6.disable=1: the kernel has none).
+	State string   `json:"state"`
+	Live  []string `json:"live,omitempty"`
+	Addrs []string `json:"addrs,omitempty"` // public addresses
+	// Ours: the agent turned it off; Foreign: remnanode-tools did.
+	Ours    bool `json:"ours,omitempty"`
+	Foreign bool `json:"foreign,omitempty"`
+	// What a clumsy switch-off leaves behind. NoLoopback: there is no ::1,
+	// and services on it fail. Broken: /etc/network/interfaces still has inet6,
+	// and networking.service fails at boot.
+	NoLoopback bool `json:"noLoopback,omitempty"`
+	Broken     bool `json:"broken,omitempty"`
 }
 
 // MemoryStatus splits the memory of the server (bytes).
@@ -125,6 +165,8 @@ type SSHStatus struct {
 	RootLogin    string `json:"rootLogin,omitempty"`
 	// KeyUsers have keys in authorized_keys (root and /home/*).
 	KeyUsers []string `json:"keyUsers,omitempty"`
+	// CanAddKey: the agent knows SSHSpec.AddKey.
+	CanAddKey bool `json:"canAddKey,omitempty"`
 	// Socket: sshd starts from ssh.socket (Ubuntu 24.04).
 	Socket bool   `json:"socket,omitempty"`
 	Note   string `json:"note,omitempty"`

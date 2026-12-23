@@ -1,7 +1,6 @@
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
-  IconAlertTriangle,
   IconCircleCheck,
   IconCircleDashed,
   IconCircleX,
@@ -34,6 +33,7 @@ const KIND_TITLE: Record<JobKind, string> = {
   ssh: 'Настройка SSH',
   updates: 'Автообновления безопасности',
   cleanup: 'Очистка сервера',
+  ipv6: 'Включение IPv6',
   agent: 'Обновление агента',
 }
 
@@ -42,6 +42,7 @@ export function jobTitle(j: NodeJob): string {
   if (j.kind === 'optimize' && j.optimize?.rollback) return 'Откат оптимизации'
   if (j.kind === 'ssh' && j.ssh?.rollback) return 'Откат настроек SSH'
   if (j.kind === 'updates' && j.updates?.off) return 'Выключение автообновлений'
+  if (j.kind === 'ipv6' && j.ipv6?.off) return 'Выключение IPv6'
   return KIND_TITLE[j.kind] || j.kind
 }
 
@@ -54,7 +55,7 @@ export const jobGroup = (k: JobKind): JobGroup =>
       ? 'protect'
       : k === 'probe'
         ? 'check'
-        : k === 'optimize' || k === 'ssh' || k === 'updates' || k === 'cleanup'
+        : k === 'optimize' || k === 'ssh' || k === 'updates' || k === 'cleanup' || k === 'ipv6'
           ? 'system'
           : 'remnanode'
 
@@ -339,9 +340,7 @@ export function JobCard({ job, onLogs, onHide }: { job: NodeJob; onLogs?: () => 
         </ol>
       ) : null}
       {st?.error && (
-        <Notice tone="error">
-          <IconAlertTriangle size={15} /> {st.error}
-        </Notice>
+        <Notice tone="error">{st.error}</Notice>
       )}
       {job.kind === 'logs' && job.status === 'done' && onLogs && (
         <Button size="sm" variant="ghost" icon={<IconFileText size={15} />} onClick={onLogs}>
@@ -410,6 +409,7 @@ function initialForm(o: InstallOptions, node: NodeView): Form {
     logDays: o.defaults.logDays,
     firewall: false,
     panelIpsText: o.settings.panelIps.join(', '),
+    replace: false,
   }
 }
 
@@ -429,6 +429,9 @@ function InstallWizard({ node, open, onClose, onStarted }: { node: NodeView; ope
   const cert = o?.certs.find((c) => c.id === f?.certId)
   const certFits = !!cert && !!f && covers(cert.domains, f.domain)
   const base = f?.stealth ? f.baseName : 'remnanode'
+  const rn = node.info.remnanode
+  // A node the agent did not make is replaced only when the owner says so.
+  const foreign = !!rn?.installed && !rn.byAgent
   const version = f?.version === 'other' ? f.customVersion : f?.version
   const names = useMemo(
     () =>
@@ -474,6 +477,7 @@ function InstallWizard({ node, open, onClose, onStarted }: { node: NodeView; ope
         logDays: Number(f.logDays),
         firewall: f.firewall,
         panelIpsText: f.panelIpsText,
+        replace: foreign && f.replace,
       }
       await api.post(`nodes/${node.id}/jobs`, { kind: 'install', install })
       toast('Установка началась: агент заберёт задание за пару секунд')
@@ -501,7 +505,7 @@ function InstallWizard({ node, open, onClose, onStarted }: { node: NodeView; ope
             variant="primary"
             icon={<IconRocket size={16} />}
             busy={busy}
-            disabled={!f || !o?.settings.secretKeySet || !certFits || !node.online}
+            disabled={!f || !o?.settings.secretKeySet || !certFits || !node.online || (foreign && !(f.replace && rn?.canReplace))}
             onClick={submit}
           >
             Установить
@@ -519,13 +523,30 @@ function InstallWizard({ node, open, onClose, onStarted }: { node: NodeView; ope
               Нет SECRET_KEY: сохраните его в <Link to="/infra/settings">«Настройках нод»</Link> (Remnawave → Ноды → Добавить ноду).
             </Notice>
           )}
-          {node.info.remnanode?.installed && (
+          {rn?.installed && !foreign && (
             <Notice tone="warn">
-              На ноде уже есть Remnanode: конфиги перезапишутся, контейнеры перезапустятся, клиенты переподключатся.
-              {!node.info.remnanode.byAgent &&
-                ' Её ставил не агент — установка остановится, чтобы не испортить чужую ноду (включите скрытный режим с другим именем).'}
+              На ноде уже есть Remnanode{rn.base && rn.base !== base ? ` (${rn.base})` : ''}:{' '}
+              {rn.base && rn.base !== base ? 'новая встанет вместо неё' : 'конфиги перезапишутся, контейнеры перезапустятся'}, клиенты переподключатся.
             </Notice>
           )}
+          {foreign &&
+            (rn.canReplace ? (
+              <div className="wiz-replace">
+                <Notice tone="warn">
+                  На ноде уже стоит Remnanode, её ставил не агент{rn.image ? <> (<span className="mono">{rn.image}</span>)</> : ''}.
+                </Notice>
+                <Switch
+                  checked={f.replace}
+                  onChange={(v) => set('replace', v)}
+                  label="Заменить её"
+                  hint="Прежняя остановится, клиенты отключатся на пару минут. Её папка останется в /opt копией с пометкой .old. Если установка не удастся, агент вернёт прежнюю ноду"
+                />
+              </div>
+            ) : (
+              <Notice tone="warn">
+                На ноде уже стоит Remnanode, её ставил не агент. Заменить её умеет агент 1.1.3: сначала обновите агента.
+              </Notice>
+            ))}
 
           <fieldset className="wiz-section">
             <legend>Домен и сертификат</legend>

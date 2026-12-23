@@ -741,6 +741,8 @@ export interface SSHStatus {
   passwordAuth?: boolean
   rootLogin?: string
   keyUsers?: string[]
+  /** The agent can add a key from the panel. */
+  canAddKey?: boolean
   socket?: boolean
   note?: string
 }
@@ -752,6 +754,9 @@ export interface SystemStatus {
   sysctlOk?: number
   sysctlTotal?: number
   sysctlBad?: string[]
+  /** The check of these values after the last reboot. */
+  kept?: { boot: string; at: string; fixed?: string[] }
+  ipv6?: IPv6Status
   optForeign?: boolean
   congestion?: string
   qdisc?: string
@@ -772,6 +777,20 @@ export interface SystemStatus {
   memory?: MemoryStatus
   /** CrowdSec runs without the agent's tuning (memory, CPU on one core). */
   crowdsecUntuned?: boolean
+}
+
+export interface IPv6Status {
+  /** partial: turned off, but on again on `live`; kernel: ipv6.disable=1. */
+  state: 'on' | 'off' | 'partial' | 'kernel'
+  live?: string[]
+  addrs?: string[]
+  /** The agent turned it off. */
+  ours?: boolean
+  /** remnanode-tools turned it off. */
+  foreign?: boolean
+  noLoopback?: boolean
+  /** /etc/network/interfaces still has inet6: networking.service fails at boot. */
+  broken?: boolean
 }
 
 export interface MemoryStatus {
@@ -796,6 +815,9 @@ export interface OptimizeSpec {
 export interface SSHSpec {
   rollback?: boolean
   keyOnly?: boolean
+  /** A public key for authorized_keys of keyUser. */
+  addKey?: string
+  keyUser?: string
   ports?: number[]
 }
 
@@ -814,9 +836,11 @@ export interface RemnanodeStatus {
   stealth?: boolean
   docker?: string
   note?: string
+  /** The agent can put a new node in place of one it did not make. */
+  canReplace?: boolean
 }
 
-export type JobKind = 'install' | 'restart' | 'update' | 'logs' | 'crowdsec' | 'optimize' | 'probe' | 'ssh' | 'updates' | 'cleanup' | 'agent'
+export type JobKind = 'install' | 'restart' | 'update' | 'logs' | 'crowdsec' | 'optimize' | 'probe' | 'ssh' | 'updates' | 'cleanup' | 'ipv6' | 'agent'
 
 export interface JobStep {
   name: string
@@ -858,6 +882,7 @@ export interface InstallSpec {
   logDays?: number
   firewall?: boolean
   panelIps?: string[]
+  replace?: boolean
 }
 
 export interface NodeJob {
@@ -869,6 +894,7 @@ export interface NodeJob {
   ssh?: SSHSpec
   updates?: { off?: boolean }
   cleanup?: CleanupSpec
+  ipv6?: { off?: boolean }
   status: 'queued' | 'running' | 'done' | 'failed'
   state?: JobState
   createdAt: string
@@ -950,6 +976,8 @@ export interface CrowdSecStatus {
   enrolled?: boolean
   enrollPending?: boolean
   plan?: string
+  /** Being set up or just restarted: no failure yet. */
+  settling?: boolean
 }
 
 export interface GuardPage {

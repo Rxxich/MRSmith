@@ -137,7 +137,6 @@ function NodePage({ node: n, reload, setNode }: { node: NodeView; reload: () => 
         </div>
         <div className="node-hero-top">
           <h1 className="node-title">
-            <span className={`dot ${n.online ? 'dot-ok' : 'dot-error'}`} aria-hidden />
             {n.name}
           </h1>
           <div className="row-flex">
@@ -286,7 +285,11 @@ function InfoBar({ node: n, outdated, onAgent }: { node: NodeView; outdated: boo
   if (n.info.diskTotal) items.push({ icon: <IconDatabase size={15} />, text: fmtBytes(n.info.diskTotal), title: 'диск /' })
   return (
     <div className="node-info">
-      <span className={n.online ? 'node-info-on' : 'node-info-off'}>{n.online ? 'На связи' : `Нет связи ${relTime(n.lastSeen)}`}</span>
+      <span className={n.online ? 'node-live node-live-on' : 'node-live'} title={n.online ? 'агент на связи' : 'агент не выходит на связь'}>
+        <i aria-hidden />
+        {n.online ? 'Online' : 'Offline'}
+      </span>
+      {!n.online && <span className="node-info-off">нет связи {relTime(n.lastSeen)}</span>}
       {items.map((it) => (
         <span key={it.title} title={it.title}>
           {it.icon}

@@ -271,6 +271,7 @@ func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) error {
 		SSH      *nodeproto.SSHSpec      `json:"ssh"`
 		Updates  *nodeproto.UpdatesSpec  `json:"updates"`
 		Cleanup  *nodeproto.CleanupSpec  `json:"cleanup"`
+		IPv6     *nodeproto.IPv6Spec     `json:"ipv6"`
 	}
 	if err := decodeJSON(w, r, &in, 64<<10); err != nil {
 		return err
@@ -304,7 +305,7 @@ func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) error {
 			cs.Whitelist = append(cs.Whitelist, st.PanelIPs...)
 		}
 	}
-	job, err := s.nodes.CreateJob(id, nodes.JobRequest{Kind: in.Kind, Install: spec, CrowdSec: cs, Optimize: in.Optimize, Probe: in.Probe, SSH: in.SSH, Updates: in.Updates, Cleanup: in.Cleanup})
+	job, err := s.nodes.CreateJob(id, nodes.JobRequest{Kind: in.Kind, Install: spec, CrowdSec: cs, Optimize: in.Optimize, Probe: in.Probe, SSH: in.SSH, Updates: in.Updates, Cleanup: in.Cleanup, IPv6: in.IPv6})
 	if err != nil {
 		return err
 	}

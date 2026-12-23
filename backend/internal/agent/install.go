@@ -177,12 +177,16 @@ func (a *Agent) install(ctx context.Context, sp *nodeproto.InstallSpec, st *step
 	}
 	l := newLayout(base, sp.Stealth, sp.Version)
 	_, hasCS := lookPath("cscli")
+	old := findOldNode(ctx, l)
 	steps := [][2]string{
 		{"check", "Проверка сервера"},
 		{"packages", "Пакеты: curl, gnupg, logrotate" + map[bool]string{true: ", ufw", false: ""}[sp.Firewall]},
 		{"docker", "Docker и docker compose"},
-		{"cert", "Сертификат " + sp.Domain},
 	}
+	if old != nil {
+		steps = append(steps, [2]string{"old", "Прежняя нода: остановка, папка — в копию"})
+	}
+	steps = append(steps, [2]string{"cert", "Сертификат " + sp.Domain})
 	if sp.Core {
 		steps = append(steps, [2]string{"core", "Ядро Xray (" + nodeproto.CoreRepo + ")"})
 	}
@@ -205,7 +209,7 @@ func (a *Agent) install(ctx context.Context, sp *nodeproto.InstallSpec, st *step
 	steps = append(steps, [2]string{"finish", "Проверка ноды"})
 	st.plan(steps...)
 
-	if err := st.do("check", func() (string, error) { return a.installCheck(ctx, sp, l) }); err != nil {
+	if err := st.do("check", func() (string, error) { return a.installCheck(ctx, sp, l, old) }); err != nil {
 		return err
 	}
 	if err := st.do("packages", func() (string, error) {
@@ -224,12 +228,34 @@ func (a *Agent) install(ctx context.Context, sp *nodeproto.InstallSpec, st *step
 	if err := st.do("docker", func() (string, error) { return installDocker(ctx) }); err != nil {
 		return err
 	}
+	if old == nil {
+		return a.installNode(ctx, sp, l, nil, hasCS, st)
+	}
+	err := st.do("old", func() (string, error) { return old.putAside(ctx, sp, l) })
+	if err == nil {
+		err = a.installNode(ctx, sp, l, old, hasCS, st)
+	}
+	if err == nil || !old.started {
+		return err
+	}
+	st.plan([2]string{"back", "Возврат прежней ноды"})
+	if berr := st.do("back", func() (string, error) { return old.putBack(ctx, l) }); berr != nil {
+		return fmt.Errorf("%w. Прежняя нода: %v", err, berr)
+	}
+	return fmt.Errorf("%w. Прежняя нода возвращена", err)
+}
+
+// installNode is the part of the install that takes the place of an old node.
+func (a *Agent) installNode(ctx context.Context, sp *nodeproto.InstallSpec, l layout, old *oldNode, hasCS bool, st *stepper) error {
 	if err := st.do("cert", func() (string, error) { return a.nodeCert(ctx, sp, l) }); err != nil {
 		return err
 	}
 	if sp.Core {
 		if err := st.do("core", func() (string, error) { return installCore(ctx, sp.CoreTag, l.CoreBin) }); err != nil {
 			return err
+		}
+		if old != nil {
+			old.core = l.CoreBin
 		}
 	}
 	if sp.Logs {
@@ -245,7 +271,14 @@ func (a *Agent) install(ctx context.Context, sp *nodeproto.InstallSpec, st *step
 	if err := st.do("nginx", func() (string, error) { return deployNginx(ctx, sp, l) }); err != nil {
 		return err
 	}
-	if err := st.do("node", func() (string, error) { return deployNode(ctx, sp, l) }); err != nil {
+	if err := st.do("node", func() (string, error) {
+		// Written before the containers start: after a failure the agent still
+		// knows this node as its own and may install it again.
+		if err := saveNodeState(sp, l); err != nil {
+			return "", err
+		}
+		return deployNode(ctx, sp, l)
+	}); err != nil {
 		return err
 	}
 	if sp.Firewall {
@@ -258,17 +291,24 @@ func (a *Agent) install(ctx context.Context, sp *nodeproto.InstallSpec, st *step
 		_ = st.do("crowdsec", func() (string, error) { return crowdsecNginx(ctx, sp, l) })
 	}
 	return st.do("finish", func() (string, error) {
-		state := nodeState{
-			layout: l, Domain: sp.Domain, Version: sp.Version, Stealth: sp.Stealth, Core: sp.Core, Logs: sp.Logs,
-			Firewall: sp.Firewall, NodePort: sp.NodePort, XHTTPPath: sp.XHTTPPath, GRPCPath: sp.GRPCPath,
-			Stub: sp.Stub, Service: sp.Service, AppPort: sp.AppPort, InstalledAt: time.Now().UTC(),
+		note, err := waitRunning(ctx, l.NodeName, 30*time.Second)
+		if err == nil && old != nil {
+			old.drop(ctx)
 		}
-		raw, _ := json.MarshalIndent(state, "", "  ")
-		if err := putFile(nodeStateFile, raw, 0o600); err != nil {
-			return "", err
-		}
-		return waitRunning(ctx, l.NodeName, 30*time.Second)
+		return note, err
 	})
+}
+
+func saveNodeState(sp *nodeproto.InstallSpec, l layout) error {
+	raw, err := json.MarshalIndent(nodeState{
+		layout: l, Domain: sp.Domain, Version: sp.Version, Stealth: sp.Stealth, Core: sp.Core, Logs: sp.Logs,
+		Firewall: sp.Firewall, NodePort: sp.NodePort, XHTTPPath: sp.XHTTPPath, GRPCPath: sp.GRPCPath,
+		Stub: sp.Stub, Service: sp.Service, AppPort: sp.AppPort, InstalledAt: time.Now().UTC(),
+	}, "", "  ")
+	if err != nil {
+		return err
+	}
+	return putFile(nodeStateFile, raw, 0o600)
 }
 
 var lookPath = func(name string) (string, bool) {
@@ -292,7 +332,7 @@ func putFile(p string, data []byte, mode os.FileMode) error {
 	return os.Rename(tmp, full)
 }
 
-func (a *Agent) installCheck(ctx context.Context, sp *nodeproto.InstallSpec, l layout) (string, error) {
+func (a *Agent) installCheck(ctx context.Context, sp *nodeproto.InstallSpec, l layout, old *oldNode) (string, error) {
 	if os.Geteuid() != 0 && rootDir == "/" {
 		return "", errors.New("агент работает не от root")
 	}
@@ -303,21 +343,26 @@ func (a *Agent) installCheck(ctx context.Context, sp *nodeproto.InstallSpec, l l
 	if _, ok := lookPath("apt-get"); !ok {
 		return "", errors.New("нет apt-get")
 	}
-	// A node the agent did not make is not overwritten.
-	if _, err := os.Stat(rooted(l.NodeDir + "/docker-compose.yml")); err == nil {
-		if s := readNodeState(); s == nil || s.Base != l.Base {
-			return "", fmt.Errorf("на сервере уже есть %s, поставленная не агентом. Удалите её или включите скрытный режим с другим именем", l.NodeDir)
+	if old != nil {
+		// A node the agent did not make goes only when the owner said so.
+		if old.foreign && !sp.Replace {
+			return "", fmt.Errorf("на сервере уже стоит Remnanode, её ставил не агент (%s). Чтобы поставить новую вместо неё, включите «Заменить её» в окне установки", old.title())
 		}
+		if err := old.check(); err != nil {
+			return "", err
+		}
+		return osName.pretty, nil // the ports are looked at once it is stopped
 	}
 	// Ports nginx and the node need, unless our own containers hold them.
-	ours := containerState(ctx, l.NginxName) == "running"
-	for _, p := range []int{80, 443} {
-		if !ours && portBusy(p) {
-			return "", fmt.Errorf("порт %d уже занят другой программой", p)
-		}
+	var need []int
+	if containerState(ctx, l.NginxName) != "running" {
+		need = append(need, 80, 443)
 	}
-	if containerState(ctx, l.NodeName) != "running" && portBusy(sp.NodePort) {
-		return "", fmt.Errorf("порт ноды %d уже занят", sp.NodePort)
+	if containerState(ctx, l.NodeName) != "running" {
+		need = append(need, sp.NodePort)
+	}
+	if err := portsFree(ctx, need...); err != nil {
+		return "", err
 	}
 	return osName.pretty, nil
 }

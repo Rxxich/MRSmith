@@ -48,6 +48,9 @@ type crowdsec struct {
 	aboutAt   time.Time
 	changedAt time.Time
 	dirty     atomic.Bool
+	// anew: a job installed CrowdSec, the keys and ids of the old one are
+	// worth nothing.
+	anew atomic.Bool
 
 	sentHash string
 	sentAt   time.Time
@@ -137,6 +140,10 @@ func local(origin string) bool { return origin == "crowdsec" || origin == "cscli
 // poll pulls new and deleted decisions. The first call after start asks
 // for all of them.
 func (c *crowdsec) poll(ctx context.Context) {
+	if c.anew.Swap(false) {
+		c.key, c.creds, c.started, c.jwt = "", nil, false, ""
+		c.alertsMax, c.alertsAt, c.machineTried = 0, time.Time{}, time.Time{}
+	}
 	if c.key == "" {
 		if err := c.ensureKey(ctx); err != nil {
 			c.status = nodeproto.CrowdSecStatus{Note: err.Error()}

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"mrsmith/internal/apperr"
@@ -23,6 +24,7 @@ type Job struct {
 	SSH      *nodeproto.SSHSpec      `json:"ssh,omitempty"`
 	Updates  *nodeproto.UpdatesSpec  `json:"updates,omitempty"`
 	Cleanup  *nodeproto.CleanupSpec  `json:"cleanup,omitempty"`
+	IPv6     *nodeproto.IPv6Spec     `json:"ipv6,omitempty"`
 	// Secret is the sealed SECRET_KEY of an install or the key of the
 	// CrowdSec console; it never leaves the panel except to the agent, and
 	// goes when the job ends.
@@ -92,13 +94,17 @@ func (s *Service) nodeJobs(node string) ([]Job, error) {
 }
 
 // working: a job runs on the node, or ended a moment ago (its load is still
-// in the samples that come now).
-func (s *Service) working(node string) bool {
+// in the samples that come now). crowdsec: one that restarts CrowdSec runs.
+func (s *Service) working(node string) (busy, crowdsec bool) {
 	list, err := s.nodeJobs(node)
 	if err != nil {
-		return false
+		return false, false
 	}
-	return slices.ContainsFunc(list, func(j Job) bool { return active(j) || s.now().Sub(j.UpdatedAt) < 30*time.Second })
+	for _, j := range list {
+		busy = busy || active(j) || s.now().Sub(j.UpdatedAt) < 30*time.Second
+		crowdsec = crowdsec || active(j) && slices.Contains(crowdsecJobs, j.Kind)
+	}
+	return busy, crowdsec
 }
 
 func active(j Job) bool { return j.Status == JobQueued || j.Status == nodeproto.JobRunning }
@@ -113,6 +119,7 @@ type JobRequest struct {
 	SSH      *nodeproto.SSHSpec
 	Updates  *nodeproto.UpdatesSpec
 	Cleanup  *nodeproto.CleanupSpec
+	IPv6     *nodeproto.IPv6Spec
 }
 
 // CreateJob queues work for a node. An install takes the saved SECRET_KEY.
@@ -131,6 +138,13 @@ func (s *Service) CreateJob(node string, req JobRequest) (*Job, error) {
 		if n.Info.System == nil {
 			return nil, apperr.Bad("агент этой ноды не умеет настраивать сервер: обновите его")
 		}
+	case nodeproto.JobIPv6:
+		if n.Info.System == nil || n.Info.System.IPv6 == nil {
+			return nil, apperr.Bad("агент этой ноды не умеет управлять IPv6: обновите его")
+		}
+		if req.IPv6 == nil {
+			return nil, apperr.Bad("не сказано, выключить IPv6 или включить")
+		}
 	default:
 		return nil, apperr.Bad("неизвестное задание")
 	}
@@ -148,6 +162,9 @@ func (s *Service) CreateJob(node string, req JobRequest) (*Job, error) {
 	if kind == nodeproto.JobInstall {
 		if spec == nil {
 			return nil, apperr.Bad("нет параметров установки")
+		}
+		if r := n.Info.Remnanode; spec.Replace && r != nil && !r.CanReplace {
+			return nil, apperr.Bad("агент этой ноды не умеет заменять чужую Remnanode: обновите его")
 		}
 		key, err := s.SecretKey()
 		if err != nil {
@@ -203,6 +220,9 @@ func (s *Service) CreateJob(node string, req JobRequest) (*Job, error) {
 		if err != nil {
 			return nil, err
 		}
+		if h := n.Info.System.SSH; sp.AddKey != "" && (h == nil || !h.CanAddKey) {
+			return nil, apperr.Bad("агент этой ноды не умеет добавлять ключи: обновите его")
+		}
 		j.SSH = &sp
 	case nodeproto.JobUpdates:
 		sp := nodeproto.UpdatesSpec{}
@@ -216,6 +236,9 @@ func (s *Service) CreateJob(node string, req JobRequest) (*Job, error) {
 			sp = *req.Cleanup
 		}
 		j.Cleanup = &sp
+	case nodeproto.JobIPv6:
+		sp := *req.IPv6
+		j.IPv6 = &sp
 	}
 	if err := s.db.Put(store.NodeJobs, j.ID, j); err != nil {
 		return nil, err
@@ -307,7 +330,7 @@ func (s *Service) jobForAgent(node string, report *nodeproto.JobState) *nodeprot
 		if j.Status != JobQueued {
 			continue
 		}
-		out := &nodeproto.Job{ID: j.ID, Kind: j.Kind, CrowdSec: j.CrowdSec, Optimize: j.Optimize, Probe: j.Probe, SSH: j.SSH, Updates: j.Updates, Cleanup: j.Cleanup}
+		out := &nodeproto.Job{ID: j.ID, Kind: j.Kind, CrowdSec: j.CrowdSec, Optimize: j.Optimize, Probe: j.Probe, SSH: j.SSH, Updates: j.Updates, Cleanup: j.Cleanup, IPv6: j.IPv6}
 		if j.Install != nil {
 			key, err := s.box.Open(j.Secret, "job/"+j.ID)
 			if err != nil {
@@ -340,6 +363,21 @@ func CleanSSHSpec(sp nodeproto.SSHSpec) (nodeproto.SSHSpec, error) {
 	}
 	if len(sp.Ports) > nodeproto.MaxSSHPorts {
 		return sp, apperr.Bad("не больше %d портов SSH", nodeproto.MaxSSHPorts)
+	}
+	if sp.AddKey != "" {
+		line, _, err := nodeproto.ParseSSHKey(sp.AddKey)
+		if err != nil {
+			return sp, apperr.Bad("%s", err.Error())
+		}
+		sp.AddKey, sp.KeyUser = line, strings.TrimSpace(sp.KeyUser)
+		if sp.KeyUser == "" {
+			sp.KeyUser = "root"
+		}
+		if !nodeproto.SSHUserRe.MatchString(sp.KeyUser) {
+			return sp, apperr.Bad("имя пользователя: строчные латинские буквы, цифры, точка, _ и -")
+		}
+	} else {
+		sp.KeyUser = ""
 	}
 	seen := map[int]bool{}
 	var ports []int

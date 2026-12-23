@@ -109,6 +109,7 @@ type live struct {
 	infoDirty bool
 	link      link
 	watch     watch
+	csDown    time.Time // CrowdSec fails since then, see crowdsec.go
 }
 
 type Service struct {
@@ -138,6 +139,9 @@ func New(db *store.DB, box *secret.Box, log *slog.Logger) (*Service, error) {
 		s.byHash[n.TokenHash] = n.ID
 		l := &live{lastSeen: n.LastSeen, ip: n.LastIP, saved: n.LastSeen}
 		s.resumeAttack(n.ID, l)
+		if crowdsecDown(n.Info.CrowdSec) {
+			l.csDown = n.LastSeen
+		}
 		s.live[n.ID] = l
 	}
 	return s, nil
@@ -260,6 +264,16 @@ func clip(v string, n int) string {
 	return string([]rune(v)[:n])
 }
 
+func clipList(list []string, most, each int) []string {
+	if len(list) > most {
+		list = list[:most]
+	}
+	for i := range list {
+		list[i] = clip(list[i], each)
+	}
+	return list
+}
+
 func cleanInfo(in nodeproto.Info) nodeproto.Info {
 	in.Hostname = clip(in.Hostname, 100)
 	in.OS = clip(in.OS, 100)
@@ -285,7 +299,7 @@ func cleanInfo(in nodeproto.Info) nodeproto.Info {
 	in.Addrs = addrs
 	if cs := in.CrowdSec; cs != nil {
 		cs.Note, cs.AlertsNote = clip(cs.Note, 300), clip(cs.AlertsNote, 300)
-		cs.Version, cs.Plan = clip(cs.Version, 40), clip(cs.Plan, 40)
+		cs.Version, cs.Plan, cs.Settling = clip(cs.Version, 40), clip(cs.Plan, 40), false
 		if cs.Scope != "ssh" && cs.Scope != "all" {
 			cs.Scope = ""
 		}
@@ -321,6 +335,17 @@ func cleanInfo(in nodeproto.Info) nodeproto.Info {
 		}
 		for i := range sy.SysctlBad {
 			sy.SysctlBad[i] = clip(sy.SysctlBad[i], 200)
+		}
+		if k := sy.Kept; k != nil {
+			k.Boot, k.Fixed = clip(k.Boot, 40), clipList(k.Fixed, 40, 200)
+		}
+		if v := sy.IPv6; v != nil {
+			switch v.State {
+			case "on", "off", "partial", "kernel":
+			default:
+				v.State = "on"
+			}
+			v.Live, v.Addrs = clipList(v.Live, 16, 40), clipList(v.Addrs, 4, 60)
 		}
 		if sy.Updates != "agent" && sy.Updates != "os" {
 			sy.Updates = ""
@@ -448,7 +473,7 @@ func (s *Service) Sync(id string, req nodeproto.SyncRequest, ip string) (*nodepr
 	}
 	info := cleanInfo(req.Info)
 	now := s.now()
-	busy := s.working(id)
+	busy, csBusy := s.working(id)
 	channel := 0.0
 	if sy := info.System; sy != nil && sy.Probe != nil && sy.Probe.Net != nil && !sy.Probe.Net.Capped {
 		channel = sy.Probe.Net.Down / 8
@@ -462,6 +487,7 @@ func (s *Service) Sync(id string, req nodeproto.SyncRequest, ip string) (*nodepr
 		return nil, ErrBadToken
 	}
 	l.lastSeen, l.ip = now, ip
+	l.crowdsec(info.CrowdSec, csBusy, now)
 	var pts []point
 	sort.Slice(req.Samples, func(i, j int) bool { return req.Samples[i].At.Before(req.Samples[j].At) })
 	for _, m := range req.Samples {
@@ -652,6 +678,7 @@ func (s *Service) view(n Node) View {
 			v.Latest = &m
 		}
 		v.Attack = l.watch.cur.copy()
+		v.Info.CrowdSec = l.settling(v.Info.CrowdSec, s.now())
 	}
 	s.mu.Unlock()
 	v.Online = !v.LastSeen.IsZero() && s.now().Sub(v.LastSeen) < offlineAfter

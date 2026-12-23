@@ -14,6 +14,7 @@ const isInstalled = (cs?: CrowdSecStatus) => !!cs && (!!cs.installed || cs.ready
 /** CrowdSec on a node in a few words. */
 export function crowdsecLine(cs?: CrowdSecStatus): { tone: 'ok' | 'warn' | 'error' | 'muted'; text: string } {
   if (!isInstalled(cs)) return { tone: 'muted', text: 'не установлен' }
+  if (cs!.settling) return { tone: 'muted', text: 'запускается' }
   if (cs!.installed && !cs!.bouncer) return { tone: 'error', text: 'баны не применяются' }
   if (!cs!.ready) return { tone: 'warn', text: 'работает, агент его не читает' }
   return { tone: 'ok', text: cs!.scope ? SCOPE[cs!.scope] : 'работает' }
@@ -65,15 +66,15 @@ function Facts({ cs, tone, text }: { cs: CrowdSecStatus; tone: string; text: str
     return <p className="small muted">CrowdSec работает. Подробности покажет агент новой версии: обновите его кнопкой вверху страницы.</p>
   return (
     <>
-      {!cs.bouncer && (
+      {!cs.bouncer && !cs.settling && (
         <Notice tone="error">Служба crowdsec-firewall-bouncer не работает: баны записываются, но не применяются. Нажмите «Настроить» и примените заново.</Notice>
       )}
-      {cs.note && !cs.ready && <Notice tone="warn">Агент не читает CrowdSec: {cs.note}</Notice>}
+      {cs.note && !cs.ready && !cs.settling && <Notice tone="warn">Агент не читает CrowdSec: {cs.note}</Notice>}
       <dl className="facts facts-left csec-facts">
         <dt>Блокирует</dt>
         <dd className={`pt-${tone}`}>
           {text}
-          {cs.scope === 'ssh' && <span className="muted">, HTTP-флуд и ручные баны на всех портах</span>}
+          {cs.scope === 'ssh' && tone === 'ok' && <span className="muted">, HTTP-флуд и ручные баны на всех портах</span>}
         </dd>
         <dt>Читает логи</dt>
         <dd>{cs.nginx ? 'sshd и nginx ноды' : 'sshd'}</dd>

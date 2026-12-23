@@ -501,10 +501,6 @@ export function LineChart({
     for (let i = vs.length - 1; i >= 0; i--) if (vs[i] !== null && vs[i] !== undefined) return vs[i] as number
     return null
   }
-  const shown = (n: number) => {
-    const v = hover !== null ? pts.avg[n][hover] : last(n)
-    return v === null || v === undefined ? '—' : format(v)
-  }
   const label = `${title}: ${raw.map((s, n) => `${s.name} ${last(n) === null ? 'нет данных' : format(last(n)!)}`).join(', ')}`
   const hx = hover !== null ? x(times[hover]) : 0
   const tipLeft = hx - shift.current > width / 2
@@ -516,7 +512,7 @@ export function LineChart({
           <h3>{title}</h3>
           {sub && <p>{sub}</p>}
         </div>
-        {raw.length === 1 && value !== undefined && <span className="chart-value">{hover !== null ? shown(0) : value}</span>}
+        {raw.length === 1 && value !== undefined && <span className="chart-value">{value}</span>}
         {onOpen && (
           <button type="button" className="btn btn-ghost btn-sm btn-icon chart-more" title="Подробнее" aria-label={`${title}: подробнее`} onClick={onOpen}>
             <IconArrowsMaximize size={15} />
@@ -529,7 +525,7 @@ export function LineChart({
             <span key={s.name} title={hints?.[i]}>
               <i style={{ background: colors[i] }} aria-hidden />
               {s.name}
-              <b>{shown(i)}</b>
+              <b>{last(i) === null ? '—' : format(last(i)!)}</b>
             </span>
           ))}
         </div>

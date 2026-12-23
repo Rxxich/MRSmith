@@ -194,7 +194,7 @@ func TestOptimizeAndRollback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("optimize: %v %+v", err, st.Steps)
 	}
-	conf := readRoot("etc/sysctl.d/99-mrsmith.conf")
+	conf := readRoot("etc/sysctl.d/zz-mrsmith.conf")
 	for _, want := range []string{"net.ipv4.tcp_congestion_control = bbr", "net.core.rmem_max = 16777216", "net.netfilter.nf_conntrack_max = 399769", "net.ipv4.ip_local_port_range = 10000 65535"} {
 		if !strings.Contains(conf, want) {
 			t.Errorf("sysctl: no %q", want)
@@ -241,7 +241,7 @@ func TestOptimizeAndRollback(t *testing.T) {
 	if v, _ := sysctlGet("net.ipv4.tcp_rmem"); v != "4096 131072 6291456" {
 		t.Errorf("tcp_rmem not restored: %q", v)
 	}
-	for _, f := range []string{"etc/sysctl.d/99-mrsmith.conf", "etc/security/limits.d/99-mrsmith.conf", "etc/systemd/system/mrsmith-rps.service",
+	for _, f := range []string{"etc/sysctl.d/zz-mrsmith.conf", "etc/security/limits.d/99-mrsmith.conf", "etc/systemd/system/mrsmith-rps.service",
 		"var/lib/mrsmith-agent/optimize/swap.ours", "var/lib/mrsmith-agent/optimize/rps.orig", "var/lib/mrsmith-agent/optimize/sysctl.orig"} {
 		if exists(filepath.Join(rootDir, f)) {
 			t.Errorf("%s left after rollback", f)

@@ -51,14 +51,16 @@ func (c *crowdsec) facts(ctx context.Context) {
 	}
 	if !changed && now.Sub(c.aboutAt) < every {
 		c.about.Scope = csScope()
+		if !c.about.Bouncer {
+			c.about.Bouncer = bouncerRuns(ctx) // it starts later than CrowdSec
+		}
 		return
 	}
 	st := nodeproto.CrowdSecStatus{Installed: true, Scope: csScope(), Nginx: exists(rooted(csNginxAcquis))}
 	if out, err := runCmd(ctx, 15*time.Second, "cscli", "version"); err == nil {
 		st.Version = csVersion(out)
 	}
-	_, err := runCmd(ctx, 10*time.Second, "systemctl", "is-active", "--quiet", "crowdsec-firewall-bouncer")
-	st.Bouncer = err == nil
+	st.Bouncer = bouncerRuns(ctx)
 	if out, err := runCmd(ctx, 15*time.Second, "cscli", "collections", "list", "-o", "json"); err == nil {
 		st.Collections = csCollections(jsonPart(out))
 	}

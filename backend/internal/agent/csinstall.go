@@ -26,6 +26,7 @@ const (
 	csKeyring      = "/etc/apt/keyrings/crowdsec-archive-keyring.gpg"
 	csList         = "/etc/apt/sources.list.d/crowdsec.list"
 	csBouncerYAML  = "/etc/crowdsec/bouncers/crowdsec-firewall-bouncer.yaml"
+	csBouncerUnit  = "crowdsec-firewall-bouncer"
 	csAcqSSH       = "/etc/crowdsec/acquis.d/mrsmith-sshd.yaml"
 	csWhitelist    = "/etc/crowdsec/parsers/s02-enrich/mrsmith-whitelist.yaml"
 	csScopeNFT     = "/etc/mrsmith-agent/crowdsec-scope.nft"
@@ -84,10 +85,10 @@ func (a *Agent) installCrowdSec(ctx context.Context, sp *nodeproto.CrowdSecSpec,
 		_ = st.do("scope", func() (string, error) { return crowdsecScopeSSH(ctx, sp.Whitelist) })
 	} else if err := st.do("scope", func() (string, error) {
 		if !sshScoped() {
-			return "", nil
+			return "", bouncerUp(ctx)
 		}
 		crowdsecUnscope(ctx)
-		return "ограничение «только SSH» снято", nil
+		return "ограничение «только SSH» снято", bouncerUp(ctx)
 	}); err != nil {
 		return err
 	}
@@ -111,8 +112,7 @@ func (a *Agent) installCrowdSec(ctx context.Context, sp *nodeproto.CrowdSecSpec,
 	}
 	// The agent reads bans and alerts with keys it makes itself; a new
 	// CrowdSec numbers its alerts from one again.
-	a.cs.key, a.cs.creds, a.cs.started, a.cs.jwt = "", nil, false, ""
-	a.cs.alertsMax, a.cs.alertsAt, a.cs.machineTried = 0, time.Time{}, time.Time{}
+	a.cs.anew.Store(true)
 	return nil
 }
 
@@ -362,12 +362,12 @@ table ip6 %[2]s {
 	if _, err := runCmd(ctx, 30*time.Second, "nft", "-c", "-f", rooted(csScopeNFT+".new")); err != nil {
 		return "", fmt.Errorf("правила области не прошли проверку, CrowdSec блокирует на всех портах: %v", err)
 	}
-	_, _ = runCmd(ctx, time.Minute, "systemctl", "stop", "crowdsec-firewall-bouncer")
+	_, _ = runCmd(ctx, time.Minute, "systemctl", "stop", csBouncerUnit)
 	if err := os.Rename(rooted(csScopeNFT+".new"), rooted(csScopeNFT)); err != nil {
 		return "", err
 	}
 	if err := setBouncerSetOnly(true); err != nil {
-		_, _ = runCmd(ctx, time.Minute, "systemctl", "start", "crowdsec-firewall-bouncer")
+		_, _ = runCmd(ctx, time.Minute, "systemctl", "start", csBouncerUnit)
 		return "", fmt.Errorf("%v: CrowdSec блокирует на всех портах", err)
 	}
 	unit := fmt.Sprintf(`[Unit]
@@ -394,9 +394,9 @@ WantedBy=multi-user.target
 	if _, err := runCmd(ctx, 30*time.Second, "systemctl", "start", csScopeUnitRef); err != nil {
 		return "", crowdsecScopeAll(ctx, fmt.Errorf("таблицы области не загрузились: %v", err))
 	}
-	_, _ = runCmd(ctx, time.Minute, "systemctl", "start", "crowdsec-firewall-bouncer")
+	_, _ = runCmd(ctx, time.Minute, "systemctl", "start", csBouncerUnit)
 	for i := 0; i < 10; i++ {
-		if _, err := runCmd(ctx, 15*time.Second, "systemctl", "is-active", "--quiet", "crowdsec-firewall-bouncer"); err == nil {
+		if _, err := runCmd(ctx, 15*time.Second, "systemctl", "is-active", "--quiet", csBouncerUnit); err == nil {
 			if _, err := runCmd(ctx, 15*time.Second, "nft", "list", "set", "ip", t4, s4); err == nil {
 				return "SSH-порты: " + ssh, nil
 			}
@@ -410,6 +410,28 @@ WantedBy=multi-user.target
 	return "", crowdsecScopeAll(ctx, errors.New("bouncer не поднялся в режиме set-only"))
 }
 
+// bouncerUp starts the bouncer and waits for it. It may have given up while
+// CrowdSec restarted; systemd starts it again after ten seconds.
+func bouncerUp(ctx context.Context) error {
+	_, _ = runCmd(ctx, time.Minute, "systemctl", "start", csBouncerUnit)
+	for i := 0; i < 10; i++ {
+		if bouncerRuns(ctx) {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(settle):
+		}
+	}
+	return errors.New("служба " + csBouncerUnit + " не запустилась, баны не применяются: причина в journalctl -u " + csBouncerUnit)
+}
+
+func bouncerRuns(ctx context.Context) bool {
+	_, err := runCmd(ctx, 10*time.Second, "systemctl", "is-active", "--quiet", csBouncerUnit)
+	return err == nil
+}
+
 // crowdsecScopeAll gives up the SSH scope and says why.
 func crowdsecScopeAll(ctx context.Context, why error) error {
 	crowdsecUnscope(ctx)
@@ -419,7 +441,7 @@ func crowdsecScopeAll(ctx context.Context, why error) error {
 // crowdsecUnscope returns the bouncer to blocking on all ports.
 func crowdsecUnscope(ctx context.Context) {
 	t4, t6, _, _ := bouncerNames()
-	_, _ = runCmd(ctx, time.Minute, "systemctl", "stop", "crowdsec-firewall-bouncer")
+	_, _ = runCmd(ctx, time.Minute, "systemctl", "stop", csBouncerUnit)
 	_ = setBouncerSetOnly(false)
 	_, _ = runCmd(ctx, 30*time.Second, "systemctl", "disable", csScopeUnitRef)
 	_ = os.Remove(rooted(csScopeUnit))
@@ -427,7 +449,7 @@ func crowdsecUnscope(ctx context.Context) {
 	_, _ = runCmd(ctx, 30*time.Second, "systemctl", "daemon-reload")
 	_, _ = runCmd(ctx, 15*time.Second, "nft", "delete", "table", "ip", t4)
 	_, _ = runCmd(ctx, 15*time.Second, "nft", "delete", "table", "ip6", t6)
-	_, _ = runCmd(ctx, time.Minute, "systemctl", "start", "crowdsec-firewall-bouncer")
+	_, _ = runCmd(ctx, time.Minute, "systemctl", "start", csBouncerUnit)
 }
 
 // sshAcquired: some other acquisition of CrowdSec reads the sshd logs.

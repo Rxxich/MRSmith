@@ -53,6 +53,9 @@ type Agent struct {
 	sys      *nodeproto.SystemStatus
 	sysAt    time.Time
 	sysDirty atomic.Bool // a job changed the server: look again
+	// tuning is held while the kernel's values are changed: by a job or by
+	// the check after a reboot.
+	tuning sync.Mutex
 	// replaced: a new build of the agent is in place; it starts once the
 	// panel has heard the job ended (restart then).
 	replaced atomic.Bool
@@ -255,6 +258,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	go a.sampleLoop(ctx)
 	go a.waitLoop(ctx)
 	go a.out.run(ctx)
+	go a.keepLoop(ctx)
 	ports := time.NewTicker(sampleEvery)
 	defer ports.Stop()
 	// The first report goes out soon, so the node shows up at once.

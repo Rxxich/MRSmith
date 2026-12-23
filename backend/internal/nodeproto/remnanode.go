@@ -43,6 +43,7 @@ type Job struct {
 	SSH      *SSHSpec      `json:"ssh,omitempty"`
 	Updates  *UpdatesSpec  `json:"updates,omitempty"`
 	Cleanup  *CleanupSpec  `json:"cleanup,omitempty"`
+	IPv6     *IPv6Spec     `json:"ipv6,omitempty"`
 }
 
 // CrowdSecSpec is how CrowdSec is set up (as in remnanode-tools).
@@ -103,6 +104,9 @@ type InstallSpec struct {
 	// (open to all when the list is empty).
 	Firewall bool     `json:"firewall,omitempty"`
 	PanelIPs []string `json:"panelIps,omitempty"`
+	// Replace allows the agent to put this node in place of one it did not
+	// make; the old folder stays as a copy.
+	Replace bool `json:"replace,omitempty"`
 }
 
 // JobState is what the agent reports about a job.
@@ -143,6 +147,8 @@ type RemnanodeStatus struct {
 	Stealth   bool      `json:"stealth,omitempty"`
 	Docker    string    `json:"docker,omitempty"`
 	Note      string    `json:"note,omitempty"`
+	// CanReplace: the agent knows InstallSpec.Replace.
+	CanReplace bool `json:"canReplace,omitempty"`
 }
 
 // Fixed sources: the agent takes these and nothing the panel names.

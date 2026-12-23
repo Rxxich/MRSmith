@@ -34,6 +34,7 @@ type csHost struct {
 	mu         sync.Mutex
 	cmds       []string
 	bouncerUp  bool
+	upAfter    int // checks until a bouncer that is down comes up (0: never)
 	wrongKeyFP bool
 }
 
@@ -51,6 +52,10 @@ func (h *csHost) run(_ context.Context, _ time.Duration, name string, args ...st
 		return "pub:-:4096:1:X:1::::::scESC:\nfpr:::::::::" + fp + ":\n", nil
 	case name == "systemctl" && len(args) > 0 && args[0] == "is-active":
 		if !h.bouncerUp {
+			if h.upAfter > 0 {
+				h.upAfter--
+				h.bouncerUp = h.upAfter == 0
+			}
 			return "", errors.New("inactive")
 		}
 	case name == "sshd":
@@ -137,6 +142,16 @@ func TestInstallCrowdSec(t *testing.T) {
 	// ... and "all ports" after "SSH only" lifts the limit
 	if !strings.Contains(read("etc/crowdsec/bouncers/crowdsec-firewall-bouncer.yaml"), "set-only: false") || sshScoped() {
 		t.Error("still limited to SSH")
+	}
+
+	// "all ports" is not done until the bouncer runs
+	h.bouncerUp, h.upAfter = false, 3
+	if st, err := runCS(a, &nodeproto.CrowdSecSpec{Scope: "all"}); err != nil || !h.bouncerUp {
+		t.Fatalf("a late bouncer was not waited for: %v %+v", err, st.Steps)
+	}
+	h.bouncerUp = false
+	if _, err := runCS(a, &nodeproto.CrowdSecSpec{Scope: "all"}); err == nil || !strings.Contains(err.Error(), "не запустилась") {
+		t.Fatalf("a dead bouncer passed for a working one: %v", err)
 	}
 
 	// a bouncer that does not come up in set-only: back to all ports

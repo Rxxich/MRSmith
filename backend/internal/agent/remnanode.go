@@ -28,7 +28,13 @@ func (a *Agent) runJob(ctx context.Context, job nodeproto.Job, st *stepper) erro
 	case nodeproto.JobCrowdSec:
 		return a.installCrowdSec(ctx, job.CrowdSec, st)
 	case nodeproto.JobOptimize:
+		a.tuning.Lock()
+		defer a.tuning.Unlock()
 		return a.optimize(ctx, job.Optimize, st)
+	case nodeproto.JobIPv6:
+		a.tuning.Lock()
+		defer a.tuning.Unlock()
+		return a.ipv6(ctx, job.IPv6, st)
 	case nodeproto.JobProbe:
 		return a.probe(ctx, job.Probe, st)
 	case nodeproto.JobSSH:
@@ -216,7 +222,7 @@ func (w *nodeWatch) status(ctx context.Context) *nodeproto.RemnanodeStatus {
 		return nil
 	}
 	l, state := currentLayout()
-	st := &nodeproto.RemnanodeStatus{Base: l.Base}
+	st := &nodeproto.RemnanodeStatus{Base: l.Base, CanReplace: true}
 	if state != nil {
 		st.ByAgent, st.Domain, st.Stealth = true, state.Domain, state.Stealth
 	}

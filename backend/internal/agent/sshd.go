@@ -212,6 +212,23 @@ func checkSSHSpec(sp *nodeproto.SSHSpec, current []int) error {
 	return nil
 }
 
+// checkNewKey: the key is one, its user exists, and sshd would take it.
+func checkNewKey(sp *nodeproto.SSHSpec, eff map[string][]string) error {
+	if _, _, err := nodeproto.ParseSSHKey(sp.AddKey); err != nil {
+		return err
+	}
+	if _, err := findSSHUser(sp.KeyUser); err != nil {
+		return err
+	}
+	if sp.KeyUser == "root" && first(eff, "permitrootlogin") == "no" {
+		return errors.New("root по SSH не входит (PermitRootLogin no): укажите пользователя, под которым вы входите")
+	}
+	if files := first(eff, "authorizedkeysfile"); files != "" && !strings.Contains(files, ".ssh/authorized_keys") {
+		return fmt.Errorf("sshd берёт ключи не из ~/.ssh/authorized_keys, а из %s", files)
+	}
+	return nil
+}
+
 func (a *Agent) hardenSSH(ctx context.Context, sp *nodeproto.SSHSpec, st *stepper) error {
 	if sp == nil {
 		return errors.New("нет параметров SSH")
@@ -220,8 +237,14 @@ func (a *Agent) hardenSSH(ctx context.Context, sp *nodeproto.SSHSpec, st *steppe
 	if sp.Rollback {
 		title = "Убрать настройки агента"
 	}
+	if sp.KeyUser == "" {
+		sp.KeyUser = "root"
+	}
+	st.plan([2]string{"check", "Проверка sshd"})
+	if sp.AddKey != "" && !sp.Rollback {
+		st.plan([2]string{"key", "Ключ SSH для " + sp.KeyUser})
+	}
 	st.plan(
-		[2]string{"check", "Проверка sshd"},
 		[2]string{"config", title + " (sshd -t)"},
 		[2]string{"firewall", "Порты SSH в ufw"},
 		[2]string{"reload", "Перезагрузка sshd"},
@@ -250,7 +273,11 @@ func (a *Agent) hardenSSH(ctx context.Context, sp *nodeproto.SSHSpec, st *steppe
 			return "", errors.New("SSH уже укреплён remnanode-tools: снимите его настройки в rnt (Защита → Снять защиту → Настройки sshd), чтобы управляла панель")
 		}
 		users := sshKeyUsers()
-		if sp.KeyOnly && len(users) == 0 {
+		if sp.AddKey != "" {
+			if err := checkNewKey(sp, eff); err != nil {
+				return "", err
+			}
+		} else if sp.KeyOnly && len(users) == 0 {
 			return "", errors.New("SSH-ключей нет ни у root, ни у пользователей в /home: вход только по ключу запер бы сервер")
 		}
 		cur := effPorts(eff)
@@ -269,6 +296,11 @@ func (a *Agent) hardenSSH(ctx context.Context, sp *nodeproto.SSHSpec, st *steppe
 		return note, nil
 	}); err != nil {
 		return err
+	}
+	if sp.AddKey != "" && !sp.Rollback {
+		if err := st.do("key", func() (string, error) { return authorizeKey(ctx, sp.KeyUser, sp.AddKey) }); err != nil {
+			return err
+		}
 	}
 	old, oldErr := os.ReadFile(rooted(sshdDropIn))
 	restore := func() {
@@ -472,7 +504,7 @@ func crowdsecScopePorts(ctx context.Context, ports []int) (string, error) {
 	if _, err := runCmd(ctx, 30*time.Second, "nft", "-f", rooted(csScopeNFT)); err != nil {
 		return "", fmt.Errorf("CrowdSec: таблица области не загрузилась: %v", err)
 	}
-	_, _ = runCmd(ctx, time.Minute, "systemctl", "restart", "crowdsec-firewall-bouncer")
+	_, _ = runCmd(ctx, time.Minute, "systemctl", "restart", csBouncerUnit)
 	return "CrowdSec банит на " + portList(ports), nil
 }
 
@@ -480,7 +512,7 @@ func crowdsecScopePorts(ctx context.Context, ports []int) (string, error) {
 func sshStatus(ctx context.Context) *nodeproto.SSHStatus {
 	st := &nodeproto.SSHStatus{
 		Hardened: exists(rooted(sshdDropIn)), Foreign: exists(rooted(rntSSHDropIn)),
-		NoInclude: !sshdHasInclude(), KeyUsers: sshKeyUsers(), ManagedPorts: dropInPorts(), PortsFrom: sshdPortsFrom(),
+		NoInclude: !sshdHasInclude(), KeyUsers: sshKeyUsers(), CanAddKey: true, ManagedPorts: dropInPorts(), PortsFrom: sshdPortsFrom(),
 	}
 	if _, err := runCmd(ctx, 10*time.Second, "systemctl", "is-active", "--quiet", "ssh.socket"); err == nil {
 		st.Socket = true

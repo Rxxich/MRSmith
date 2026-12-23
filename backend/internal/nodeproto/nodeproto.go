@@ -325,6 +325,9 @@ type CrowdSecStatus struct {
 	Enrolled      bool   `json:"enrolled,omitempty"`
 	EnrollPending bool   `json:"enrollPending,omitempty"`
 	Plan          string `json:"plan,omitempty"`
+	// Settling is set by the panel: CrowdSec is being set up or has just
+	// restarted, so that it does not answer is no failure yet.
+	Settling bool `json:"settling,omitempty"`
 }
 
 // CrowdSecList is a list of the console and its addresses on the server.

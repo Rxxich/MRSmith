@@ -30,6 +30,10 @@ type fakeHost struct {
 	docker   bool
 	files    map[string][]byte
 	installs int
+	// ps are the containers of a node that was there: name → "state|folder|
+	// project|service|files"; made keeps what compose can make again.
+	ps, made map[string]string
+	retagged []string
 }
 
 func (h *fakeHost) run(_ context.Context, _ time.Duration, name string, args ...string) (string, error) {
@@ -57,6 +61,39 @@ func (h *fakeHost) run(_ context.Context, _ time.Duration, name string, args ...
 		}
 	case name == "docker" && args[0] == "version":
 		return "27.3.1\n", nil
+	case name == "docker" && args[0] == "ps":
+		var out []string
+		for n, v := range h.ps {
+			out = append(out, n+"|"+v)
+		}
+		return strings.Join(out, "\n") + "\n", nil
+	case name == "docker" && h.ps != nil && (args[0] == "stop" || args[0] == "start"):
+		if _, dir, ok := strings.Cut(h.ps[args[1]], "|"); ok {
+			h.ps[args[1]] = map[string]string{"stop": "exited", "start": "running"}[args[0]] + "|" + dir
+			break
+		}
+		return "", errors.New("no such container " + args[1])
+	case name == "docker" && args[0] == "rename":
+		if _, there := h.ps[args[2]]; there || h.ps[args[1]] == "" {
+			return "", errors.New("cannot rename " + line)
+		}
+		h.ps[args[2]] = h.ps[args[1]]
+		delete(h.ps, args[1])
+	case name == "docker" && args[0] == "inspect" && strings.Contains(line, "{{.Image}}"):
+		return "sha256:old-" + args[len(args)-1] + "|remnawave/node:2.8.8\n", nil
+	case name == "docker" && args[0] == "tag":
+		h.retagged = append(h.retagged, args[1])
+	case name == "docker" && args[0] == "compose" && args[1] == "-p":
+		for n, v := range h.made {
+			f := strings.Split(v, "|")
+			if f[2] == args[2] && f[3] == args[len(args)-1] {
+				h.ps[n] = v
+			}
+		}
+	case name == "docker" && args[0] == "rm":
+		c := args[len(args)-1]
+		delete(h.ps, c)
+		delete(h.running, c)
 	case name == "docker" && args[0] == "inspect":
 		c := args[len(args)-1]
 		if h.running[c] {
@@ -64,6 +101,13 @@ func (h *fakeHost) run(_ context.Context, _ time.Duration, name string, args ...
 		}
 		return "", errors.New("no such container")
 	case name == "docker" && args[0] == "compose" && strings.Contains(line, "up -d"):
+		// compose takes any container with the labels of the project for its own
+		project := filepath.Base(filepath.Dir(args[2]))
+		for n, v := range h.ps {
+			if strings.Split(v, "|")[2] == project {
+				delete(h.ps, n)
+			}
+		}
 		for _, a := range args {
 			if strings.HasSuffix(a, "nginx"+string(filepath.Separator)+"docker-compose.yml") || strings.HasSuffix(a, "nginx/docker-compose.yml") {
 				h.running["remnanode-proxy"], h.running["webcache-proxy"] = true, true
@@ -272,12 +316,12 @@ func TestInstallStealthAndChecks(t *testing.T) {
 		t.Errorf("image alias:\n%s", all)
 	}
 
-	// A remnanode-tools node is not overwritten.
+	// A remnanode-tools node is not overwritten unasked.
 	os.MkdirAll(filepath.Join(rootDir, "opt/remnanode"), 0o755)
 	os.WriteFile(filepath.Join(rootDir, "opt/remnanode/docker-compose.yml"), []byte("x"), 0o600)
 	sp2 := sp
 	sp2.Stealth, sp2.BaseName = false, ""
-	if _, err := runInstall(t, a, sp2); err == nil || !strings.Contains(err.Error(), "не агентом") {
+	if _, err := runInstall(t, a, sp2); err == nil || !strings.Contains(err.Error(), "не агент") {
 		t.Fatalf("overwrote a foreign node: %v", err)
 	}
 
@@ -357,5 +401,169 @@ func TestJobsRunOnceAndSurviveRestart(t *testing.T) {
 	obs.take(context.Background(), &nodeproto.Job{ID: strings.Repeat("c", 32), Kind: nodeproto.JobInstall})
 	if r := obs.report(); r == nil || r.Status != nodeproto.JobFailed || !strings.Contains(r.Error, "наблюдать") {
 		t.Fatalf("observe: %+v", r)
+	}
+}
+
+const oldNodeUp = "running|/opt/remnanode|remnanode|remnanode|/opt/remnanode/docker-compose.yml"
+
+// setupOldNode is a server with a node made by hand: its containers run and
+// hold the ports.
+func setupOldNode(t *testing.T) (*Agent, *fakeHost, nodeproto.InstallSpec) {
+	t.Helper()
+	a, h, sp := setupInstall(t)
+	h.docker = true
+	h.ps = map[string]string{
+		"remnanode":       oldNodeUp,
+		"remnanode-proxy": "running||||", // docker run, no compose
+		"other":           "running|/opt/other|other|other|/opt/other/docker-compose.yml",
+	}
+	h.made = map[string]string{"remnanode": oldNodeUp}
+	put := func(p, body string) {
+		os.MkdirAll(filepath.Dir(filepath.Join(rootDir, p)), 0o755)
+		os.WriteFile(filepath.Join(rootDir, p), []byte(body), 0o600)
+	}
+	put("opt/remnanode/docker-compose.yml", "image: remnawave/node:2.8.8\n")
+	put("opt/remnanode/web/nginx.conf", "mine")
+	put("var/lib/remnanode/xray", "old core")
+	portBusy = func(p int) bool {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		return p == 443 && strings.HasPrefix(h.ps["remnanode"], "running")
+	}
+	return a, h, sp
+}
+
+func stepOf(st *nodeproto.JobState, name string) nodeproto.JobStep {
+	for _, s := range st.Steps {
+		if s.Name == name {
+			return s
+		}
+	}
+	return nodeproto.JobStep{}
+}
+
+func TestInstallReplacesOldNode(t *testing.T) {
+	a, h, sp := setupOldNode(t)
+	if _, err := runInstall(t, a, sp); err == nil || !strings.Contains(err.Error(), "Заменить её") {
+		t.Fatalf("replaced unasked: %v", err)
+	}
+	if h.ps["remnanode"] != oldNodeUp {
+		t.Fatal("the old node was touched")
+	}
+	sp.Replace = true
+	st, err := runInstall(t, a, sp)
+	if err != nil {
+		t.Fatalf("replace: %v %+v", err, st.Steps)
+	}
+	if len(h.ps) != 1 || h.ps["other"] == "" {
+		t.Errorf("containers left: %v", h.ps)
+	}
+	if !strings.Contains(read(t, "opt/remnanode/docker-compose.yml"), "remnawave/node:latest") || exists(rooted("/opt/remnanode/web")) {
+		t.Error("the new node is not in place")
+	}
+	copies, _ := filepath.Glob(rooted("/opt/remnanode.old-*/docker-compose.yml"))
+	if len(copies) != 1 || !strings.Contains(stepOf(st, "old").Note, "/opt/remnanode.old-") {
+		t.Errorf("copy: %v, note %q", copies, stepOf(st, "old").Note)
+	}
+	// the images come before the old node stops
+	all := strings.Join(h.cmds, "\n")
+	if strings.Index(all, "docker pull remnawave/node:latest") > strings.Index(all, "docker stop") {
+		t.Error("stopped before the pull")
+	}
+	if s := readNodeState(); s == nil || s.Base != "remnanode" {
+		t.Errorf("state: %+v", s)
+	}
+
+	// the agent's own node under another name goes without asking
+	h.ps = map[string]string{"remnanode": oldNodeUp, "remnanode-proxy": "running|/opt/remnanode/nginx|nginx|nginx|/opt/remnanode/nginx/docker-compose.yml"}
+	sp.Replace, sp.Stealth, sp.BaseName = false, true, "webcache"
+	if st, err := runInstall(t, a, sp); err != nil || stepOf(st, "old").Status != nodeproto.StepOK {
+		t.Fatalf("another name: %v %+v", err, st.Steps)
+	}
+	if exists(rooted("/opt/remnanode")) || len(h.ps) != 0 || readNodeState().Base != "webcache" {
+		t.Errorf("the node under the old name is still there: %v", h.ps)
+	}
+}
+
+func TestInstallPutsOldNodeBack(t *testing.T) {
+	for _, fail := range []string{"docker pull remnawave/node", "docker rename remnanode-proxy ", "nginx -t", "remnanode/docker-compose.yml up -d", "ufw --force"} {
+		t.Run(fail, func(t *testing.T) {
+			a, h, sp := setupOldNode(t)
+			sp.Replace = true
+			h.failOn = fail
+			if fail == "remnanode/docker-compose.yml up -d" {
+				h.failOn = filepath.Join("remnanode", "docker-compose.yml") + " up -d --force-recreate"
+			}
+			st, err := runInstall(t, a, sp)
+			if err == nil {
+				t.Fatal("the failure is lost")
+			}
+			if fail != "docker pull remnawave/node" && !strings.Contains(err.Error(), "Прежняя нода возвращена") {
+				t.Errorf("error: %v; %+v", err, st.Steps)
+			}
+			if len(h.ps) != 3 || h.ps["remnanode"] != oldNodeUp || h.ps["remnanode-proxy"] != "running||||" {
+				t.Errorf("containers: %v", h.ps)
+			}
+			if !strings.HasPrefix(fail, "docker") && (len(h.retagged) != 1 || h.retagged[0] != "sha256:old-remnanode") {
+				t.Errorf("not the same image: %v", h.retagged)
+			}
+			if h.running["remnanode"] || h.running["remnanode-proxy"] {
+				t.Error("containers of the new node are left")
+			}
+			if read(t, "opt/remnanode/docker-compose.yml") != "image: remnawave/node:2.8.8\n" || read(t, "opt/remnanode/web/nginx.conf") != "mine" {
+				t.Error("files not back")
+			}
+			if read(t, "var/lib/remnanode/xray") != "old core" {
+				t.Error("core not back")
+			}
+			if copies, _ := filepath.Glob(rooted("/opt/*.old-*")); len(copies) > 0 {
+				t.Errorf("left: %v", copies)
+			}
+			if readNodeState() != nil {
+				t.Error("the old node passes for the agent's")
+			}
+		})
+	}
+}
+
+func TestInstallPortTaken(t *testing.T) {
+	a, h, sp := setupOldNode(t)
+	sp.Replace = true
+	portBusy = func(p int) bool { return p == 443 } // held by something else
+	run := runCmd
+	runCmd = func(ctx context.Context, d time.Duration, name string, args ...string) (string, error) {
+		if name == "ss" {
+			return `LISTEN 0 511 0.0.0.0:443 0.0.0.0:* users:(("caddy",pid=7,fd=6))`, nil
+		}
+		return run(ctx, d, name, args...)
+	}
+	if _, err := runInstall(t, a, sp); err == nil || !strings.Contains(err.Error(), "порт 443 занят программой caddy") {
+		t.Fatalf("port: %v", err)
+	}
+	if h.ps["remnanode"] != oldNodeUp {
+		t.Errorf("the old node is not back: %v", h.ps)
+	}
+
+	// made from a file that is gone: it could not be put back
+	h.ps["remnanode-proxy"] = "running|/data/7|web|web|/data/7/docker-compose.yml"
+	h.cmds = nil
+	if _, err := runInstall(t, a, sp); err == nil || !strings.Contains(err.Error(), "docker rm -f remnanode-proxy") {
+		t.Fatalf("lost compose file: %v", err)
+	}
+	if strings.Contains(strings.Join(h.cmds, "\n"), "docker stop") {
+		t.Error("stopped a node that cannot be put back")
+	}
+}
+
+// An install that broke at the containers may be run again.
+func TestInstallAgainAfterFailure(t *testing.T) {
+	a, h, sp := setupInstall(t)
+	h.failOn = filepath.Join("remnanode", "docker-compose.yml") + " up -d"
+	if _, err := runInstall(t, a, sp); err == nil {
+		t.Fatal("no failure")
+	}
+	h.failOn = ""
+	if _, err := runInstall(t, a, sp); err != nil {
+		t.Fatalf("second try: %v", err)
 	}
 }

@@ -566,6 +566,15 @@ func TestInstallJob(t *testing.T) {
 	if r, _ := e.do("POST", "/api/nodes/"+obs.NodeID+"/jobs", map[string]any{"kind": "restart"}, nil); r.StatusCode != 400 {
 		t.Fatalf("observe-mode node took a job: %d", r.StatusCode)
 	}
+	// replacing a node the agent did not make: only an agent that can
+	install["replace"] = true
+	manage.Remnanode = &nodeproto.RemnanodeStatus{Installed: true, Base: "remnanode"}
+	e.agentDo(nodeproto.PathSync, de.Token, nodeproto.SyncRequest{Info: manage})
+	if r, b := e.do("POST", "/api/nodes/"+de.NodeID+"/jobs", map[string]any{"kind": "install", "install": install}, nil); r.StatusCode != 400 || !strings.Contains(string(b), "обновите") {
+		t.Fatalf("old agent took a replacement: %d %s", r.StatusCode, b)
+	}
+	manage.Remnanode.CanReplace = true
+	e.agentDo(nodeproto.PathSync, de.Token, nodeproto.SyncRequest{Info: manage})
 	r, b := e.do("POST", "/api/nodes/"+de.NodeID+"/jobs", map[string]any{"kind": "install", "install": install}, nil)
 	if r.StatusCode != 200 || strings.Contains(string(b), secretKey) {
 		t.Fatalf("create: %d %s", r.StatusCode, b)
@@ -587,7 +596,7 @@ func TestInstallJob(t *testing.T) {
 		t.Fatalf("sync: %s", b)
 	}
 	sp := res.Job.Install
-	if sp.SecretKey != secretKey || sp.Domain != "de.example.com" || sp.XHTTPPath != "/xh/" || sp.Template != "neon-site" && sp.Template != "other" ||
+	if !sp.Replace || sp.SecretKey != secretKey || sp.Domain != "de.example.com" || sp.XHTTPPath != "/xh/" || sp.Template != "neon-site" && sp.Template != "other" ||
 		sp.NodePort != 2222 || sp.LogDays != 30 || strings.Join(sp.PanelIPs, ",") != "203.0.113.10,198.51.100.0/24" {
 		t.Fatalf("spec: %+v", sp)
 	}
@@ -749,7 +758,23 @@ func TestSystemJobs(t *testing.T) {
 			t.Fatalf("bad ssh %v: %d %s", bad, r.StatusCode, b)
 		}
 	}
-	r, b := e.do("POST", jobs, map[string]any{"kind": "ssh", "ssh": map[string]any{"keyOnly": true, "ports": []int{2233, 22, 22}}}, nil)
+	// a key of the owner: checked here, sent only to an agent that can add it
+	const key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f"
+	withKey := func(k, user string) (int, string) {
+		r, b := e.do("POST", jobs, map[string]any{"kind": "ssh", "ssh": map[string]any{"keyOnly": true, "addKey": k, "keyUser": user, "ports": []int{2233, 22, 22}}}, nil)
+		return r.StatusCode, string(b)
+	}
+	if c, b := withKey(key, ""); c != 400 || !strings.Contains(b, "обновите") {
+		t.Fatalf("old agent got a key: %d %s", c, b)
+	}
+	info.System.SSH.CanAddKey = true
+	e.agentDo(nodeproto.PathSync, n.Token, nodeproto.SyncRequest{Info: info})
+	for _, bad := range [][2]string{{"-----BEGIN OPENSSH PRIVATE KEY-----", "root"}, {key + "\n" + key, "root"}, {"command=\"id\" " + key, "root"}, {key, "Root;id"}} {
+		if c, b := withKey(bad[0], bad[1]); c != 400 {
+			t.Fatalf("bad key %q: %d %s", bad, c, b)
+		}
+	}
+	r, b := e.do("POST", jobs, map[string]any{"kind": "ssh", "ssh": map[string]any{"keyOnly": true, "addKey": " " + key + " me@pc'\n", "ports": []int{2233, 22, 22}}}, nil)
 	if r.StatusCode != 200 {
 		t.Fatalf("ssh: %s", b)
 	}
@@ -758,7 +783,8 @@ func TestSystemJobs(t *testing.T) {
 	_, b = e.agentDo(nodeproto.PathSync, n.Token, nodeproto.SyncRequest{Info: info})
 	var res nodeproto.SyncResponse
 	json.Unmarshal(b, &res)
-	if res.Job == nil || res.Job.Kind != "ssh" || res.Job.SSH == nil || !res.Job.SSH.KeyOnly || fmt.Sprint(res.Job.SSH.Ports) != "[22 2233]" {
+	if res.Job == nil || res.Job.Kind != "ssh" || res.Job.SSH == nil || !res.Job.SSH.KeyOnly || fmt.Sprint(res.Job.SSH.Ports) != "[22 2233]" ||
+		res.Job.SSH.AddKey != key+" me@pc" || res.Job.SSH.KeyUser != "root" {
 		t.Fatalf("agent got: %s", b)
 	}
 	done := nodeproto.JobState{ID: job.ID, Kind: "ssh", Status: "done", Started: time.Now(), Finished: time.Now(), Steps: []nodeproto.JobStep{}}
@@ -770,5 +796,29 @@ func TestSystemJobs(t *testing.T) {
 	json.Unmarshal(b, &res)
 	if res.Job == nil || res.Job.Optimize == nil || !res.Job.Optimize.Rollback || res.Job.Optimize.Swap {
 		t.Fatalf("optimize rollback: %s", b)
+	}
+	done = nodeproto.JobState{ID: res.Job.ID, Kind: "optimize", Status: "done", Started: time.Now(), Finished: time.Now(), Steps: []nodeproto.JobStep{}}
+	// IPv6: only an agent that reports it can switch it
+	off := map[string]any{"kind": "ipv6", "ipv6": map[string]any{"off": true}}
+	e.agentDo(nodeproto.PathSync, n.Token, nodeproto.SyncRequest{Info: info, Job: &done})
+	if r, b := e.do("POST", jobs, off, nil); r.StatusCode != 400 || !strings.Contains(string(b), "обновите") {
+		t.Fatalf("ipv6 on an old agent: %d %s", r.StatusCode, b)
+	}
+	info.System.IPv6 = &nodeproto.IPv6Status{State: "weird", Live: []string{strings.Repeat("x", 100)}}
+	e.agentDo(nodeproto.PathSync, n.Token, nodeproto.SyncRequest{Info: info})
+	if r, b := e.do("POST", jobs, map[string]any{"kind": "ipv6"}, nil); r.StatusCode != 400 {
+		t.Fatalf("ipv6 without a side: %d %s", r.StatusCode, b)
+	}
+	if _, b := e.do("GET", "/api/nodes/"+n.NodeID, nil, nil); strings.Contains(string(b), "weird") || strings.Contains(string(b), strings.Repeat("x", 41)) {
+		t.Fatalf("ipv6 status not cleaned: %s", b)
+	}
+	if r, b := e.do("POST", jobs, off, nil); r.StatusCode != 200 {
+		t.Fatalf("ipv6 off: %d %s", r.StatusCode, b)
+	}
+	_, b = e.agentDo(nodeproto.PathSync, n.Token, nodeproto.SyncRequest{Info: info})
+	res = nodeproto.SyncResponse{}
+	json.Unmarshal(b, &res)
+	if res.Job == nil || res.Job.Kind != "ipv6" || res.Job.IPv6 == nil || !res.Job.IPv6.Off {
+		t.Fatalf("agent got: %s", b)
 	}
 }

@@ -98,17 +98,26 @@ function NodeSelect({ nodes }: { nodes: NodeView[] }) {
   )
 }
 
+interface NodeState {
+  ok: boolean
+  /** Nothing to say yet: grey, not red. */
+  wait?: boolean
+  text: string
+}
+
+const SETTLING: NodeState = { ok: false, wait: true, text: 'CrowdSec запускается' }
+
 /** One status line per node: does the agent read this source? */
-function NodeStates({ nodes, state }: { nodes: NodeView[]; state: (n: NodeView) => { ok: boolean; text: string } }) {
+function NodeStates({ nodes, state }: { nodes: NodeView[]; state: (n: NodeView) => NodeState }) {
   if (nodes.length === 0) return null
   return (
     <div className="cs-nodes">
       {nodes.map((n) => {
         // What a node without a link said last is not news: grey, with when.
-        const st = n.online ? state(n) : { ok: false, text: `нет связи ${relTime(n.lastSeen)}` }
+        const st: NodeState = n.online ? state(n) : { ok: false, wait: true, text: `нет связи ${relTime(n.lastSeen)}` }
         return (
           <span key={n.id} className="cs-node" title={st.text}>
-            <span className={`dot ${!n.online ? 'dot-off' : st.ok ? 'dot-ok' : 'dot-error'}`} aria-hidden />
+            <span className={`dot ${st.wait ? 'dot-off' : st.ok ? 'dot-ok' : 'dot-error'}`} aria-hidden />
             <Link to={`/infra/nodes/${n.id}`}>{n.name}</Link>
             <span className="small muted truncate">{st.text}</span>
           </span>
@@ -160,9 +169,11 @@ function AlertsTab({ nodes, nodeName }: TabProps) {
       <NodeStates
         nodes={nodes}
         state={(n) =>
-          n.info.crowdsec?.alerts
-            ? { ok: true, text: 'алерты читаются' }
-            : { ok: false, text: n.info.crowdsec?.alertsNote || n.info.crowdsec?.note || 'агент не сообщил' }
+          n.info.crowdsec?.settling
+            ? SETTLING
+            : n.info.crowdsec?.alerts
+              ? { ok: true, text: 'алерты читаются' }
+              : { ok: false, text: n.info.crowdsec?.alertsNote || n.info.crowdsec?.note || 'агент не сообщил' }
         }
       />
       {page.error && <Notice tone="error">{page.error.message}</Notice>}
@@ -349,10 +360,11 @@ function BansTab({ nodes, nodeName }: TabProps) {
       </div>
       <NodeStates
         nodes={nodes}
-        state={(n) => ({
-          ok: !!n.info.crowdsec?.ready,
-          text: n.info.crowdsec?.ready ? 'CrowdSec читается' : n.info.crowdsec?.note || 'агент не сообщил',
-        })}
+        state={(n) =>
+          n.info.crowdsec?.settling
+            ? SETTLING
+            : { ok: !!n.info.crowdsec?.ready, text: n.info.crowdsec?.ready ? 'CrowdSec читается' : n.info.crowdsec?.note || 'агент не сообщил' }
+        }
       />
       {rep.error && <Notice tone="error">{rep.error.message}</Notice>}
       {unbanErr && <Notice tone="error">{unbanErr}</Notice>}
