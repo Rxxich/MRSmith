@@ -38,8 +38,8 @@ type xrayLine struct {
 
 // destKey is what connections of one window are counted by.
 type destKey struct {
-	User, Host, Out string
-	Port            int
+	User, IP, Host, Out string
+	Port                int
 }
 
 func cutPort(s string) string {
@@ -165,7 +165,7 @@ func (w *xrayWindowAcc) add(l xrayLine, at time.Time) {
 		}
 		return
 	}
-	ck, dk := [2]string{l.User, l.IP}, destKey{User: l.User, Host: l.Host, Out: l.Out, Port: l.Port}
+	ck, dk := [2]string{l.User, l.IP}, destKey{User: l.User, IP: l.IP, Host: l.Host, Out: l.Out, Port: l.Port}
 	if c, ok := w.conns[ck]; ok || len(w.conns) < maxConnKeys {
 		w.conns[ck] = c.more(at)
 	} else {
@@ -188,7 +188,7 @@ func (w *xrayWindowAcc) done() nodeproto.XrayWindow {
 		out.Conns = append(out.Conns, nodeproto.XrayConn{User: k[0], IP: k[1], N: c.n, S: nodeproto.SecOf(w.from, c.at)})
 	}
 	for k, n := range w.dests {
-		out.Dests = append(out.Dests, nodeproto.XrayDest{User: k.User, Host: k.Host, Port: k.Port, Out: k.Out, N: n})
+		out.Dests = append(out.Dests, nodeproto.XrayDest{User: k.User, IP: k.IP, Host: k.Host, Port: k.Port, Out: k.Out, N: n})
 	}
 	for ip, c := range w.rejects {
 		out.Rejects = append(out.Rejects, nodeproto.XrayConn{IP: ip, N: c.n, S: nodeproto.SecOf(w.from, c.at)})

@@ -28,7 +28,7 @@ func TestOnlyBlocked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rep.Conns != 5 || rep.Users != 2 || rep.IPs != 2 || len(rep.TopUsers) != 2 || rep.TopUsers[0].User != "2" || rep.TopUsers[0].Conns != 3 || rep.TopUsers[1].Hosts != 1 {
+	if rep.Conns != 5 || rep.Users != 2 || rep.IPs != 2 || len(rep.Clients) != 2 || rep.Clients[0].User != "2" || rep.Clients[0].Conns != 3 || rep.Clients[1].Hosts != 1 {
 		t.Fatalf("report: %+v", rep)
 	}
 	sites, err := s.QueryDests(DestQuery{XrayQuery: q, Kind: DestSite})

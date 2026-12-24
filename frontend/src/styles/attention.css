@@ -1,0 +1,298 @@
+/* ---- the list of what waits ------------------------------------------------ */
+
+.att-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr);
+  gap: 12px;
+  align-items: center;
+  width: 100%;
+  margin-bottom: 2px;
+  padding: 11px 10px;
+  border: 0;
+  border-radius: 12px;
+  background: none;
+  color: var(--ink);
+  font: 400 14px/1.4 var(--ui);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.12s;
+}
+
+.att-row:hover {
+  background: rgb(255 255 255 / 0.045);
+}
+
+.att-row[aria-current] {
+  background: rgb(255 255 255 / 0.1);
+}
+
+.att-row:focus-visible {
+  outline-offset: -2px;
+}
+
+.att-icon,
+.issue-icon {
+  --tone: var(--ink-2);
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--tone) 14%, transparent);
+  color: var(--tone);
+}
+
+.att-bad .att-icon,
+.issue-bad .issue-icon {
+  --tone: var(--bad);
+}
+
+.att-warn .att-icon,
+.issue-warn .issue-icon {
+  --tone: var(--warn);
+}
+
+.att-info .att-icon,
+.issue-info .issue-icon {
+  --tone: var(--info);
+}
+
+.att-text {
+  min-width: 0;
+}
+
+.att-text > * {
+  display: block;
+}
+
+.att-text b {
+  font-weight: 500;
+}
+
+.att-text span {
+  color: var(--ink-3);
+  font-size: 13px;
+}
+
+.att-row.is-later {
+  opacity: 0.62;
+}
+
+.att-later {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 10px 0 6px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--ink-3);
+  font: 400 13px var(--ui);
+  cursor: pointer;
+}
+
+.att-later:hover {
+  color: var(--ink);
+}
+
+.att-later svg {
+  transition: transform var(--quick);
+}
+
+.att-later[aria-expanded='true'] svg {
+  transform: rotate(90deg);
+}
+
+.att-none {
+  padding: 14px 12px;
+  color: var(--ink-3);
+}
+
+/* ---- one of them ------------------------------------------------------------- */
+
+.issue-head {
+  align-items: center;
+  margin-bottom: 0;
+  min-height: 36px;
+}
+
+.issue {
+  --tone: var(--ink-3);
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr);
+  gap: 14px;
+  padding: 16px 18px 18px 16px;
+  border-radius: var(--r-l);
+  background: color-mix(in srgb, var(--tone) 10%, var(--surface));
+}
+
+.issue-bad {
+  --tone: var(--bad);
+}
+
+.issue-warn {
+  --tone: var(--warn);
+}
+
+.issue-info {
+  --tone: var(--info);
+}
+
+.issue-body > b {
+  display: block;
+  margin-top: 7px;
+  font-size: 15.5px;
+}
+
+.issue-why {
+  display: grid;
+  gap: 10px;
+  max-width: 76ch;
+  margin-top: 6px;
+  color: var(--ink-2);
+}
+
+.issue-error {
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.issue-list {
+  white-space: pre-line;
+}
+
+.issue-actions {
+  margin-top: 14px;
+}
+
+.issue-charts-head {
+  margin: 10px 0 14px;
+}
+
+@media (max-width: 640px) {
+  .issue {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+    padding: 14px 16px 16px;
+  }
+}
+
+/* ---- the calm rest ------------------------------------------------------------- */
+
+.now-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 1px;
+  overflow: hidden;
+  border-radius: var(--r-l);
+  background: var(--surface);
+}
+
+.now-cell {
+  position: relative;
+  padding: 16px 18px;
+  box-shadow: 1px 1px 0 0 var(--line);
+  color: var(--ink);
+  text-decoration: none;
+  transition: background-color 0.12s;
+}
+
+.now-cell:hover {
+  background: rgb(255 255 255 / 0.035);
+}
+
+.now-cell:focus-visible {
+  outline-offset: -3px;
+  border-radius: var(--r-l);
+}
+
+.now-cell b {
+  display: block;
+  font-size: 22px;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+  font-variant-numeric: tabular-nums;
+}
+
+.now-cell > span {
+  color: var(--ink-3);
+  font-size: 13px;
+}
+
+.news-title {
+  margin: 14px 0 8px;
+}
+
+.news h3 {
+  padding: 18px 0 6px;
+  color: var(--ink-3);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.news-line {
+  display: grid;
+  grid-template-columns: 44px 20px minmax(0, 1fr) minmax(0, 0.9fr);
+  gap: 12px;
+  align-items: center;
+  min-height: 42px;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.news-line time {
+  color: var(--ink-3);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.news-line > svg {
+  color: var(--ink-3);
+}
+
+.news-bad > svg {
+  color: var(--bad);
+}
+
+.news-warn > svg {
+  color: var(--warn);
+}
+
+.news-what {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.news-note {
+  color: var(--ink-3);
+  font-size: 13px;
+  text-align: right;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.news-note .text-error {
+  display: inline;
+}
+
+.news-delta {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 640px) {
+  .news-line {
+    grid-template-columns: 40px 20px minmax(0, 1fr);
+    gap: 4px 10px;
+  }
+
+  .news-note {
+    grid-column: 3;
+    text-align: left;
+  }
+}

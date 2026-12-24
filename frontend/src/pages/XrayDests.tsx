@@ -4,12 +4,12 @@ import { api } from '../lib/api'
 import { count, dateTime, flagOf, fmtNum, relTime } from '../lib/format'
 import { useAsync, useDebounced, useInterval } from '../lib/hooks'
 import type { AddrInfo, DestDetail, DestPart, DestReport, DestRow } from '../lib/types'
-import { Button, CopyButton, Loading, Notice, Pager, SearchBox, Segmented, Select } from '../ui/core'
+import { Button, CopyButton, Loading, Notice, SearchBox, Segmented, Select } from '../ui/core'
+import { Pager, usePages } from '../ui/pager'
 import { RuMark } from './XrayRussian'
 
 export type DestKind = 'site' | 'ip' | 'net'
 
-const PAGE = 100
 const NAMES: [string, string, string] = ['поддомен', 'поддомена', 'поддоменов']
 const ADDRS: [string, string, string] = ['адрес', 'адреса', 'адресов']
 const USERS: [string, string, string] = ['клиент', 'клиента', 'клиентов']
@@ -53,6 +53,7 @@ export function Dests({
   nodeName,
   onUser,
   onHost,
+  onIP,
 }: {
   /** The query string of the page's filters. */
   filter: string
@@ -63,19 +64,18 @@ export function Dests({
   nodeName: (id: string) => string
   onUser: (u: string) => void
   onHost: (h: string) => void
+  onIP: (ip: string) => void
 }) {
   const [text, setText] = useState('')
   const [sort, setSort] = useState('conns')
-  const [page, setPage] = useState(0)
   const [open, setOpen] = useState('')
   // the address looked up last stays marked: easy to find on the way back
   const [looked, setLooked] = useState('')
   const q = useDebounced(text.trim(), 300)
-  useEffect(() => {
-    setPage(0)
-    setOpen('')
-  }, [filter, kind, q, sort])
-  const qs = `${filter}&kind=${kind}&sort=${sort}&page=${page}${q ? `&q=${encodeURIComponent(q)}` : ''}`
+  useEffect(() => setOpen(''), [filter, kind, q, sort])
+  const list = `${filter}&kind=${kind}&sort=${sort}${q ? `&q=${encodeURIComponent(q)}` : ''}`
+  const at = usePages('dests', list)
+  const qs = `${list}&page=${at.page}&size=${at.size}`
   const res = useAsync(() => api.get<{ report: DestReport; owners: boolean }>(`xray/dests?${qs}`), [qs])
   useInterval(() => void res.reload(), 60_000)
   const r = res.data?.report
@@ -131,7 +131,7 @@ export function Dests({
       )}
       {!r ? (
         !res.error && <Loading />
-      ) : r.rows.length === 0 ? (
+      ) : r.total === 0 ? (
         <div className="panel-body small muted">{q ? 'Ничего не нашлось.' : empty}</div>
       ) : (
         <>
@@ -183,11 +183,11 @@ export function Dests({
                     {relTime(d.last)}
                   </span>
                 </div>
-                {open === d.key && <Detail d={d} kind={kind} filter={filter} nodeName={nodeName} onUser={onUser} onHost={onHost} />}
+                {open === d.key && <Detail d={d} kind={kind} filter={filter} nodeName={nodeName} onUser={onUser} onHost={onHost} onIP={onIP} />}
               </Fragment>
             ))}
           </div>
-          <Pager page={page} size={PAGE} total={r.total} onPage={setPage} />
+          <Pager at={at} total={r.total} />
         </>
       )}
     </section>
@@ -281,6 +281,7 @@ function Detail({
   nodeName,
   onUser,
   onHost,
+  onIP,
 }: {
   d: DestRow
   kind: DestKind
@@ -288,6 +289,7 @@ function Detail({
   nodeName: (id: string) => string
   onUser: (u: string) => void
   onHost: (h: string) => void
+  onIP: (ip: string) => void
 }) {
   const res = useAsync(() => api.get<DestDetail>(`xray/dest?${filter}&kind=${kind}&key=${encodeURIComponent(d.key)}`), [filter, kind, d.key])
   const x = res.data
@@ -327,7 +329,7 @@ function Detail({
               onPick={onHost}
             />
           )}
-          <Parts title={count(d.users, USERS)} rows={x.userList} more={x.moreUsers} total={d.conns} hint="Показать только этого клиента" onPick={onUser} />
+          <Who title={count(d.users, USERS)} rows={x.userList} more={x.moreUsers} total={d.conns} onUser={onUser} onIP={onIP} />
         </div>
       )}
       {kind !== 'net' && (
@@ -382,6 +384,60 @@ function Parts({
             </span>
           </div>
         ))}
+        {more > 0 && <p className="small muted">И ещё {fmtNum(more)}, найти их можно поиском.</p>}
+      </div>
+    </div>
+  )
+}
+
+const FEW = 3
+
+/** The clients of a destination, each with the addresses it went there from. */
+function Who({ title, rows, more = 0, total, onUser, onIP }: { title: string; rows: DestPart[]; more?: number; total: number; onUser: (u: string) => void; onIP: (ip: string) => void }) {
+  const [all, setAll] = useState<Set<string>>(() => new Set())
+  return (
+    <div className="dest-parts">
+      <h3>{title} и с каких адресов они шли сюда</h3>
+      <div className="dest-scroll">
+        {rows.map((p) => {
+          const addrs = p.addrs || []
+          const few = all.has(p.name) ? addrs : addrs.slice(0, FEW)
+          return (
+            <div key={p.name} className="dest-part dest-who">
+              {p.name ? (
+                <button type="button" className="link-btn mono truncate" title="Показать только этого клиента" onClick={() => onUser(p.name)}>
+                  {p.name}
+                </button>
+              ) : (
+                <span className="muted">без ID</span>
+              )}
+              <span className="who-ips">
+                {few.map((a) => (
+                  <button key={a.ip} type="button" className="who-ip mono" title={`Подключений отсюда: ${fmtNum(a.conns)}, последнее ${dateTime(a.last)}. Показать всех с этого адреса`} onClick={() => onIP(a.ip)}>
+                    {a.ip}
+                    {addrs.length > 1 && <small>{fmtNum(a.conns)}</small>}
+                  </button>
+                ))}
+                {addrs.length > few.length && (
+                  <button type="button" className="link-btn small" onClick={() => setAll(new Set(all).add(p.name))}>
+                    ещё {fmtNum(addrs.length - few.length)}
+                  </button>
+                )}
+                {!!p.unsure && (
+                  <span className="muted" title="Агент на ноде старый: он не сообщает, с какого адреса шло подключение. Обновите его">
+                    {addrs.length ? `${fmtNum(p.unsure)} без адреса` : 'адрес неизвестен'}
+                  </span>
+                )}
+              </span>
+              <span className="dest-bar" aria-hidden>
+                <i style={{ width: `${Math.max(1, (p.conns / Math.max(1, total)) * 100)}%` }} />
+              </span>
+              <span className="tnum small" title={`последнее подключение ${dateTime(p.last)}`}>
+                {fmtNum(p.conns)}
+              </span>
+            </div>
+          )
+        })}
         {more > 0 && <p className="small muted">И ещё {fmtNum(more)}, найти их можно поиском.</p>}
       </div>
     </div>

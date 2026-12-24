@@ -257,18 +257,43 @@ func TestXrayAndCrowdSecFromNode(t *testing.T) {
 	if r.StatusCode != 200 {
 		t.Fatalf("sync: %s", b)
 	}
-	if _, b := e.do("GET", "/api/xray?range=hour&host=x.com", nil, nil); !strings.Contains(string(b), `"user":"101"`) || !strings.Contains(string(b), `"conns":3`) {
+	if _, b := e.do("GET", "/api/xray?range=hour&host=x.com", nil, nil); !strings.Contains(string(b), `"users":1`) || !strings.Contains(string(b), `"conns":3`) {
 		t.Fatalf("xray: %s", b)
 	}
-	if _, b := e.do("GET", "/api/xray/errors", nil, nil); !strings.Contains(string(b), "boom") {
-		t.Fatalf("errors: %s", b)
+	for q, want := range map[string]string{"": `"total":1`, "&q=10": `"ip":"1.2.3.4"`, "&q=1.2.": `"user":"101"`, "&q=9": `"rows":[],"total":0`, "&page=1&size=10": `"rows":[],"total":1`} {
+		if _, b := e.do("GET", "/api/xray/clients?range=hour&host=x.com"+q, nil, nil); !strings.Contains(string(b), want) {
+			t.Fatalf("clients %q: %s", q, b)
+		}
+	}
+	if _, b := e.do("GET", "/api/xray/rejects?range=hour", nil, nil); !strings.Contains(string(b), `"total":0`) {
+		t.Fatalf("rejects: %s", b)
+	}
+	for q, want := range map[string]string{"": "boom", "?q=BOOM&level=error": `"total":1`, "?level=warning": `"rows":[],"total":0`} {
+		if _, b := e.do("GET", "/api/xray/errors"+q, nil, nil); !strings.Contains(string(b), want) {
+			t.Fatalf("errors %q: %s", q, b)
+		}
 	}
 	if _, b := e.do("GET", "/api/security/decisions", nil, nil); !strings.Contains(string(b), `"active":1`) || !strings.Contains(string(b), "ssh-bf") {
 		t.Fatalf("decisions: %s", b)
 	}
+	if _, b := e.do("GET", "/api/attention", nil, nil); strings.Contains(string(b), "clientban") {
+		t.Fatalf("a stranger's ban is no news: %s", b)
+	}
+	// the address of a client banned by both CrowdSec and nftables
+	e.agentDo(nodeproto.PathSync, de.Token, nodeproto.SyncRequest{
+		CrowdSec: []nodeproto.Decision{{ID: 7, Value: "6.6.6.6", Scope: "Ip", Type: "ban", Until: now.Add(time.Hour)}, {ID: 8, Value: "1.2.3.4", Scope: "Ip", Type: "ban", Scenario: "crowdsecurity/ssh-bf", Until: now.Add(time.Hour)}},
+		Guard:    &nodeproto.GuardReport{Full: true, Entries: []nodeproto.GuardEntry{{Kind: nodeproto.GuardBan, IP: "1.2.3.4", First: now, Until: now.Add(time.Hour)}}},
+	})
+	if _, b := e.do("GET", "/api/security/decisions?clients=1", nil, nil); !strings.Contains(string(b), `"clients":2`) || !strings.Contains(string(b), `"client":{"user":"101"`) || strings.Contains(string(b), "6.6.6.6") {
+		t.Fatalf("banned clients: %s", b)
+	}
+	if _, b := e.do("GET", "/api/attention", nil, nil); strings.Count(string(b), `"kind":"clientban"`) != 1 || strings.Count(string(b), `"ip":"1.2.3.4"`) != 1 {
+		t.Fatalf("attention: %s", b)
+	}
+	e.agentDo(nodeproto.PathSync, de.Token, nodeproto.SyncRequest{Guard: &nodeproto.GuardReport{Full: true}})
 	// the ban is lifted: an empty list
 	e.agentDo(nodeproto.PathSync, de.Token, nodeproto.SyncRequest{CrowdSecEmpty: true})
-	if _, b := e.do("GET", "/api/security/decisions?range=day", nil, nil); !strings.Contains(string(b), `"active":0`) || !strings.Contains(string(b), `"total":1`) {
+	if _, b := e.do("GET", "/api/security/decisions?range=day", nil, nil); !strings.Contains(string(b), `"active":0`) || !strings.Contains(string(b), `"total":3`) {
 		t.Fatalf("after unban: %s", b)
 	}
 	if r, _ := e.do("GET", "/api/xray?node=bad", nil, nil); r.StatusCode != 400 {
@@ -299,7 +324,9 @@ func TestRussianDestinations(t *testing.T) {
 	_, b = e.do("GET", "/api/xray/dests?range=hour&kind=site&ru=1", nil, nil)
 	has("filter", b, `"total":1`, `"ruConns":4`)
 	_, b = e.do("GET", "/api/xray?range=hour&ru=1", nil, nil)
-	has("report", b, `"conns":4`, `"ru":4`)
+	has("report", b, `"conns":4`)
+	_, b = e.do("GET", "/api/xray/clients?range=hour&ru=1", nil, nil)
+	has("clients", b, `"conns":4`, `"ru":4`)
 	_, b = e.do("GET", "/api/xray/dests?range=hour&kind=site&block=1", nil, nil)
 	has("blocked", b, `"total":1`, `"key":"ads.test"`, `"outs":["BLOCK"]`)
 	_, b = e.do("GET", "/api/xray?range=hour&block=1", nil, nil)
@@ -737,8 +764,21 @@ func TestProtectionToNode(t *testing.T) {
 	json.Unmarshal(b, &page)
 	settings := page.Settings
 	settings["local"] = []string{"45.1.2.0/24"}
+	// the whole page at once; a node that cannot have it stops everything
+	settings["nodes"] = map[string]bool{obs.NodeID: true}
+	settings["lists"] = []map[string]any{{"id": "gov", "enabled": false}}
+	if r, _ := e.do("PUT", "/api/guard/settings", settings, nil); r.StatusCode != 400 {
+		t.Fatalf("observe node protected from the page: %d", r.StatusCode)
+	}
+	if _, b := e.do("GET", "/api/guard", nil, nil); strings.Contains(string(b), "45.1.2.0/24") || strings.Count(string(b), `"enabled":true`) != 5 {
+		t.Fatalf("half of a wrong form was saved: %.600s", b)
+	}
+	settings["nodes"] = map[string]bool{de.NodeID: true}
 	if r, b := e.do("PUT", "/api/guard/settings", settings, nil); r.StatusCode != 200 {
 		t.Fatalf("settings: %s", b)
+	}
+	if _, b := e.do("GET", "/api/guard", nil, nil); strings.Count(string(b), `"enabled":true`) != 4 || !strings.Contains(string(b), `"protect":true`) {
+		t.Fatalf("saved: %.600s", b)
 	}
 	if r, b := e.do("PUT", "/api/nodes/"+de.NodeID+"/protect", map[string]bool{"on": true}, nil); r.StatusCode != 200 || !strings.Contains(string(b), `"protect":true`) {
 		t.Fatalf("protect: %s", b)

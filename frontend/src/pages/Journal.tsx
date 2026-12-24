@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { IconTrash } from '@tabler/icons-react'
 import { api, errorText } from '../lib/api'
@@ -6,6 +6,7 @@ import { CHECKS, DOWNLOADS, count, dateTime, describeAgent, fmtBytes, fmtNum, re
 import { useAsync, useDebounced, useTitle } from '../lib/hooks'
 import type { DownloadHit, DownloadJournal, DownloadOutcome } from '../lib/types'
 import { Button, Loading, Notice, SearchBox, Segmented } from '../ui/core'
+import { Pager, usePages } from '../ui/pager'
 import { useOverlay } from '../ui/overlay'
 import { NetworkCard, OwnerLine, useIPInfo } from '../ui/ipinfo'
 import type { IPInfo } from '../lib/types'
@@ -13,7 +14,6 @@ import type { IPInfo } from '../lib/types'
 type View = 'clients' | 'recent'
 type OutcomeFilter = '' | 'ok' | 'not-modified' | 'failed'
 
-const PAGE = 50
 const FAILED: [string, string, string] = ['не прошёл', 'не прошли', 'не прошли']
 
 const OUTCOME: Record<DownloadOutcome, { label: string; cls: string; hint: string }> = {
@@ -73,14 +73,13 @@ export function Journal() {
   const [q, setQ] = useState('')
   const dq = useDebounced(q.trim())
   const [outcome, setOutcome] = useState<OutcomeFilter>('')
-  const [offset, setOffset] = useState(0)
-  useEffect(() => setOffset(0), [view, dq, outcome])
+  const pages = usePages('journal', `${view} ${dq} ${outcome}`)
   const journal = useAsync(
     () =>
       api.get<DownloadJournal>(
-        `downloads?view=${view}&q=${encodeURIComponent(dq)}&outcome=${outcome}&offset=${offset}&limit=${PAGE}`,
+        `downloads?view=${view}&q=${encodeURIComponent(dq)}&outcome=${outcome}&offset=${pages.offset}&limit=${pages.size}`,
       ),
-    [view, dq, outcome, offset],
+    [view, dq, outcome, pages.offset, pages.size],
   )
   const ref = useRef<HTMLElement>(null)
   // Who owns the addresses on this page: a lookup per page, on the server.
@@ -287,22 +286,7 @@ export function Journal() {
               </div>
             )}
             <div className="panel-foot journal-foot">
-              {d.total > PAGE && (
-                <div className="pager journal-pager">
-                  <span>
-                    {fmtNum(offset + 1)}–{fmtNum(Math.min(offset + PAGE, d.total))} из {fmtNum(d.total)}
-                    {view === 'clients' ? ' клиентов' : ' запросов'}
-                  </span>
-                  <div className="row-flex">
-                    <Button size="sm" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - PAGE))}>
-                      Назад
-                    </Button>
-                    <Button size="sm" disabled={offset + PAGE >= d.total} onClick={() => setOffset(offset + PAGE)}>
-                      Дальше
-                    </Button>
-                  </div>
-                </div>
-              )}
+              <Pager at={pages} total={d.total} />
               <p className="small muted">
                 Журнал хранит последние {fmtNum(t.keep)} запросов. Всего за это время {count(t.downloads, DOWNLOADS)}, {count(t.checks, CHECKS)}
                 {t.failed > 0 && ` и ${fmtNum(t.failed)} ${t.failed % 10 === 1 && t.failed % 100 !== 11 ? FAILED[0] : FAILED[1]}`}.

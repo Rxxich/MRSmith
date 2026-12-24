@@ -51,15 +51,12 @@ export function Login() {
   return (
     <div className="login">
       <form className="login-card" onSubmit={submit}>
-        <div className="temper" aria-hidden />
-        <div className="login-body">
-          <div className="login-mark">
-            <AnvilMark size={38} />
-            <h1>
-              MR<span>S</span>mith
-            </h1>
-          </div>
-          <p className="login-lead">Наборы правил для mihomo: сборка, конвертация и хранение файлов.</p>
+        <div className="login-mark">
+          <AnvilMark size={40} />
+          <h1>MRSmith</h1>
+          <p className="login-lead">{needCode ? 'Остался код из приложения' : 'Войдите, чтобы управлять нодами и правилами'}</p>
+        </div>
+        <div className="login-fields">
           {error && <Notice tone="error">{error}</Notice>}
           {needCode ? (
             <>

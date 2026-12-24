@@ -21,7 +21,7 @@ const ROOT_LOGIN: Record<string, string> = {
 const publicIP = (n: NodeView) => n.info.addrs?.[0] || n.ip
 
 /** Server tuning as in remnanode-tools: optimization, SSH, security updates. */
-export function SystemPanel({ node, jobs }: { node: NodeView; jobs: NodeJobs }) {
+export function SystemPanel({ node, jobs, only }: { node: NodeView; jobs: NodeJobs; /** One block of it, where the rest is beside the point. */ only?: 'memory' | 'optimize' }) {
   const { confirm } = useOverlay()
   const sys = node.info.system
   const manage = node.info.mode === 'manage'
@@ -77,60 +77,66 @@ export function SystemPanel({ node, jobs }: { node: NodeView; jobs: NodeJobs }) 
     <section className="panel">
       <div className="panel-head">
         <div>
-          <h2>Система</h2>
-          <p>Оптимизация сети, IPv6, SSH и обновления</p>
+          <h2>{only === 'memory' ? 'Память и очистка' : only ? 'Оптимизация' : 'Система'}</h2>
+          {!only && <p>Оптимизация сети, IPv6, SSH и обновления</p>}
         </div>
       </div>
       {!sys ? (
         <div className="panel-body small muted">Агент этой версии не сообщает о настройках сервера: обновите его.</div>
       ) : (
         <div className="dns-list">
-          {sys.memory && (
+          {sys.memory && only !== 'optimize' && (
             <MemoryRow mem={sys.memory} untuned={!!sys.crowdsecUntuned}>
               <Button size="sm" icon={<IconBrush size={15} />} disabled={!can} onClick={() => setCleanup(true)}>
                 Очистка
               </Button>
             </MemoryRow>
           )}
-          <OptimizeRow sys={sys}>
-            <Button size="sm" icon={<IconAdjustmentsHorizontal size={15} />} disabled={!can || sys.optForeign} onClick={() => setOptimize(true)}>
-              {sys.optimized ? 'Применить заново' : 'Оптимизировать'}
-            </Button>
-            {sys.optimized && (
-              <Button size="sm" variant="ghost" icon={<IconArrowBackUp size={15} />} disabled={!can} onClick={rollbackOpt}>
-                Откатить
+          {only !== 'memory' && (
+            <OptimizeRow sys={sys}>
+              <Button size="sm" icon={<IconAdjustmentsHorizontal size={15} />} disabled={!can || sys.optForeign} onClick={() => setOptimize(true)}>
+                {sys.optimized ? 'Применить заново' : 'Оптимизировать'}
               </Button>
-            )}
-          </OptimizeRow>
-          <IPv6Row v6={sys.ipv6} disabled={!can} onSwitch={ipv6} />
-          <SSHRow ssh={sys.ssh}>
-            <Button
-              size="sm"
-              icon={<IconKey size={15} />}
-              disabled={!can || !sys.ssh || sys.ssh.foreign || sys.ssh.noInclude}
-              onClick={() => setSSH(true)}
-            >
-              Настроить
-            </Button>
-            {sys.ssh?.hardened && (
-              <Button size="sm" variant="ghost" icon={<IconArrowBackUp size={15} />} disabled={!can} onClick={rollbackSSH}>
-                Убрать
-              </Button>
-            )}
-          </SSHRow>
-          {sys.ssh && (sys.ssh.managedPorts?.length ?? 0) > 1 && <ClosePorts ssh={sys.ssh} ip={publicIP(node)} disabled={!can} jobs={jobs} />}
-          <UpdatesRow sys={sys} node={node}>
-            {sys.updates !== 'agent' && (
-              <Button size="sm" icon={<IconRefreshAlert size={15} />} disabled={!can} onClick={() => updates(false)}>
-                {sys.updates === 'os' ? 'Исключить Docker' : 'Включить'}
-              </Button>
-            )}
-            {sys.updates && (
-              <Button size="sm" variant="ghost" disabled={!can} onClick={() => updates(true)}>
-                Выключить
-              </Button>
-            )}
-          </UpdatesRow>
+              {sys.optimized && (
+                <Button size="sm" variant="ghost" icon={<IconArrowBackUp size={15} />} disabled={!can} onClick={rollbackOpt}>
+                  Откатить
+                </Button>
+              )}
+            </OptimizeRow>
+          )}
+          {!only && (
+            <>
+              <IPv6Row v6={sys.ipv6} disabled={!can} onSwitch={ipv6} />
+              <SSHRow ssh={sys.ssh}>
+                <Button
+                  size="sm"
+                  icon={<IconKey size={15} />}
+                  disabled={!can || !sys.ssh || sys.ssh.foreign || sys.ssh.noInclude}
+                  onClick={() => setSSH(true)}
+                >
+                  Настроить
+                </Button>
+                {sys.ssh?.hardened && (
+                  <Button size="sm" variant="ghost" icon={<IconArrowBackUp size={15} />} disabled={!can} onClick={rollbackSSH}>
+                    Убрать
+                  </Button>
+                )}
+              </SSHRow>
+              {sys.ssh && (sys.ssh.managedPorts?.length ?? 0) > 1 && <ClosePorts ssh={sys.ssh} ip={publicIP(node)} disabled={!can} jobs={jobs} />}
+              <UpdatesRow sys={sys} node={node}>
+                {sys.updates !== 'agent' && (
+                  <Button size="sm" icon={<IconRefreshAlert size={15} />} disabled={!can} onClick={() => updates(false)}>
+                    {sys.updates === 'os' ? 'Исключить Docker' : 'Включить'}
+                  </Button>
+                )}
+                {sys.updates && (
+                  <Button size="sm" variant="ghost" disabled={!can} onClick={() => updates(true)}>
+                    Выключить
+                  </Button>
+                )}
+              </UpdatesRow>
+            </>
+          )}
         </div>
       )}
       {shown && (
@@ -357,7 +363,7 @@ function CleanupDialog({ node, jobs, onClose }: { node: NodeView; jobs: NodeJobs
       }
     >
       <div className="stack">
-        <dl className="facts facts-left">
+        <dl className="facts">
           <dt>Пакеты</dt>
           <dd>скачанные установщики apt (apt-get clean)</dd>
           <dt>Журнал</dt>
@@ -532,7 +538,7 @@ function OptimizeDialog({
           {sys.container && (
             <Notice tone="warn">Контейнер ({sys.virt}): ядро общее с хостом, часть параметров не применится — панель покажет какие.</Notice>
           )}
-          <dl className="facts facts-left">
+          <dl className="facts">
             {planFacts(p).map(([k, v]) => (
               <div key={k} className="contents">
                 <dt>{k}</dt>
@@ -613,7 +619,7 @@ function SSHDialog({ open, node, ssh, jobs, onClose }: { open: boolean; node: No
       }
     >
       <div className="stack">
-        <dl className="facts facts-left">
+        <dl className="facts">
           <dt>LoginGraceTime</dt>
           <dd>30 с на вход (по умолчанию 120)</dd>
           <dt>MaxStartups</dt>

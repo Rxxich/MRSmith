@@ -9,7 +9,7 @@ import { JobCard, type NodeJobs } from './NodeRemnanode'
 const ADDRS: [string, string, string] = ['адрес', 'адреса', 'адресов']
 const SCOPE = { ssh: 'только SSH', all: 'все порты' }
 
-const isInstalled = (cs?: CrowdSecStatus) => !!cs && (!!cs.installed || cs.ready)
+export const isInstalled = (cs?: CrowdSecStatus) => !!cs && (!!cs.installed || cs.ready)
 
 /** CrowdSec on a node in a few words. */
 export function crowdsecLine(cs?: CrowdSecStatus): { tone: 'ok' | 'warn' | 'error' | 'muted'; text: string } {
@@ -70,7 +70,7 @@ function Facts({ cs, tone, text }: { cs: CrowdSecStatus; tone: string; text: str
         <Notice tone="error">Служба crowdsec-firewall-bouncer не работает: баны записываются, но не применяются. Нажмите «Настроить» и примените заново.</Notice>
       )}
       {cs.note && !cs.ready && !cs.settling && <Notice tone="warn">Агент не читает CrowdSec: {cs.note}</Notice>}
-      <dl className="facts facts-left csec-facts">
+      <dl className="facts csec-facts">
         <dt>Блокирует</dt>
         <dd className={`pt-${tone}`}>
           {text}
@@ -183,8 +183,8 @@ function SetupDialog({ open, onClose, node, jobs }: { open: boolean; onClose: ()
           />
           <p className="small muted">
             {scope === 'ssh'
-              ? 'Советуем для ноды с клиентами: мобильные операторы держат тысячи людей за одним адресом, и бан на всех портах отключил бы их всех. HTTP-флуд и баны, поставленные вручную, всё равно закрывают все порты.'
-              : 'Строже: адрес из бана или списка не откроет ничего, но под бан могут попасть клиенты за общим адресом оператора.'}
+              ? 'Для нод с клиентами: бан адреса оператора не отключит всех, кто за ним сидит. HTTP-флуд и ручные баны закрывают все порты.'
+              : 'Строже: адрес не откроет ничего. Но под бан могут попасть клиенты за общим адресом оператора.'}
             {now && scope !== now && ` Сейчас: ${SCOPE[now]}.`}
           </p>
         </div>

@@ -1,5 +1,6 @@
 import { type ReactNode, createContext, useCallback, useContext, useEffect, useState } from 'react'
 import { api, setCsrf, setUnauthorizedHandler } from '../lib/api'
+import { forgetShared } from '../lib/live'
 import type { Me } from '../lib/types'
 
 interface AuthState {
@@ -18,6 +19,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const accept = useCallback((m: Me | null) => {
     setCsrf(m?.csrf || '')
+    if (!m) forgetShared()
     setMe(m)
   }, [])
 

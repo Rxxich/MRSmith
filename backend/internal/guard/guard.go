@@ -59,8 +59,6 @@ var presets = []List{
 		URLs: []string{"https://raw.githubusercontent.com/shadow-netlab/traffic-guard-lists/refs/heads/main/public/government_networks.list"}},
 	{ID: "skipa", Name: "СКИПА (shadow-netlab)", Group: GroupKey, Enabled: true,
 		URLs: []string{"https://raw.githubusercontent.com/shadow-netlab/traffic-guard-lists/refs/heads/main/public/skipa.list"}},
-	{ID: "cyberok", Name: "СКИПА CyberOK (tread-lightly)", Group: GroupKey, Enabled: true,
-		URLs: []string{"https://raw.githubusercontent.com/tread-lightly/CyberOK_Skipa_ips/main/lists/skipa_cidr.txt"}},
 	{ID: "antiscan", Name: "Сканеры (shadow-netlab)", Group: GroupReputation, Enabled: true,
 		URLs: []string{"https://raw.githubusercontent.com/shadow-netlab/traffic-guard-lists/refs/heads/main/public/antiscanner.list"}},
 	{ID: "spamhaus", Name: "Spamhaus DROP", Group: GroupReputation, Enabled: true,
@@ -70,6 +68,9 @@ var presets = []List{
 	{ID: "firehol", Name: "FireHOL Level 1", Group: GroupReputation, Enabled: false,
 		URLs: []string{"https://iplists.firehol.org/files/firehol_level1.netset"}},
 }
+
+// retired were presets once; "cyberok" had the same addresses as "skipa".
+var retired = []string{"cyberok"}
 
 // LocalID is the list of the owner's own addresses.
 const LocalID = "local"
@@ -122,7 +123,11 @@ func New(db *store.DB, f *fetch.Client, dir string, log *slog.Logger) (*Service,
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	return &Service{db: db, fetch: f, dir: dir, log: log, now: time.Now, wake: make(chan struct{}, 1)}, nil
+	s := &Service{db: db, fetch: f, dir: dir, log: log, now: time.Now, wake: make(chan struct{}, 1)}
+	for _, id := range retired {
+		_ = os.Remove(s.file(id))
+	}
+	return s, nil
 }
 
 func (s *Service) Settings() Settings {
@@ -162,7 +167,46 @@ func cleanNets(in []string, what string, max int) ([]string, error) {
 	return out, nil
 }
 
-func (s *Service) SetSettings(in Settings) (Settings, error) {
+// Save sets the profile and, unless nil, the lists: presets are switched on
+// and off, the owner's lists become those given. Nothing is saved when
+// something is wrong.
+func (s *Service) Save(in Settings, lists []ListInput) (Settings, error) {
+	st, err := cleanSettings(in)
+	if err != nil {
+		return Settings{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if lists != nil {
+		all, err := s.Lists()
+		if err != nil {
+			return Settings{}, err
+		}
+		next, err := applyLists(all, lists)
+		if err != nil {
+			return Settings{}, err
+		}
+		if err := s.saveLists(next); err != nil {
+			return Settings{}, err
+		}
+		for _, l := range all {
+			if !slices.ContainsFunc(next, func(n List) bool { return n.ID == l.ID }) {
+				_ = os.Remove(s.file(l.ID))
+			}
+		}
+	}
+	if err := s.db.Put(store.Meta, settingsKey, st); err != nil {
+		return Settings{}, err
+	}
+	// The local list is built from the settings at once.
+	if err := s.buildLocal(st.Local); err != nil {
+		return Settings{}, err
+	}
+	s.Wake()
+	return st, nil
+}
+
+func cleanSettings(in Settings) (Settings, error) {
 	var feats []string
 	for _, f := range in.Features {
 		if slices.Contains(nodeproto.GuardFeatures, f) && !slices.Contains(feats, f) {
@@ -198,13 +242,6 @@ func (s *Service) SetSettings(in Settings) (Settings, error) {
 	if st.Exclude, err = cleanNets(in.Exclude, "исключения", 5000); err != nil {
 		return Settings{}, err
 	}
-	if err := s.db.Put(store.Meta, settingsKey, st); err != nil {
-		return Settings{}, err
-	}
-	// The local list is built from the settings at once.
-	if err := s.buildLocal(st.Local); err != nil {
-		return Settings{}, err
-	}
 	return st, nil
 }
 
@@ -236,7 +273,7 @@ func (s *Service) Lists() ([]List, error) {
 
 func (s *Service) saveLists(list []List) error { return s.db.Put(store.Meta, listsKey, list) }
 
-// ListInput adds or changes a list; presets only switch on and off.
+// ListInput is a list as the owner wants it; presets only switch on and off.
 type ListInput struct {
 	ID      string   `json:"id"`
 	Name    string   `json:"name"`
@@ -263,68 +300,51 @@ func cleanURLs(in []string) ([]string, error) {
 	return out, nil
 }
 
-// SetList adds a list of the owner's, or changes one.
-func (s *Service) SetList(in ListInput) (*List, error) {
-	in.ID = strings.ToLower(strings.TrimSpace(in.ID))
-	if !nodeproto.ListIDRe.MatchString(in.ID) || in.ID == LocalID {
-		return nil, apperr.Bad("код списка: латиница и цифры, до 10 знаков (не local)")
+// applyLists makes the lists what the owner wants: a preset not told about
+// stays as it is, an own list not told about goes.
+func applyLists(all []List, in []ListInput) ([]List, error) {
+	out := []List{}
+	for _, l := range all {
+		if l.Builtin {
+			out = append(out, l)
+		}
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	all, err := s.Lists()
-	if err != nil {
-		return nil, err
-	}
-	i := slices.IndexFunc(all, func(l List) bool { return l.ID == in.ID })
-	if i >= 0 && all[i].Builtin {
-		all[i].Enabled = in.Enabled
-	} else {
-		name := strings.TrimSpace(in.Name)
+	seen := map[string]bool{}
+	for _, x := range in {
+		id := strings.ToLower(strings.TrimSpace(x.ID))
+		if !nodeproto.ListIDRe.MatchString(id) || id == LocalID || slices.Contains(retired, id) {
+			return nil, apperr.Bad("код списка %q: латиница и цифры, до 10 знаков (не local)", id)
+		}
+		if seen[id] {
+			return nil, apperr.Bad("два списка с кодом %q", id)
+		}
+		seen[id] = true
+		if i := slices.IndexFunc(out, func(l List) bool { return l.Builtin && l.ID == id }); i >= 0 {
+			out[i].Enabled = x.Enabled
+			continue
+		}
+		name := strings.TrimSpace(x.Name)
 		if name == "" || len([]rune(name)) > 80 {
 			return nil, apperr.Bad("введите название списка")
 		}
-		urls, err := cleanURLs(in.URLs)
+		urls, err := cleanURLs(x.URLs)
 		if err != nil {
 			return nil, err
 		}
-		if i < 0 {
-			if len(all) >= maxLists {
-				return nil, apperr.Bad("слишком много списков")
+		l := List{ID: id, Group: GroupOwn}
+		if i := slices.IndexFunc(all, func(l List) bool { return l.ID == id }); i >= 0 {
+			l = all[i]
+			if !slices.Equal(l.URLs, urls) {
+				l.Updated, l.Status = time.Time{}, "" // to download anew
 			}
-			all = append(all, List{ID: in.ID, Group: GroupOwn})
-			i = len(all) - 1
 		}
-		changed := !slices.Equal(all[i].URLs, urls)
-		all[i].Name, all[i].URLs, all[i].Enabled = name, urls, in.Enabled
-		if changed {
-			all[i].Updated, all[i].Status = time.Time{}, ""
-		}
+		l.Name, l.URLs, l.Enabled = name, urls, x.Enabled
+		out = append(out, l)
 	}
-	if err := s.saveLists(all); err != nil {
-		return nil, err
+	if len(out) > maxLists {
+		return nil, apperr.Bad("слишком много списков")
 	}
-	s.Wake()
-	l := all[i]
-	return &l, nil
-}
-
-func (s *Service) DeleteList(id string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	all, err := s.Lists()
-	if err != nil {
-		return err
-	}
-	i := slices.IndexFunc(all, func(l List) bool { return l.ID == id })
-	if i < 0 {
-		return apperr.NotFound("список не найден")
-	}
-	if all[i].Builtin {
-		return apperr.Bad("встроенный список можно только выключить")
-	}
-	all = slices.Delete(all, i, i+1)
-	_ = os.Remove(s.file(id))
-	return s.saveLists(all)
+	return out, nil
 }
 
 func (s *Service) file(id string) string { return filepath.Join(s.dir, id+".json") }

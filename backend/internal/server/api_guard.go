@@ -112,44 +112,37 @@ func (s *Server) handleGuardSettings(w http.ResponseWriter, r *http.Request) err
 	if err := s.guardOn(); err != nil {
 		return err
 	}
-	var in guard.Settings
+	// Lists and nodes left out stay as they are.
+	var in struct {
+		guard.Settings
+		Lists []guard.ListInput `json:"lists"`
+		Nodes map[string]bool   `json:"nodes"`
+	}
 	if err := decodeJSON(w, r, &in, 1<<20); err != nil {
 		return err
 	}
-	st, err := s.guard.SetSettings(in)
+	for id, on := range in.Nodes {
+		v, err := s.nodes.Get(id)
+		if err != nil {
+			return err
+		}
+		if on && v.Info.Mode != nodeproto.ModeManage {
+			return apperr.Bad("%s: агент в режиме «только наблюдать», защиту ставить нельзя", v.Name)
+		}
+	}
+	st, err := s.guard.Save(in.Settings, in.Lists)
 	if err != nil {
 		return err
+	}
+	for id, on := range in.Nodes {
+		v, err := s.nodes.SetProtect(id, on)
+		if err != nil {
+			return err
+		}
+		s.log.Info("node protection", "node", v.ID, "on", on)
 	}
 	s.log.Info("protection profile saved", "features", st.Features)
 	writeJSON(w, http.StatusOK, st)
-	return nil
-}
-
-func (s *Server) handleGuardList(w http.ResponseWriter, r *http.Request) error {
-	if err := s.guardOn(); err != nil {
-		return err
-	}
-	var in guard.ListInput
-	if err := decodeJSON(w, r, &in, 16<<10); err != nil {
-		return err
-	}
-	in.ID = r.PathValue("id")
-	l, err := s.guard.SetList(in)
-	if err != nil {
-		return err
-	}
-	writeJSON(w, http.StatusOK, l)
-	return nil
-}
-
-func (s *Server) handleDeleteGuardList(w http.ResponseWriter, r *http.Request) error {
-	if err := s.guardOn(); err != nil {
-		return err
-	}
-	if err := s.guard.DeleteList(r.PathValue("id")); err != nil {
-		return err
-	}
-	w.WriteHeader(http.StatusNoContent)
 	return nil
 }
 

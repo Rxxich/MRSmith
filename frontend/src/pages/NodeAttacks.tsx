@@ -1,22 +1,12 @@
 import { Link } from 'react-router-dom'
 import { api } from '../lib/api'
+import { ATTACK_KIND, attackKinds } from '../lib/attacks'
 import { dateTime, fmtBits, fmtCompact } from '../lib/format'
 import { useAsync, useInterval } from '../lib/hooks'
 import type { NodeAttack, NodeView } from '../lib/types'
 import { Notice } from '../ui/core'
 import { fmtSpan } from '../ui/chart'
 
-const KIND: Record<string, { name: string; what: string }> = {
-  syn: { name: 'SYN-флуд', what: 'лавина начатых и брошенных подключений; ядро отвечает на них через SYN cookies, клиенты продолжают подключаться' },
-  udp: { name: 'UDP-флуд', what: 'пакеты UDP, которых никто не ждал' },
-  junk: { name: 'мусорные пакеты', what: 'пакеты вне соединений' },
-  icmp: { name: 'ICMP-флуд', what: 'лавина пинга' },
-  conns: { name: 'флуд соединениями', what: 'настоящих подключений намного больше обычного' },
-  http: { name: 'HTTP-флуд', what: 'запросов к nginx ноды намного больше обычного' },
-  blocked: { name: 'поток с заблокированных адресов', what: 'адреса из бана и блок-листов шлют намного больше обычного' },
-  traffic: { name: 'необычно много входящего', what: 'нода получает намного больше, чем отдаёт; так выглядит и большая загрузка на сам сервер' },
-}
-const kinds = (a: NodeAttack) => a.kinds.map((k) => KIND[k]?.name || k).join(', ')
 const pps = (v: number) => `${fmtCompact(v)} пак/с`
 
 /** Attacks on a node, asked again while its page is open. */
@@ -34,12 +24,12 @@ export function AttackBanner({ node }: { node: NodeView }) {
   const guarded = node.protect || !!node.info.guard?.table
   const dropped = Object.values(m?.guard || {}).reduce((x, y) => x + y, 0)
   const measured = !!node.info.system?.probe?.net?.down
-  const what = a.kinds.map((k) => KIND[k]?.what).filter(Boolean).join('; ')
+  const what = a.kinds.map((k) => ATTACK_KIND[k]?.what).filter(Boolean).join('; ')
   return (
     <Notice tone="error">
       <div className="stack-s">
         <span>
-          <b>Похоже на атаку: {kinds(a)}.</b> Идёт {fmtSpan(Math.max(1e3, Date.now() - new Date(a.start).getTime()))}
+          <b>Похоже на атаку: {attackKinds(a)}.</b> Идёт {fmtSpan(Math.max(1e3, Date.now() - new Date(a.start).getTime()))}
           {m && node.online && (
             <>
               , входящий {pps(m.rxPps)} и {fmtBits(m.rxBps)}
@@ -107,7 +97,7 @@ export function AttackList({ attacks, onShow }: { attacks: NodeAttack[]; onShow:
                     </button>
                   </td>
                   <td>
-                    {kinds(a)}
+                    {attackKinds(a)}
                     {a.full && <span className="small pt-warn atk-full">канал был забит</span>}
                   </td>
                   <td className="num">{a.end ? fmtSpan(Math.max(1e3, to - from)) : <span className="rep-listed">идёт</span>}</td>

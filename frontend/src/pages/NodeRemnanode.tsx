@@ -16,50 +16,12 @@ import { useMe } from '../app/auth'
 import { api, errorText } from '../lib/api'
 import { dateTime, fmtSince, publicBase, relTime } from '../lib/format'
 import { useAsync, useInterval } from '../lib/hooks'
+import { type JobGroup, jobGroup, jobTitle } from '../lib/jobs'
 import type { InstallOptions, InstallSpec, JobKind, JobStep, NodeJob, NodeView } from '../lib/types'
 import { Button, CopyField, Field, Input, Loading, Notice, Segmented, Select, Switch, Textarea } from '../ui/core'
 import { Modal, useOverlay } from '../ui/overlay'
 import { useListMotion } from '../ui/motion'
 import { JobLogs } from './NodeContainers'
-
-const KIND_TITLE: Record<JobKind, string> = {
-  install: 'Установка Remnanode',
-  restart: 'Перезапуск ноды',
-  update: 'Обновление ноды',
-  logs: 'Логи контейнеров',
-  crowdsec: 'Настройка CrowdSec',
-  optimize: 'Оптимизация сервера',
-  probe: 'Проверка ноды',
-  ssh: 'Настройка SSH',
-  updates: 'Автообновления безопасности',
-  cleanup: 'Очистка сервера',
-  ipv6: 'Включение IPv6',
-  packages: 'Проверка обновлений',
-  agent: 'Обновление агента',
-}
-
-/** The title of a job, with what it was asked to do. */
-export function jobTitle(j: NodeJob): string {
-  if (j.kind === 'optimize' && j.optimize?.rollback) return 'Откат оптимизации'
-  if (j.kind === 'ssh' && j.ssh?.rollback) return 'Откат настроек SSH'
-  if (j.kind === 'updates' && j.updates?.off) return 'Выключение автообновлений'
-  if (j.kind === 'ipv6' && j.ipv6?.off) return 'Выключение IPv6'
-  if (j.kind === 'packages' && j.packages?.names?.length) return `Обновление пакетов: ${j.packages.names.length}`
-  return KIND_TITLE[j.kind] || j.kind
-}
-
-/** Which block of the node page shows a job. */
-export type JobGroup = 'remnanode' | 'protect' | 'system' | 'check' | 'packages' | 'agent'
-export const jobGroup = (k: JobKind): JobGroup =>
-  k === 'agent' || k === 'packages'
-    ? k
-    : k === 'crowdsec'
-      ? 'protect'
-      : k === 'probe'
-        ? 'check'
-        : k === 'optimize' || k === 'ssh' || k === 'updates' || k === 'cleanup' || k === 'ipv6'
-          ? 'system'
-          : 'remnanode'
 
 /** How long a finished job stays on its block: a success briefly, a failure for a day. */
 const SHOW_DONE = 10 * 60e3
@@ -195,7 +157,10 @@ export function RemnanodePanel({ node, jobs }: { node: NodeView; jobs: NodeJobs 
   return (
     <section className="panel">
       <div className="panel-head">
-        <h2>Remnanode</h2>
+        <div>
+          <h2>Remnanode</h2>
+          {!rn?.installed && <p>Нода Remnawave для клиентов. Серверу без неё ничего не нужно</p>}
+        </div>
         <div className="row-flex">
           {rn?.installed && (
             <>
@@ -221,7 +186,7 @@ export function RemnanodePanel({ node, jobs }: { node: NodeView; jobs: NodeJobs 
           )}
           <Button
             size="sm"
-            variant={rn?.installed ? 'ghost' : 'primary'}
+            variant={rn?.installed ? 'ghost' : 'secondary'}
             icon={<IconRocket size={15} />}
             disabled={!manage || !node.online || busy}
             onClick={() => setWizard(true)}
@@ -280,7 +245,7 @@ export function RemnanodePanel({ node, jobs }: { node: NodeView; jobs: NodeJobs 
         ) : (
           <p className="muted small">
             {rn?.note ||
-              'Remnanode на этом сервере не найдена. Агент поставит Docker, nginx с сертификатом из панели и заглушкой, ноду и выбранные дополнения.'}
+              'Здесь она не установлена. Если понадобится, агент поставит Docker, nginx с сертификатом из панели и заглушкой, ноду и выбранные дополнения.'}
           </p>
         )}
         {shown && <JobCard job={shown} onLogs={() => jobs.showLogs(shown)} onHide={() => jobs.hide(shown.id)} />}
@@ -522,7 +487,7 @@ function InstallWizard({ node, open, onClose, onStarted }: { node: NodeView; ope
         <div className="wiz">
           {!o.settings.secretKeySet && (
             <Notice tone="warn">
-              Нет SECRET_KEY: сохраните его в <Link to="/infra/settings">«Настройках нод»</Link> (Remnawave → Ноды → Добавить ноду).
+              Нет SECRET_KEY: сохраните его в <Link to="/settings?tab=nodes">«Настройках»</Link> (Remnawave → Ноды → Добавить ноду).
             </Notice>
           )}
           {rn?.installed && !foreign && (

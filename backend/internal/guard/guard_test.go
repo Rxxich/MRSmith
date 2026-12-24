@@ -69,18 +69,18 @@ func TestSettingsAndSpec(t *testing.T) {
 	}
 	bad := st
 	bad.BanTime = "forever"
-	if _, err := s.SetSettings(bad); err == nil {
+	if _, err := s.Save(bad, nil); err == nil {
 		t.Fatal("bad ban time accepted")
 	}
 	bad = st
 	bad.Whitelist = []string{"1.2.3.4, nonsense"}
-	if _, err := s.SetSettings(bad); err == nil {
+	if _, err := s.Save(bad, nil); err == nil {
 		t.Fatal("bad whitelist accepted")
 	}
 	st.Whitelist = []string{"203.0.113.10\n198.51.100.0/24", "203.0.113.10"}
 	st.Local = []string{"45.0.0.0/24", "10.1.1.1"}
 	st.Features = append(st.Features, nodeproto.FeatConn, "bogus")
-	got, err := s.SetSettings(st)
+	got, err := s.Save(st, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +98,7 @@ func TestSettingsAndSpec(t *testing.T) {
 	}
 	v1 := sp.Version
 	st.BanTime = "7d"
-	s.SetSettings(st)
+	s.Save(st, nil)
 	if sp, _ := s.Spec(); sp.Version == v1 {
 		t.Fatal("version did not change with the settings")
 	}
@@ -117,14 +117,34 @@ func TestListsAndDownloads(t *testing.T) {
 	if len(lists) != len(presets) || !lists[0].Builtin || lists[0].ID != "gov" {
 		t.Fatalf("presets: %+v", lists)
 	}
-	if _, err := s.SetList(ListInput{ID: "gov", Enabled: false}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.SetList(ListInput{ID: "mine", Name: "Мой", URLs: []string{"http://example.com/x"}, Enabled: true}); err == nil {
+	st := s.Settings()
+	st.BanTime = "7d"
+	if _, err := s.Save(st, []ListInput{{ID: "gov"}, {ID: "mine", Name: "Мой", URLs: []string{"http://example.com/x"}, Enabled: true}}); err == nil {
 		t.Fatal("http list accepted")
 	}
-	if err := s.DeleteList("gov"); err == nil {
-		t.Fatal("a preset was deleted")
+	if l, _ := s.Lists(); !l[0].Enabled || s.Settings().BanTime != "1d" {
+		t.Fatal("half of a wrong form was saved")
+	}
+	for _, id := range []string{"local", "cyberok", "два"} {
+		if _, err := s.Save(st, []ListInput{{ID: id, Name: "x", URLs: []string{"https://example.com/x"}}}); err == nil {
+			t.Fatalf("a list %q was accepted", id)
+		}
+	}
+	mineIn := ListInput{ID: "Mine", Name: "Мой", URLs: []string{"https://example.com/x"}, Enabled: true}
+	if _, err := s.Save(st, []ListInput{{ID: "gov"}, mineIn}); err != nil {
+		t.Fatal(err)
+	}
+	if l, _ := s.Lists(); len(l) != len(presets)+1 || l[0].Enabled || !l[1].Enabled || l[len(l)-1].ID != "mine" || l[len(l)-1].Group != GroupOwn {
+		t.Fatalf("saved lists: %+v", l)
+	}
+	if _, err := s.Save(st, []ListInput{mineIn, mineIn}); err == nil {
+		t.Fatal("two lists under one name")
+	}
+	if _, err := s.Save(st, []ListInput{}); err != nil {
+		t.Fatal(err)
+	}
+	if l, _ := s.Lists(); len(l) != len(presets) || l[0].Enabled {
+		t.Fatalf("own list stays, or a preset was touched: %+v", l)
 	}
 
 	// Presets off, one list of ours on the test server (saved directly: tests have no https).
@@ -162,7 +182,7 @@ func TestListsAndDownloads(t *testing.T) {
 	if mine.Status != "fail" || mine.V4 != 100 || !strings.Contains(mine.Error, "сократился") {
 		t.Fatalf("shrunk: %+v", mine)
 	}
-	if err := s.DeleteList("mine"); err != nil {
+	if _, err := s.Save(st, []ListInput{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Body("mine"); err == nil {

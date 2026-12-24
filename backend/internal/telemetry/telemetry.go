@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -165,34 +166,28 @@ type ErrorLine struct {
 	Node string `json:"node"`
 }
 
-// XrayErrors returns the newest error lines, of one node or all.
-func (s *Store) XrayErrors(node string, limit int) ([]ErrorLine, error) {
+// XrayErrors returns the error lines of one node or all, newest first: those
+// with the text and of the level ("": any).
+func (s *Store) XrayErrors(node, text, level string, off, limit int) (Page[ErrorLine], error) {
 	var out []ErrorLine
+	text = strings.ToLower(strings.TrimSpace(text))
 	err := s.db.View(func(tx *bolt.Tx) error {
 		return tx.Bucket(bXrayErr).ForEachBucket(func(name []byte) error {
 			if node != "" && string(name) != node {
 				return nil
 			}
 			c := tx.Bucket(bXrayErr).Bucket(name).Cursor()
-			n := 0
-			for k, v := c.Last(); k != nil && n < limit; k, v = c.Prev() {
+			for k, v := c.Last(); k != nil; k, v = c.Prev() {
 				var l ErrorLine
-				if json.Unmarshal(v, &l) == nil {
+				if json.Unmarshal(v, &l) == nil && (level == "" || l.Level == level) && (text == "" || strings.Contains(strings.ToLower(l.Text), text)) {
 					out = append(out, l)
-					n++
 				}
 			}
 			return nil
 		})
 	})
 	sortLines(out)
-	if len(out) > limit {
-		out = out[:limit]
-	}
-	if out == nil {
-		out = []ErrorLine{}
-	}
-	return out, err
+	return PageOf(out, off, limit), err
 }
 
 // ForgetNode drops what a deleted node reported.

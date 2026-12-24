@@ -1,0 +1,1042 @@
+/* ---- buttons ------------------------------------------------------------ */
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 9px;
+  font: 500 14px/1 var(--ui);
+  cursor: pointer;
+  white-space: nowrap;
+  color: var(--ink);
+  background: transparent;
+  text-decoration: none;
+  transition:
+    background-color 0.14s,
+    color 0.14s,
+    opacity 0.14s,
+    transform var(--quick);
+}
+
+.btn:active:not(:disabled) {
+  transform: scale(0.965);
+  transition-duration: 0.14s, 0.14s, 0.14s, 0.08s;
+}
+
+.btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.btn svg {
+  flex: none;
+}
+
+.btn-primary {
+  background: var(--ink);
+  color: var(--on-accent);
+}
+
+.btn-primary:hover:not(:disabled) {
+  background: #fff;
+}
+
+.btn-secondary {
+  background: var(--fill);
+}
+
+.btn-secondary:hover:not(:disabled) {
+  background: var(--fill-2);
+}
+
+.btn-ghost {
+  color: var(--ink-2);
+}
+
+.btn-ghost:hover:not(:disabled) {
+  background: var(--fill);
+  color: var(--ink);
+}
+
+.btn-danger {
+  color: var(--bad);
+  background: color-mix(in srgb, var(--bad) 13%, transparent);
+}
+
+.btn-danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--bad) 22%, transparent);
+}
+
+.modal-foot .btn-danger {
+  background: var(--bad);
+  color: #2a0805;
+}
+
+.modal-foot .btn-danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--bad) 86%, #fff);
+}
+
+.btn-sm {
+  height: 30px;
+  padding: 0 11px;
+  font-size: 13px;
+  gap: 6px;
+  border-radius: var(--r-s);
+}
+
+.btn-icon {
+  width: 36px;
+  padding: 0;
+}
+
+.btn-sm.btn-icon {
+  width: 30px;
+}
+
+.btn .spin,
+.spin {
+  animation: spin 0.8s linear infinite;
+}
+
+.btn svg.tabler-icon-refresh,
+.btn svg.tabler-icon-reload {
+  transition: transform var(--soft);
+}
+
+.btn:hover:not(:disabled) svg.tabler-icon-refresh,
+.btn:hover:not(:disabled) svg.tabler-icon-reload {
+  transform: rotate(180deg);
+}
+
+label.btn {
+  cursor: pointer;
+}
+
+.link-btn {
+  display: block;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  text-decoration: underline;
+  text-decoration-color: rgb(255 255 255 / 0.3);
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+p .link-btn {
+  display: inline;
+}
+
+.link-btn:hover {
+  text-decoration-color: currentColor;
+}
+
+/* ---- forms -------------------------------------------------------------- */
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.field-label {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink-2);
+}
+
+.field-hint {
+  font-size: 12.5px;
+  color: var(--ink-3);
+  line-height: 1.45;
+}
+
+.field-error {
+  font-size: 12.5px;
+  color: var(--bad);
+}
+
+.input,
+.select,
+.textarea {
+  width: 100%;
+  height: 36px;
+  padding: 0 12px;
+  background: var(--field);
+  border: 1px solid transparent;
+  border-radius: 9px;
+  color: var(--ink);
+  font: 400 14px var(--ui);
+  transition:
+    border-color 0.14s,
+    background-color 0.14s,
+    box-shadow 0.14s;
+}
+
+.input::placeholder,
+.textarea::placeholder {
+  color: var(--ink-4);
+}
+
+.input:hover:not(:disabled, :focus),
+.select:hover:not(:disabled, :focus),
+.textarea:hover:not(:disabled, :focus) {
+  background: rgb(255 255 255 / 0.09);
+}
+
+.input:focus,
+.select:focus-visible,
+.textarea:focus {
+  outline: none;
+  border-color: rgb(255 255 255 / 0.55);
+  box-shadow: 0 0 0 3px rgb(255 255 255 / 0.1);
+}
+
+.select:focus {
+  outline: none;
+}
+
+.input:disabled,
+.select:disabled,
+.textarea:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.input.mono,
+.textarea {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  font-variant-ligatures: none;
+}
+
+.textarea {
+  height: auto;
+  min-height: 96px;
+  padding: 9px 12px;
+  line-height: 1.6;
+  resize: vertical;
+}
+
+.textarea.ssh-key {
+  min-height: 0;
+  word-break: break-all;
+}
+
+/* The text editor in storage fills the dialog. */
+.text-editor {
+  min-height: min(60vh, 560px);
+  font: 400 13px/1.6 var(--mono);
+  tab-size: 2;
+  white-space: pre;
+  overflow: auto;
+}
+
+.select {
+  appearance: none;
+  padding-right: 32px;
+  cursor: pointer;
+  text-overflow: ellipsis;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23979692' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 11px center;
+}
+
+/* The list of choices in the panel's own look, where the browser lets a page
+   draw it; elsewhere it stays the system's. */
+@supports (appearance: base-select) {
+  .select,
+  .select::picker(select) {
+    appearance: base-select;
+  }
+
+  .select {
+    display: flex;
+    align-items: center;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+
+  .select::picker-icon {
+    display: none;
+  }
+
+  .select::picker(select) {
+    margin: 6px 0;
+    padding: 5px;
+    border: 0;
+    border-radius: 12px;
+    background: var(--pop);
+    backdrop-filter: var(--blur);
+    box-shadow: var(--pop-edge), var(--pop-shadow);
+    max-height: min(60vh, 420px);
+    scrollbar-width: thin;
+    opacity: 0;
+    transform: translateY(-6px) scale(0.98);
+    transform-origin: top;
+    transition:
+      opacity 0.14s,
+      transform var(--quick),
+      display 0.14s allow-discrete,
+      overlay 0.14s allow-discrete;
+  }
+
+  .select:open::picker(select) {
+    opacity: 1;
+    transform: none;
+  }
+
+  @starting-style {
+    .select:open::picker(select) {
+      opacity: 0;
+      transform: translateY(-6px) scale(0.98);
+    }
+  }
+
+  .select option {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 32px;
+    padding: 4px 10px;
+    border-radius: 7px;
+    color: var(--ink);
+    font: 400 14px var(--ui);
+    cursor: pointer;
+  }
+
+  .select option:hover,
+  .select option:focus-visible {
+    background: rgb(255 255 255 / 0.11);
+    outline: none;
+  }
+
+  .select option:disabled {
+    color: var(--ink-4);
+  }
+
+  .select option::checkmark {
+    order: 1;
+    margin-left: auto;
+    content: '✓';
+    color: var(--ink-2);
+    font-size: 13px;
+  }
+}
+
+.input-group {
+  display: flex;
+  gap: 8px;
+}
+
+.input-group .input {
+  flex: 1 1 auto;
+}
+
+input[type='radio'] {
+  accent-color: var(--ink);
+}
+
+input[type='checkbox']:where(:not(.switch *)) {
+  appearance: none;
+  position: relative;
+  flex: none;
+  width: 17px;
+  height: 17px;
+  margin: 0;
+  border-radius: 5px;
+  box-shadow: inset 0 0 0 1.5px var(--ink-4);
+  cursor: pointer;
+  transition:
+    background-color 0.12s,
+    box-shadow 0.12s,
+    transform var(--quick);
+}
+
+input[type='checkbox']:where(:not(.switch *)):hover:not(:disabled) {
+  box-shadow: inset 0 0 0 1.5px var(--ink-2);
+}
+
+input[type='checkbox']:where(:not(.switch *)):active:not(:disabled) {
+  transform: scale(0.88);
+}
+
+input[type='checkbox']:where(:not(.switch *)):disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+input[type='checkbox']:where(:not(.switch *)):is(:checked, :indeterminate) {
+  background: var(--ink);
+  box-shadow: none;
+}
+
+input[type='checkbox']:where(:not(.switch *))::after {
+  content: '';
+  position: absolute;
+  left: 6px;
+  top: 2.5px;
+  width: 5px;
+  height: 9px;
+  border: solid var(--on-accent);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg) scale(0);
+  transition: transform var(--lively);
+}
+
+input[type='checkbox']:where(:not(.switch *)):checked::after {
+  transform: rotate(45deg) scale(1);
+}
+
+input[type='checkbox']:where(:not(.switch *)):indeterminate::after {
+  left: 4px;
+  top: 7.5px;
+  width: 9px;
+  height: 2px;
+  border: 0;
+  border-radius: 1px;
+  background: var(--on-accent);
+  transform: none;
+}
+
+input[type='range'] {
+  appearance: none;
+  width: 100%;
+  height: 22px;
+  margin: 0;
+  background: none;
+  cursor: pointer;
+}
+
+input[type='range']::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--fill-2);
+}
+
+input[type='range']::-moz-range-track {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--fill-2);
+}
+
+input[type='range']::-moz-range-progress {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--ink-3);
+}
+
+input[type='range']::-webkit-slider-thumb {
+  appearance: none;
+  width: 20px;
+  height: 20px;
+  margin-top: -8px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 4px rgb(0 0 0 / 0.4);
+  transition: transform var(--quick);
+}
+
+input[type='range']::-moz-range-thumb {
+  width: 20px;
+  height: 20px;
+  border: 0;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 4px rgb(0 0 0 / 0.4);
+}
+
+input[type='range']:active::-webkit-slider-thumb {
+  transform: scale(1.12);
+}
+
+/* A switch is on or off, so it wears the colour of "on". */
+.switch {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 12px;
+  cursor: pointer;
+  line-height: 1.4;
+}
+
+.switch input {
+  appearance: none;
+  position: relative;
+  flex: none;
+  width: 38px;
+  height: 23px;
+  margin: -1px 0 0;
+  border-radius: 12px;
+  background: rgb(255 255 255 / 0.18);
+  cursor: pointer;
+  transition: background-color 0.2s;
+}
+
+.switch input::after {
+  content: '';
+  position: absolute;
+  top: 2.5px;
+  left: 2.5px;
+  width: 18px;
+  height: 18px;
+  border-radius: 9px;
+  background: #fff;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.35);
+  transition:
+    transform var(--quick),
+    width var(--quick);
+}
+
+.switch input:active:not(:disabled)::after {
+  width: 22px;
+}
+
+.switch input:checked {
+  background: var(--ok);
+}
+
+.switch input:checked::after {
+  transform: translateX(15px);
+}
+
+.switch input:checked:active:not(:disabled)::after {
+  transform: translateX(11px);
+}
+
+.switch input:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.switch-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.switch-text small {
+  color: var(--ink-3);
+  font-size: 12.5px;
+}
+
+.choices {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 10px;
+}
+
+.choice {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  padding: 13px 14px;
+  border-radius: 12px;
+  background: var(--field);
+  box-shadow: inset 0 0 0 1px transparent;
+  cursor: pointer;
+  transition:
+    box-shadow 0.14s,
+    background-color 0.14s;
+}
+
+.choice:hover {
+  background: var(--fill);
+}
+
+.choice:has(input:checked) {
+  background: var(--fill);
+  box-shadow: inset 0 0 0 1.5px var(--ink);
+}
+
+.choice:has(input:focus-visible) {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+
+.choice:has(input:disabled) {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.choice input {
+  margin: 3px 0 0;
+  flex: none;
+}
+
+.choice b {
+  display: block;
+  font-weight: 500;
+  margin-bottom: 2px;
+}
+
+.choice small {
+  color: var(--ink-3);
+  font-size: 12.5px;
+  line-height: 1.45;
+  display: block;
+}
+
+.form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px 18px;
+}
+
+.form-grid .span-2 {
+  grid-column: 1 / -1;
+}
+
+.form-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+.narrow {
+  max-width: 360px;
+}
+
+.search-box {
+  position: relative;
+  flex: 1 1 auto;
+  max-width: 360px;
+}
+
+.search-box .input {
+  padding-right: 36px;
+}
+
+/* The browser's own clear mark would sit next to ours. */
+.search-box .input::-webkit-search-cancel-button {
+  appearance: none;
+}
+
+.search-icon {
+  position: absolute;
+  right: 11px;
+  top: 10px;
+  color: var(--ink-3);
+  pointer-events: none;
+}
+
+.search-clear {
+  position: absolute;
+  right: 4px;
+  top: 4px;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: none;
+  color: var(--ink-3);
+  cursor: pointer;
+}
+
+.search-clear:hover {
+  background: var(--fill);
+  color: var(--ink);
+}
+
+.search-clear:focus-visible {
+  outline-offset: -2px;
+}
+
+/* ---- one of several ------------------------------------------------------ */
+
+.segmented {
+  position: relative;
+  display: inline-flex;
+  width: fit-content;
+  max-width: 100%;
+  padding: 3px;
+  gap: 2px;
+  background: var(--field);
+  border-radius: var(--r-m);
+}
+
+.segmented button {
+  position: relative;
+  z-index: 1;
+  height: 30px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink-2);
+  font: 500 13px var(--ui);
+  white-space: nowrap;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  transition: color 0.14s;
+}
+
+.segmented button:hover,
+.segmented button[aria-pressed='true'] {
+  color: var(--ink);
+}
+
+.segmented button[aria-pressed='true'] {
+  background: rgb(255 255 255 / 0.13);
+}
+
+/* With the thumb measured, it is the background of the chosen button and
+   slides from one choice to the next. */
+.segmented::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: var(--thumb-w, 0);
+  height: var(--thumb-h, 0);
+  transform: translate(var(--thumb-x, 0), var(--thumb-y, 0));
+  border-radius: 7px;
+  background: rgb(255 255 255 / 0.13);
+  opacity: 0;
+  transition:
+    transform var(--thumb-t, 330ms) var(--quick-ease),
+    width var(--thumb-t, 330ms) var(--quick-ease);
+  pointer-events: none;
+}
+
+.segmented[style*='--thumb-w']::before {
+  opacity: 1;
+}
+
+.segmented[style*='--thumb-w'] button[aria-pressed='true'] {
+  background: transparent;
+}
+
+/* ---- tabs --------------------------------------------------------------- */
+
+.tabs {
+  position: relative;
+  display: flex;
+  gap: 24px;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 18px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+
+.tabs button {
+  position: relative;
+  flex: none;
+  height: 42px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink-2);
+  font: 500 14px var(--ui);
+  cursor: pointer;
+  white-space: nowrap;
+  display: inline-flex;
+  gap: 8px;
+  align-items: center;
+  transition: color 0.14s;
+}
+
+.tabs button svg {
+  color: var(--ink-3);
+}
+
+.tabs button:hover,
+.tabs button[aria-selected='true'],
+.tabs button[aria-selected='true'] svg {
+  color: var(--ink);
+}
+
+.tabs button:focus-visible {
+  outline-offset: -4px;
+  border-radius: var(--r-s);
+}
+
+/* The underline is one bar for all tabs: it slides and stretches between them. */
+.tabs::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 1px;
+  height: 2px;
+  background: var(--ink);
+  transform-origin: left;
+  transform: translateX(var(--thumb-x, 0)) scaleX(var(--thumb-n, 0));
+  transition: transform var(--thumb-t, 330ms) var(--quick-ease);
+}
+
+.tab-count {
+  font-size: 12.5px;
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.tab-pane {
+  animation: fade-in 0.18s ease-out backwards;
+}
+
+/* ---- tags, dots --------------------------------------------------------- */
+
+.tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  background: color-mix(in srgb, currentColor 14%, transparent);
+}
+
+.tag-domain {
+  color: var(--domain);
+}
+
+.tag-ipcidr {
+  color: var(--ipcidr);
+}
+
+.tag-classical {
+  color: var(--classical);
+}
+
+.tag-auto,
+.tag-muted {
+  color: var(--ink-3);
+}
+
+.tag-ok {
+  color: var(--ok);
+}
+
+.tag-error {
+  color: var(--bad);
+}
+
+.tag-warn {
+  color: var(--warn);
+}
+
+.dot {
+  display: inline-block;
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ink-4);
+}
+
+.dot-ok {
+  background: var(--ok);
+}
+
+.dot-warn {
+  background: var(--warn);
+}
+
+.dot-error {
+  background: var(--bad);
+}
+
+.dot-off {
+  background: none;
+  box-shadow: inset 0 0 0 2px var(--ink-4);
+}
+
+.dot-pending {
+  background: var(--info);
+  animation: pulse 1.2s ease-in-out infinite;
+}
+
+kbd {
+  display: inline-grid;
+  place-items: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 5px;
+  background: var(--fill);
+  color: var(--ink-2);
+  font: 500 11.5px var(--ui);
+}
+
+/* ---- copy field, code --------------------------------------------------- */
+
+.copy {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  background: var(--field);
+  border-radius: 9px;
+  padding: 3px 3px 3px 11px;
+}
+
+.copy code {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-2);
+  font-size: 12px;
+}
+
+.copy-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  height: 22px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--fill);
+  color: var(--ink-2);
+  font: 500 12px var(--ui);
+  cursor: pointer;
+  transition:
+    background-color 0.14s,
+    color 0.14s;
+}
+
+.copy-chip:hover {
+  color: var(--ink);
+  background: var(--fill-2);
+}
+
+.copy-chip.done {
+  color: var(--ok);
+}
+
+.code {
+  margin: 0;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  font-variant-ligatures: none;
+  line-height: 1.65;
+  background: var(--sunk);
+  border-radius: var(--r-m);
+  padding: 12px 14px;
+  white-space: pre;
+  overflow: auto;
+  color: var(--ink-2);
+  max-height: 420px;
+}
+
+/* ---- pages of a list ------------------------------------------------------ */
+
+.pager {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 20px;
+  min-height: 51px;
+  padding: 10px 18px;
+  border-top: 1px solid var(--line);
+}
+
+.pager > :first-child {
+  margin-right: auto;
+}
+
+.pager-size {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pager-size .btn {
+  gap: 4px;
+  min-width: 52px;
+  padding: 0 6px 0 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.pager-nav {
+  align-items: center;
+  gap: 4px;
+  display: inline-flex;
+}
+
+.pager-at {
+  text-align: center;
+  min-width: 64px;
+}
+
+@media (max-width: 860px) {
+  .form-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .tabs {
+    gap: 20px;
+  }
+
+  /* No zoom into a field on a phone. */
+  .input,
+  .select,
+  .textarea {
+    font-size: 16px;
+  }
+
+}
+
+/* ---- changes that are not saved ------------------------------------------------ */
+
+.save-bar {
+  position: sticky;
+  bottom: 18px;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: fit-content;
+  max-width: 100%;
+  margin: 0 auto;
+  padding: 9px 9px 9px 18px;
+  border-radius: 14px;
+  background: var(--pop);
+  backdrop-filter: var(--blur);
+  box-shadow: var(--pop-edge), var(--pop-shadow);
+  opacity: 0;
+  transform: translateY(24px) scale(0.98);
+  pointer-events: none;
+  transition:
+    opacity 0.16s,
+    transform var(--quick);
+}
+
+.save-bar.is-in {
+  opacity: 1;
+  transform: none;
+  pointer-events: auto;
+}
+
+.save-bar > span {
+  margin-right: 10px;
+}
+
+/* The narrowest phones: the same words, closer together. */
+@media (max-width: 380px) {
+  .segmented button {
+    padding-inline: 9px;
+  }
+}

@@ -142,6 +142,10 @@ type Metrics struct {
 	DiskWrite float64 `json:"diskWrite,omitempty"`
 	// Ifaces is the traffic of each physical interface, bytes a second.
 	Ifaces map[string]IfaceRate `json:"ifaces,omitempty"`
+	// Secs is how many seconds an average has samples for: a node that was
+	// on for ten minutes of an hour did not send an hour of traffic. The
+	// panel sets it; 0: the whole period.
+	Secs int `json:"secs,omitempty"`
 }
 
 // CPUParts splits CPU time, percent of all cores; IRQ includes softirq.
@@ -364,6 +368,8 @@ type XrayConn struct {
 // XrayDest: user U went to Host N times.
 type XrayDest struct {
 	User string `json:"u,omitempty"`
+	// IP is the address the client came from; old agents leave it out.
+	IP   string `json:"ip,omitempty"`
 	Host string `json:"h"`
 	// Port and Out (the outbound that took it) are missing from old agents.
 	Port int    `json:"p,omitempty"`

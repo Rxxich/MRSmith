@@ -2,41 +2,13 @@ import { type FormEvent, useEffect, useState } from 'react'
 import { IconDeviceFloppy } from '@tabler/icons-react'
 import { api, errorText } from '../lib/api'
 import { dateTime } from '../lib/format'
-import { useAsync, useTitle } from '../lib/hooks'
+import { useAsync } from '../lib/hooks'
 import type { NodeSettings as Settings } from '../lib/types'
 import { Button, Field, Input, Loading, Notice, Textarea } from '../ui/core'
 import { useOverlay } from '../ui/overlay'
 
-export function NodeSettings() {
-  useTitle('Настройки нод')
-  return (
-    <div className="stack">
-      <div className="page-head">
-        <div>
-          <h1>Настройки нод</h1>
-          <p>Общие для всех нод значения: панель подставит их, когда будет ставить Remnawave-ноду на сервер.</p>
-        </div>
-      </div>
-      <div className="grid-2">
-        <RemnawavePanel />
-        <section className="panel">
-          <div className="panel-head">
-            <h2>Где это хранится</h2>
-          </div>
-          <div className="panel-body stack-s">
-            <p className="small muted">
-              SECRET_KEY лежит в базе панели в зашифрованном виде. Ключ шифрования — файл secret.key в папке данных панели. В бэкапы не попадают
-              ни ключ, ни настройки нод: после переезда на другой сервер SECRET_KEY нужно вставить заново.
-            </p>
-            <p className="small muted">Панель никогда не показывает SECRET_KEY целиком: только начало и конец, чтобы его можно было узнать.</p>
-          </div>
-        </section>
-      </div>
-    </div>
-  )
-}
-
-function RemnawavePanel() {
+/** What the panel puts in when it installs Remnawave on a node: one set of values for all nodes. */
+export function RemnawaveSettings() {
   const { toast } = useOverlay()
   const st = useAsync(() => api.get<Settings>('nodes/settings'), [])
   const [key, setKey] = useState('')
@@ -75,11 +47,11 @@ function RemnawavePanel() {
   const d = st.data
   const askKey = !d?.secretKeySet || replacing
   return (
-    <section className="panel">
+    <section className="panel page-narrow">
       <div className="panel-head">
         <div>
           <h2>Remnawave</h2>
-          <p>Ключ и адрес панели Remnawave для установки нод</p>
+          <p>Общие для всех нод значения: панель подставит их, когда будет ставить Remnawave-ноду на сервер</p>
         </div>
       </div>
       {!d ? (
@@ -123,6 +95,10 @@ function RemnawavePanel() {
                 </div>
               </div>
             )}
+            <p className="small muted">
+              SECRET_KEY лежит в базе панели в зашифрованном виде, а ключ шифрования — в файле secret.key в папке данных. Целиком панель его никогда не
+              показывает. В бэкапы не попадают ни ключ, ни настройки нод: после переезда на другой сервер SECRET_KEY нужно вставить заново.
+            </p>
             <Field label="IP панели Remnawave" hint="С этих адресов нода будет принимать подключения на свой порт. Несколько — через запятую.">
               {(id) => <Input id={id} mono value={ips} onChange={(e) => setIps(e.target.value)} placeholder="198.51.100.7" />}
             </Field>

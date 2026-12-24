@@ -40,6 +40,7 @@ type DestQuery struct {
 	// Sort is conns (default), users, last or name.
 	Sort   string
 	Offset int
+	Limit  int
 	Info   func(addr string) AddrInfo
 }
 
@@ -88,6 +89,10 @@ type DestPart struct {
 	Ports []int     `json:"ports,omitempty"`
 	Last  time.Time `json:"last"`
 	Ru    string    `json:"ru,omitempty"`
+	// Addrs are the addresses a user went there from; Unsure counts the
+	// connections an old agent did not tell the address of.
+	Addrs  []ClientAddr `json:"addrs,omitempty"`
+	Unsure int          `json:"unsure,omitempty"`
 	AddrInfo
 }
 
@@ -170,9 +175,10 @@ func byCount[K cmp.Ordered](m map[K]int, n int) []K {
 func (s *Store) dests(q *XrayQuery, fn func(node string, start, at time.Time, d *nodeproto.XrayDest)) error {
 	return s.eachXray(q.From, q.To, q.Node, func(node string, start, at time.Time, w *nodeproto.XrayWindow) {
 		match := q.matcher(w)
+		addresses(w)
 		for i := range w.Dests {
 			d := &w.Dests[i]
-			if match(d.User) && q.destOK(d) {
+			if match(d.User, d.IP) && q.destOK(d) {
 				fn(node, start, at, d)
 			}
 		}
@@ -243,6 +249,9 @@ func newDest(info AddrInfo) *destAcc {
 // QueryDests lists the destinations of one kind, a page at a time.
 func (s *Store) QueryDests(q DestQuery) (*DestReport, error) {
 	q.clean()
+	if q.Limit <= 0 {
+		q.Limit = 50
+	}
 	q.Text = strings.ToLower(strings.TrimSpace(q.Text))
 	rep := &DestReport{Rows: []DestRow{}}
 	accs := map[string]*destAcc{}
@@ -343,9 +352,13 @@ func (q *DestQuery) found(key string, a *destAcc) bool {
 // Dest tells everything about one row of the list.
 func (s *Store) Dest(q DestQuery, want string) (*DestDetail, error) {
 	q.clean()
+	if q.Limit <= 0 {
+		q.Limit = 50
+	}
 	key := q.keyer()
 	a := newDest(AddrInfo{})
 	names, users := map[string]*partAcc{}, map[string]*partAcc{}
+	from := map[string]map[string]*ipAcc{} // user → address
 	part := func(m map[string]*partAcc, k string) *partAcc {
 		p := m[k]
 		if p == nil {
@@ -364,6 +377,10 @@ func (s *Store) Dest(q DestQuery, want string) (*DestDetail, error) {
 		q.into(a, node, start, at, d)
 		part(names, d.Host).add(d, at)
 		part(users, d.User).add(d, at)
+		if from[d.User] == nil {
+			from[d.User] = map[string]*ipAcc{}
+		}
+		addr(from[d.User], d.IP).add(d.N, node, at)
 	})
 	if err != nil {
 		return nil, err
@@ -383,6 +400,18 @@ func (s *Store) Dest(q DestQuery, want string) (*DestDetail, error) {
 	all, who := list(names), list(users)
 	out.Names, out.UserList = first(all, q.Limit), first(who, q.Limit)
 	out.MoreNames, out.MoreUsers = len(all)-len(out.Names), len(who)-len(out.UserList)
+	for i := range out.UserList {
+		u := &out.UserList[i]
+		for ip, a := range from[u.Name] {
+			if ip == "" {
+				u.Unsure = a.conns
+				continue
+			}
+			u.Addrs = append(u.Addrs, ClientAddr{IP: ip, Conns: a.conns, Nodes: keys(a.nodes), Last: a.last})
+		}
+		slices.SortFunc(u.Addrs, func(a, b ClientAddr) int { return cmp.Or(b.Conns-a.Conns, cmp.Compare(a.IP, b.IP)) })
+		u.Addrs = u.Addrs[:min(len(u.Addrs), maxAddrs)]
+	}
 	for i := range out.Names {
 		n := &out.Names[i]
 		if q.Kind == DestNet && q.Info != nil {

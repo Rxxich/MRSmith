@@ -1,7 +1,7 @@
 {
   "name": "mrsmith-frontend",
   "private": true,
-  "version": "1.1.4",
+  "version": "1.2.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -9,8 +9,8 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@fontsource-variable/geologica": "5.3.0",
-    "@fontsource-variable/martian-mono": "5.3.0",
+    "@fontsource-variable/golos-text": "5.3.1",
+    "@fontsource-variable/jetbrains-mono": "5.3.1",
     "@formkit/auto-animate": "0.11.0",
     "@tabler/icons-react": "3.52.0",
     "d3-geo": "3.1.1",

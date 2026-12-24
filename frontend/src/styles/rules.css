@@ -1,0 +1,1333 @@
+/* ---- the way to the next update ------------------------------------------ */
+
+.temper {
+  position: relative;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--line);
+  overflow: hidden;
+}
+
+.temper i {
+  position: absolute;
+  inset: 0;
+  border-radius: 2px;
+  background: var(--ink-4);
+  transform-origin: 0 50%;
+  transition: transform 0.6s ease;
+}
+
+.temper.is-warn {
+  background: color-mix(in srgb, var(--warn) 26%, transparent);
+}
+
+.temper.is-warn i {
+  background: var(--warn);
+}
+
+.temper.is-error,
+.temper.is-error i {
+  background: color-mix(in srgb, var(--bad) 60%, transparent);
+}
+
+.temper.is-hot::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 40%;
+  background: linear-gradient(90deg, transparent, var(--info), transparent);
+  animation: heat 1.1s ease-in-out infinite;
+}
+
+@keyframes heat {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(250%);
+  }
+}
+
+.temper-legend {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 2px 14px;
+  margin-top: 8px;
+  font-size: 13px;
+  color: var(--ink-3);
+}
+
+/* ---- the list of sets ------------------------------------------------------ */
+
+.rs-item {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0 12px;
+  align-items: center;
+  width: 100%;
+  margin-bottom: 2px;
+  padding: 11px 12px 12px;
+  border: 0;
+  border-radius: 12px;
+  background: none;
+  color: var(--ink);
+  font: 400 14px/1.4 var(--ui);
+  text-align: left;
+  transition: background-color 0.12s;
+}
+
+.rs-all {
+  cursor: pointer;
+}
+
+.rs-item:hover {
+  background: rgb(255 255 255 / 0.045);
+}
+
+.rs-item[aria-current] {
+  background: rgb(255 255 255 / 0.1);
+}
+
+.rs-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: inherit;
+  text-decoration: none;
+}
+
+.rs-item b {
+  font-weight: 500;
+}
+
+.rs-name svg {
+  flex: none;
+  color: var(--ink-3);
+}
+
+/* The whole row opens the set; buttons lie above this. */
+a.rs-name::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 12px;
+}
+
+a.rs-name:focus-visible {
+  outline: none;
+}
+
+a.rs-name:focus-visible::after {
+  outline: 2px solid var(--ink);
+  outline-offset: -2px;
+}
+
+.rs-line {
+  grid-column: 1 / -1;
+  color: var(--ink-3);
+  font-size: 13px;
+}
+
+.rs-line:has(+ .rs-down) {
+  grid-column: 1;
+}
+
+.rs-word {
+  margin-right: 7px;
+  font-style: normal;
+}
+
+.rs-word-domain {
+  color: var(--domain);
+}
+
+.rs-word-ipcidr {
+  color: var(--ipcidr);
+}
+
+.rs-word-classical {
+  color: var(--classical);
+}
+
+.rs-num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  transition: opacity 0.12s;
+}
+
+.rs-down {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 3px;
+  color: var(--ink-3);
+  font-size: 12.5px;
+}
+
+/* On hover the count gives its place to what can be done with the set. */
+.rs-quick {
+  position: absolute;
+  z-index: 1;
+  right: 8px;
+  top: 6px;
+  display: flex;
+  gap: 2px;
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+
+.rs-quick .btn {
+  height: 27px;
+  width: 28px;
+}
+
+@media (hover: hover) {
+  .rs-item:hover .rs-quick {
+    opacity: 1;
+  }
+
+  .rs-item:hover:has(.rs-quick) b.rs-num {
+    opacity: 0;
+  }
+}
+
+.rs-quick:has(:focus-visible, :popover-open),
+.rs-item.is-busy .rs-quick {
+  opacity: 1;
+}
+
+.rs-item:has(.rs-quick :focus-visible, :popover-open) b.rs-num,
+.rs-item.is-busy b.rs-num {
+  opacity: 0;
+}
+
+@media (hover: none) {
+  .rs-quick {
+    display: none;
+  }
+}
+
+.rs-item > div:last-child {
+  grid-column: 1 / -1;
+  margin-top: 9px;
+}
+
+.rs-item > .temper {
+  background: rgb(255 255 255 / 0.07);
+}
+
+/* Boxes come in at the left when sets are being picked. */
+.rs-item > .pick {
+  position: absolute;
+  z-index: 1;
+  left: 12px;
+  top: 13px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.is-picking .rs-item:not(.rs-all) {
+  padding-left: 42px;
+  user-select: none;
+}
+
+.is-picking .rs-item > .pick {
+  opacity: 1;
+  pointer-events: auto;
+  transition: opacity 0.16s;
+}
+
+.rs-item.is-picked {
+  background: rgb(255 255 255 / 0.07);
+}
+
+.pick-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 13px;
+  padding-left: 4px;
+  color: var(--ink-2);
+  font-size: 13.5px;
+  cursor: pointer;
+}
+
+.rs-pickall {
+  margin-bottom: -4px;
+}
+
+.bulk-bar {
+  flex: none;
+  display: grid;
+  gap: 10px;
+  margin: 0 10px 10px;
+  padding: 12px;
+  border-radius: var(--r-l);
+  background: var(--raise);
+  animation: rise 0.34s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.bulk-bar b {
+  font-weight: 500;
+}
+
+.bulk-bar .link-btn {
+  color: var(--ink-2);
+}
+
+.bulk-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.bulk-actions .btn:not(.btn-icon) {
+  flex: 1 1 auto;
+  padding: 0 8px;
+}
+
+@media (max-width: 1240px) and (min-width: 861px) {
+  .bulk-actions .btn:not(.btn-icon) svg {
+    display: none;
+  }
+}
+
+@media (max-width: 860px) {
+  .bulk-bar {
+    position: sticky;
+    bottom: 10px;
+    z-index: 5;
+    box-shadow: var(--pop-shadow);
+  }
+}
+
+.bulk-names {
+  display: block;
+  margin-top: 10px;
+  color: var(--ink-3);
+  font-size: 13px;
+}
+
+/* ---- all sets at a glance --------------------------------------------------- */
+
+.rs-failing {
+  border-radius: var(--r-l);
+  background: var(--surface);
+}
+
+.rs-failing a {
+  display: grid;
+  grid-template-columns: 16px minmax(90px, auto) minmax(0, 1fr);
+  gap: 12px;
+  align-items: center;
+  padding: 11px 18px;
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.rs-failing a + a {
+  border-top: 1px solid var(--line);
+}
+
+.rs-failing a:hover b {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.rs-failing b {
+  font-weight: 500;
+}
+
+.rs-failing svg {
+  color: var(--warn);
+}
+
+.rs-failing .is-bad svg {
+  color: var(--bad);
+}
+
+.rs-failing span {
+  color: var(--ink-3);
+  font-size: 13px;
+}
+
+/* ---- one set: from where, what was done, what came out ----------------------- */
+
+.rs-top {
+  margin-bottom: 0;
+}
+
+.rs-top h1 {
+  overflow-wrap: anywhere;
+}
+
+.pipeline-box {
+  container-type: inline-size;
+}
+
+.pipeline {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+  background: var(--surface);
+  border-radius: var(--r-l);
+}
+
+.stage {
+  position: relative;
+  padding: 16px 18px 18px;
+  min-width: 0;
+}
+
+.stage + .stage {
+  border-left: 1px solid var(--line);
+}
+
+.pipeline .stage-files {
+  grid-column: 1 / -1;
+  border-left: 0;
+  border-top: 1px solid var(--line);
+}
+
+@container (min-width: 1060px) {
+  .pipeline {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 0.8fr) minmax(0, 1.35fr);
+  }
+
+  .pipeline .stage-files {
+    grid-column: auto;
+    border-left: 1px solid var(--line);
+    border-top: 0;
+  }
+}
+
+@container (max-width: 560px) {
+  .pipeline {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .stage + .stage {
+    border-left: 0;
+    border-top: 1px solid var(--line);
+  }
+}
+
+.stage-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+  color: var(--ink-3);
+  font-size: 13px;
+}
+
+.stage-list {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.src-line {
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+  min-width: 0;
+  font-size: 13px;
+}
+
+.src-line > .dot {
+  flex: none;
+  align-self: flex-start;
+  margin-top: 6px;
+}
+
+.src-text {
+  display: grid;
+  min-width: 0;
+}
+
+.src-error {
+  overflow-wrap: anywhere;
+}
+
+.output {
+  display: grid;
+  gap: 8px;
+}
+
+.output + .output {
+  margin-top: 5px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.output-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 30px;
+  font-size: 13px;
+}
+
+.output-fmt {
+  font-weight: 600;
+  font-size: 14px;
+}
+
+.inline-icon {
+  margin-left: 3px;
+  vertical-align: -1px;
+}
+
+/* ---- what is in a set -------------------------------------------------------- */
+
+.entries {
+  border-radius: var(--r-l);
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.entry {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  min-height: 38px;
+  padding: 3px 8px 3px 18px;
+  font-family: var(--mono);
+  font-size: 12.5px;
+}
+
+.entry + .entry {
+  border-top: 1px solid var(--line);
+}
+
+.entry:hover {
+  background: rgb(255 255 255 / 0.03);
+}
+
+.entry-edit {
+  gap: 8px;
+  padding-left: 8px;
+}
+
+.entry-edit .btn {
+  font-family: var(--ui);
+}
+
+@media (hover: hover) {
+  .entry .del {
+    opacity: 0;
+  }
+
+  .entry:hover .del,
+  .entry .del:focus-visible {
+    opacity: 1;
+  }
+}
+
+.entry-text {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.rule-prefix {
+  color: var(--ink-4);
+}
+
+.rule-type {
+  color: var(--ink-3);
+}
+
+.entries.flat {
+  border-radius: 0 0 var(--r-l) var(--r-l);
+  background: transparent;
+  max-height: 560px;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+
+button.entry.pick-row {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  cursor: pointer;
+  text-align: left;
+  font-family: var(--ui);
+  font-size: 14px;
+  padding-right: 14px;
+}
+
+.add-form {
+  flex: 1 1 380px;
+  max-width: 560px;
+}
+
+/* In a vertical stack the 380px basis would become height. */
+.stack > .add-form {
+  flex: 0 0 auto;
+}
+
+/* ---- what changed and when ---------------------------------------------------- */
+
+.events {
+  border-radius: var(--r-l);
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.panel .events {
+  background: none;
+}
+
+.event {
+  display: grid;
+  grid-template-columns: 8px minmax(0, 1fr) auto;
+  gap: 13px;
+  padding: 12px 18px;
+  align-items: start;
+}
+
+.event + .event {
+  border-top: 1px solid var(--line);
+}
+
+.event .dot {
+  margin-top: 7px;
+}
+
+.event-title {
+  font-weight: 500;
+}
+
+.event-meta {
+  color: var(--ink-3);
+  font-size: 13px;
+}
+
+.event.has-diff {
+  cursor: pointer;
+}
+
+.event.has-diff:hover {
+  background: rgb(255 255 255 / 0.03);
+}
+
+.event-side {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+}
+
+.delta {
+  display: flex;
+  gap: 8px;
+  font-size: 13.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.plus {
+  color: var(--ok);
+}
+
+.minus {
+  color: var(--bad);
+}
+
+.sample {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 12px;
+  margin-top: 6px;
+  color: var(--ink-2);
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.sample > * {
+  overflow-wrap: anywhere;
+}
+
+/* ---- converter ---------------------------------------------------------- */
+
+.convert-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+
+.formats-row {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.format-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  padding: 11px 13px;
+  border: 0;
+  border-radius: 12px;
+  background: var(--field);
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+  text-align: left;
+  transition:
+    background-color 0.14s,
+    box-shadow 0.14s;
+}
+
+.format-btn b {
+  font-weight: 650;
+  letter-spacing: 0.02em;
+}
+
+.format-btn small {
+  color: var(--ink-3);
+  font-size: 11.5px;
+}
+
+.format-btn:hover:not(:disabled) {
+  background: var(--fill);
+}
+
+.format-btn[aria-pressed='true'] {
+  background: var(--fill);
+  box-shadow: inset 0 0 0 1.5px var(--ink);
+}
+
+.format-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+@media (max-width: 1100px) {
+  .convert-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 860px) {
+  .formats-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* ---- a source in the form ------------------------------------------------- */
+
+.source-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px;
+  border-radius: var(--r-m);
+  background: rgb(255 255 255 / 0.035);
+}
+
+.source-main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 230px 36px;
+  gap: 12px;
+  align-items: end;
+}
+
+@media (max-width: 860px) {
+  .source-main {
+    grid-template-columns: minmax(0, 1fr) 36px;
+  }
+  .source-main > :nth-child(2) {
+    grid-column: 1 / -1;
+    order: 3;
+  }
+}
+
+/* ---- exclusions --------------------------------------------------------- */
+
+.exclude-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+
+.exclude-layout .choice {
+  padding: 10px 12px;
+}
+
+.preview-list {
+  max-height: 300px;
+  overflow: auto;
+}
+
+.entry.exclusion .entry-text {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mode-tag {
+  flex: none;
+  padding: 0 7px;
+  border-radius: var(--r-xs);
+  background: var(--fill);
+  color: var(--ink-2);
+  font-family: var(--ui);
+  font-size: 12px;
+  line-height: 20px;
+}
+
+.still {
+  font-family: var(--ui);
+  font-size: 11.5px;
+  color: var(--warn);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.exclusion-actions {
+  display: flex;
+  flex: none;
+}
+
+@media (max-width: 860px) {
+  .exclude-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* ---- audit -------------------------------------------------------------- */
+
+.lookup-form {
+  display: flex;
+  gap: 10px;
+  max-width: 720px;
+}
+
+.hits {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+  gap: 12px;
+}
+
+.hits-sources .hits {
+  margin-top: 10px;
+}
+
+.hit {
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.hit-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.hit-head a {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 560;
+}
+
+.hit-head .tag {
+  margin-left: auto;
+}
+
+.hit-matches {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.hit-match {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12.5px;
+}
+
+.hit-match-end {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.hit-match-end .btn-icon {
+  width: 26px;
+  height: 26px;
+}
+
+.run-bar {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  padding: 16px 18px;
+}
+
+.picker-body {
+  border-top: 1px solid var(--line);
+}
+
+.pick-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 22px;
+}
+
+.pick-group .stage-title {
+  margin-bottom: 8px;
+}
+
+.pick-list {
+  display: flex;
+  flex-direction: column;
+  max-height: 280px;
+  overflow: auto;
+  border-radius: var(--r-m);
+  background: var(--field);
+  scrollbar-width: thin;
+}
+
+.pick-item {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 8px 12px;
+  cursor: pointer;
+  font-size: 13.5px;
+}
+
+.pick-item:hover {
+  background: rgb(255 255 255 / 0.04);
+}
+
+.pair {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 12px 18px;
+  border-bottom: 1px solid var(--line);
+}
+
+.pair:last-child {
+  border-bottom: 0;
+}
+
+.pair-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+}
+
+.findings {
+  margin: 0 -18px;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+
+.finding {
+  display: grid;
+  grid-template-columns: 17px minmax(0, 1fr) auto;
+  gap: 14px;
+  align-items: start;
+  padding: 13px 18px;
+  border-bottom: 1px solid var(--line);
+}
+
+.finding:last-child {
+  border-bottom: 0;
+}
+
+.finding > input {
+  margin-top: 3px;
+}
+
+.finding.is-checked {
+  background: rgb(255 255 255 / 0.035);
+}
+
+.finding-value {
+  font-family: var(--mono);
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.occ-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.occ {
+  display: grid;
+  grid-template-columns: minmax(120px, 0.9fr) minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: center;
+  font-size: 12.5px;
+}
+
+.occ-where {
+  color: var(--ink-2);
+}
+
+.occ-rule {
+  color: var(--ink-3);
+  font-size: 12px;
+}
+
+.finding-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+}
+
+.keep-select {
+  height: 30px;
+  font-size: 13px;
+  max-width: 240px;
+}
+
+@media (max-width: 860px) {
+  .lookup-form,
+  .run-bar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .hits {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .pick-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .finding {
+    grid-template-columns: 17px minmax(0, 1fr);
+  }
+  .finding-actions {
+    grid-column: 2;
+    align-items: flex-start;
+  }
+  .occ {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .occ-rule {
+    grid-column: 1;
+  }
+  .pair {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}
+
+/* ---- interval picker: a unit, then a slider ----------------------------- */
+
+.interval-slider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 8px;
+}
+
+.interval-slider input[type='range'] {
+  flex: 1;
+  min-width: 0;
+}
+
+.interval-slider output {
+  min-width: 9.5em;
+  color: var(--ink);
+  font-size: 13.5px;
+  white-space: nowrap;
+}
+
+/* ---- full change list of a build ----------------------------------------- */
+
+.diff-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 1.7;
+}
+
+.diff-list li {
+  overflow-wrap: anywhere;
+}
+
+/* ---- IP information: owner and place next to a network ------------------ */
+
+.ip-owner {
+  margin-left: 12px;
+  font-family: var(--ui);
+  font-stretch: normal;
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.ip-asn {
+  font-family: var(--mono);
+  color: var(--ink-2);
+}
+
+.ip-place {
+  margin-left: 10px;
+  color: var(--ink-4);
+}
+
+.ip-doubt {
+  display: block;
+}
+
+.ip-owner-btn {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.ip-owner-btn:hover .ip-owner,
+.ip-owner-btn:hover .ip-place {
+  color: var(--ink-2);
+}
+
+.ip-facts dd {
+  text-align: left;
+}
+
+/* In the download journal the owner sits under the client's address. */
+.journal-owner {
+  display: block;
+  max-width: 260px;
+  margin-top: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+}
+
+.journal-owner .ip-owner {
+  margin-left: 0;
+}
+
+/* A long owner is cut at its end. As a button inside a line of text it would
+   be replaced by the dots as a whole. */
+.entry-text:has(> .ip-owner-btn) {
+  display: flex;
+  align-items: baseline;
+}
+
+.entry-text > .ip-owner-btn {
+  min-width: 0;
+  overflow: hidden;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A narrow screen has no room beside the rule: the owner goes below it. */
+@media (max-width: 860px) {
+  .entry-text:has(> .ip-owner-btn) {
+    display: block;
+  }
+  .entry-text > .ip-owner-btn {
+    display: block;
+    white-space: normal;
+    text-align: left;
+  }
+  .entry-text .ip-owner {
+    margin-left: 0;
+  }
+}
+
+.ip-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ip-asnets {
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: var(--r-m);
+  background: var(--field);
+}
+
+/* ---- whom the networks of a set belong to ------------------------------- */
+
+.owners-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 28px;
+  padding: 6px 18px 0;
+}
+
+.share-title {
+  margin: 0 0 4px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink-3);
+}
+
+.share-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 10px;
+  padding: 5px 0;
+  font-size: 13px;
+}
+
+.share-num {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+/* One series: the colour of IP networks; the track stays recessive. */
+.share-track {
+  grid-column: 1 / -1;
+  height: 6px;
+  border-radius: 4px;
+  background: var(--line);
+}
+
+.share-track i {
+  display: block;
+  height: 100%;
+  border-radius: 4px;
+  background: var(--ipcidr);
+}
+
+.owners-foot {
+  padding-top: 4px;
+}
+
+@media (max-width: 860px) {
+  .owners-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+    padding: 6px 16px 0;
+  }
+}
+
+/* ---- MetaCubeX catalog --------------------------------------------------- */
+
+.catalog {
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+  gap: 16px;
+  min-height: 360px;
+}
+
+.catalog-list {
+  display: grid;
+  gap: 10px;
+  align-content: start;
+  min-width: 0;
+}
+
+.catalog-rows {
+  max-height: 420px;
+  overflow-y: auto;
+  border-radius: var(--r-m);
+  background: var(--field);
+  scrollbar-width: thin;
+}
+
+.catalog-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.catalog-row:last-child {
+  border-bottom: 0;
+}
+
+.catalog-row.is-shown {
+  background: rgb(255 255 255 / 0.07);
+}
+
+.catalog-name {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.catalog-name:hover .mono-soft {
+  color: var(--ink);
+}
+
+.catalog-note {
+  overflow-wrap: anywhere;
+}
+
+.catalog-empty {
+  padding: 10px 12px;
+}
+
+.catalog-preview {
+  align-self: start;
+  min-width: 0;
+  padding: 14px;
+  border-radius: var(--r-m);
+  background: var(--field);
+}
+
+.catalog-sample {
+  max-height: 240px;
+  overflow: auto;
+  font-size: 12px;
+}
+
+@media (max-width: 860px) {
+  .catalog {
+    grid-template-columns: minmax(0, 1fr);
+    min-height: 0;
+  }
+  /* All three tabs in view on a phone: no counts, tighter padding. */
+  .catalog-tabs button {
+    padding: 10px 10px 12px;
+  }
+  .catalog-tabs .tab-count {
+    display: none;
+  }
+  .catalog-rows {
+    max-height: 320px;
+  }
+}

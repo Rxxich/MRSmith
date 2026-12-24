@@ -90,6 +90,7 @@ type Server struct {
 	spa     *spa
 	handler http.Handler
 	builds  sync.WaitGroup // background builds started by requests
+	laterMu sync.Mutex     // what is put off in «Внимание»
 	rep     repCache       // block list checks of node addresses
 	owners  sync.Map       // ruleset ID -> ownersCache
 }
@@ -264,6 +265,8 @@ func (s *Server) routes() {
 
 	a.HandleFunc("GET /api/overview", s.authed(s.handleOverview))
 	a.HandleFunc("GET /api/events", s.authed(s.handleEvents))
+	a.HandleFunc("GET /api/attention", s.authed(s.handleAttention))
+	a.HandleFunc("PUT /api/attention/later", s.authed(s.handleAttentionLater))
 
 	a.HandleFunc("GET /api/rulesets", s.authed(s.handleRulesets))
 	a.HandleFunc("POST /api/rulesets", s.authed(s.handleCreateRuleset))
@@ -315,6 +318,7 @@ func (s *Server) routes() {
 	a.HandleFunc("GET /api/nodes/{id}", s.authed(s.handleNode))
 	a.HandleFunc("PATCH /api/nodes/{id}", s.authed(s.handleRenameNode))
 	a.HandleFunc("DELETE /api/nodes/{id}", s.authed(s.handleDeleteNode))
+	a.HandleFunc("GET /api/nodes/fleet", s.authed(s.handleFleet))
 	a.HandleFunc("GET /api/nodes/{id}/metrics", s.authed(s.handleNodeMetrics))
 	a.HandleFunc("GET /api/nodes/{id}/live", s.authed(s.handleNodeLive))
 	a.HandleFunc("GET /api/nodes/{id}/attacks", s.authed(s.handleNodeAttacks))
@@ -327,8 +331,6 @@ func (s *Server) routes() {
 	a.HandleFunc("GET /api/nodes/{id}/reputation", s.authed(s.handleNodeReputation))
 	a.HandleFunc("GET /api/guard", s.authed(s.handleGuard))
 	a.HandleFunc("PUT /api/guard/settings", s.authed(s.handleGuardSettings))
-	a.HandleFunc("PUT /api/guard/lists/{id}", s.authed(s.handleGuardList))
-	a.HandleFunc("DELETE /api/guard/lists/{id}", s.authed(s.handleDeleteGuardList))
 	a.HandleFunc("POST /api/guard/update", s.authed(s.handleGuardUpdate))
 	a.HandleFunc("GET /api/nodes/{id}/jobs", s.authed(s.handleJobs))
 	a.HandleFunc("POST /api/nodes/{id}/jobs", s.authed(s.handleCreateJob))
@@ -348,6 +350,8 @@ func (s *Server) routes() {
 	a.HandleFunc("GET /api/xray", s.authed(s.handleXray))
 	a.HandleFunc("GET /api/xray/dests", s.authed(s.handleXrayDests))
 	a.HandleFunc("GET /api/xray/dest", s.authed(s.handleXrayDest))
+	a.HandleFunc("GET /api/xray/clients", s.authed(s.handleXrayClients))
+	a.HandleFunc("GET /api/xray/rejects", s.authed(s.handleXrayRejects))
 	a.HandleFunc("GET /api/xray/errors", s.authed(s.handleXrayErrors))
 	a.HandleFunc("GET /api/xray/russian", s.authed(s.handleRussian))
 	a.HandleFunc("PUT /api/xray/russian", s.authed(s.handleRussianSet))

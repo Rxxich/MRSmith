@@ -1250,6 +1250,22 @@ export interface XrayUserRow {
   nodes: string[]
   first: string
   last: string
+  /** Where it connected from, the latest first; at most 50 of them. */
+  addrs: ClientAddr[]
+}
+
+/** An address of a client, and how it was used. */
+export interface ClientAddr {
+  ip: string
+  conns: number
+  nodes?: string[]
+  last: string
+}
+
+/** A page of a list, and how long the whole list is. */
+export interface Paged<T> {
+  rows: T[]
+  total: number
 }
 
 /** Why a destination is Russian: its zone, the list of domains, the owner's network, the place. */
@@ -1320,6 +1336,9 @@ export interface DestPart extends AddrInfo {
   ports?: number[]
   last: string
   ru?: RuWhy
+  /** A client: the addresses it went there from, and connections whose address an old agent did not tell. */
+  addrs?: ClientAddr[]
+  unsure?: number
 }
 
 export interface DestDetail {
@@ -1333,7 +1352,6 @@ export interface DestDetail {
 export interface XrayIPRow {
   ip: string
   conns: number
-  users?: string[]
   nodes?: string[]
   last: string
 }
@@ -1345,11 +1363,10 @@ export interface XrayReport {
   users: number
   ips: number
   rejected: number
+  /** How many addresses were refused. */
+  rejectIps: number
   dropped: number
   timeline: { at: string; conns: number; users: number }[]
-  topUsers: XrayUserRow[]
-  topIps: XrayIPRow[]
-  rejects: XrayIPRow[]
 }
 
 export interface LogLine {
@@ -1372,10 +1389,14 @@ export interface Decision {
   ended?: string
   /** What the ban closes: every port, or only SSH (the "SSH only" scope of CrowdSec). */
   ports?: 'all' | 'ssh'
+  /** A client connected from this address not long before. */
+  client?: { user: string; node: string; last: string }
 }
 
 export interface DecisionReport {
   active: number
+  /** Bans in force that hold addresses of clients. */
+  clients: number
   total: number
   items: Decision[]
   scenarios: { name: string; count: number }[]
@@ -1591,4 +1612,37 @@ export interface ReputationReport {
   domain?: string
   at: string
   results: ReputationResult[]
+}
+
+/** All nodes together over a period (GET nodes/fleet). */
+export interface FleetHistory {
+  /** Seconds between points. */
+  step: number
+  points: {
+    at: string
+    /** How many nodes the point is made of. */
+    nodes: number
+    rx: number
+    tx: number
+    /** Bytes that went through meanwhile. */
+    rxSum: number
+    txSum: number
+    conns: number
+    cpu: number
+    cpuMax: number
+    dropped: number
+    /** The period at hand: not all of its samples are here yet. */
+    open?: boolean
+  }[]
+  nodes: Record<string, FleetNode>
+  /** The first moment the panel remembers. */
+  since?: string
+}
+
+/** What one node did over the period: bytes and percents. */
+export interface FleetNode {
+  rx: number
+  tx: number
+  cpu: number
+  cpuMax: number
 }

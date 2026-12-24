@@ -17,7 +17,8 @@ import type {
   LookupMatch,
   LookupResult,
 } from '../lib/types'
-import { Button, Empty, Input, Loading, Notice, RuleText, SearchBox, Segmented, Select } from '../ui/core'
+import { Button, Empty, Input, Loading, Notice, RuleText, SearchBox, Segmented, Select, Tabs } from '../ui/core'
+import { Pager, usePages } from '../ui/pager'
 import { useOverlay } from '../ui/overlay'
 import { NetworkFacts, looksLikeNetwork } from '../ui/ipinfo'
 import { ExcludeDialog } from './ExcludeDialog'
@@ -28,7 +29,6 @@ const KIND_LABEL: Record<AuditKind, string> = {
   inner: 'лишнее внутри',
 }
 
-const PAGE = 50
 
 type FixBody = {
   findings?: number[]
@@ -53,14 +53,15 @@ export function Audit() {
           <p>Ищите, где встречается домен или IP, и находите дубли между наборами и файлами правил.</p>
         </div>
       </div>
-      <div className="tabs" role="tablist">
-        <button type="button" role="tab" aria-selected={tab === 'lookup'} onClick={() => setTab('lookup')}>
-          <IconSearch size={16} aria-hidden /> Где встречается
-        </button>
-        <button type="button" role="tab" aria-selected={tab === 'overlap'} onClick={() => setTab('overlap')}>
-          <IconStethoscope size={16} aria-hidden /> Пересечения и дубли
-        </button>
-      </div>
+      <Tabs
+        label="Что проверить"
+        value={tab}
+        onChange={setTab}
+        items={[
+          { value: 'lookup', label: 'Где встречается', icon: <IconSearch size={16} aria-hidden /> },
+          { value: 'overlap', label: 'Пересечения и дубли', icon: <IconStethoscope size={16} aria-hidden /> },
+        ]}
+      />
       {tab === 'lookup' ? <Lookup /> : <Overlap />}
     </div>
   )
@@ -512,7 +513,7 @@ function Results({ report, fixing, onFix }: { report: AuditReport; fixing: boole
 
       {t.findings === 0 ? (
         <section className="panel">
-          <Empty icon={<IconCircleCheck size={30} color="var(--patina)" />} title="Пересечений нет">
+          <Empty icon={<IconCircleCheck size={30} color="var(--ok)" />} title="Пересечений нет">
             Каждое правило встречается один раз и не перекрыто другими — дублей нет.
           </Empty>
         </section>
@@ -614,11 +615,10 @@ function Findings({ report, fixing, onFix }: { report: AuditReport; fixing: bool
   const [provider, setProvider] = useState(-1)
   const [q, setQ] = useState('')
   const dq = useDebounced(q)
-  const [offset, setOffset] = useState(0)
+  const pages = usePages('audit', `${report.id} ${kind} ${provider} ${dq}`)
   const [selected, setSelected] = useState<Set<number>>(new Set())
   const [keep, setKeep] = useState<Record<number, number>>({})
   const [broad, setBroad] = useState<Record<number, boolean>>({})
-  useEffect(() => setOffset(0), [kind, provider, dq])
   useEffect(() => {
     setSelected(new Set())
     setKeep({})
@@ -627,9 +627,9 @@ function Findings({ report, fixing, onFix }: { report: AuditReport; fixing: bool
   const data = useAsync(
     () =>
       api.get<{ total: number; items: AuditFinding[] }>(
-        `audit/${report.id}/findings?kind=${kind}&provider=${provider}&q=${encodeURIComponent(dq)}&offset=${offset}&limit=${PAGE}`,
+        `audit/${report.id}/findings?kind=${kind}&provider=${provider}&q=${encodeURIComponent(dq)}&offset=${pages.offset}&limit=${pages.size}`,
       ),
-    [report.id, kind, provider, dq, offset],
+    [report.id, kind, provider, dq, pages.offset, pages.size],
   )
   const t = report.totals
 
@@ -717,22 +717,11 @@ function Findings({ report, fixing, onFix }: { report: AuditReport; fixing: bool
                 />
               ))}
             </div>
-            <div className="pager">
-              <span>
-                {fmtNum(offset + 1)}–{fmtNum(Math.min(offset + PAGE, data.data.total))} из {fmtNum(data.data.total)}
-              </span>
-              <div className="row-flex">
-                <Button size="sm" onClick={() => setSelected(new Set([...selected, ...data.data!.items.map((f) => f.id)]))}>
-                  Выбрать на странице
-                </Button>
-                <Button size="sm" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - PAGE))}>
-                  Назад
-                </Button>
-                <Button size="sm" disabled={offset + PAGE >= data.data.total} onClick={() => setOffset(offset + PAGE)}>
-                  Дальше
-                </Button>
-              </div>
-            </div>
+            <Pager at={pages} total={data.data.total}>
+              <Button size="sm" onClick={() => setSelected(new Set([...selected, ...data.data!.items.map((f) => f.id)]))}>
+                Выбрать на странице
+              </Button>
+            </Pager>
           </>
         )}
       </div>

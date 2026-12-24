@@ -1,11 +1,11 @@
-import { useEffect, useState } from 'react'
-import { Link } from 'react-router-dom'
-import { IconDeviceFloppy, IconPlus, IconRefresh, IconTrash } from '@tabler/icons-react'
+import { useEffect, useMemo, useState } from 'react'
+import { Link, useSearchParams } from 'react-router-dom'
+import { IconAdjustments, IconListCheck, IconPlus, IconRefresh, IconServer2, IconTrash } from '@tabler/icons-react'
 import { api, errorText } from '../lib/api'
 import { count, fmtNum, relTime } from '../lib/format'
 import { useAsync, useInterval, useNow, useTitle } from '../lib/hooks'
 import type { BlockList, GuardPage, GuardSettings } from '../lib/types'
-import { Button, Field, Input, Loading, Notice, Segmented, Select, Switch, Textarea } from '../ui/core'
+import { Button, Field, Input, Loading, Notice, SaveBar, Segmented, Select, Switch, Tabs, Textarea } from '../ui/core'
 import { Modal, useOverlay } from '../ui/overlay'
 import { crowdsecLine } from './NodeCrowdSec'
 
@@ -20,7 +20,7 @@ const FEATURES: { id: string; title: string; hint: (s: GuardSettings) => string 
     title: 'Защита от флуда',
     hint: () => 'отбрасывает лавину UDP и TCP вне соединений, а забаненные адреса — раньше и с меньшей нагрузкой на процессор',
   },
-  { id: 'bl', title: 'Блок-листы IP', hint: () => 'адреса из списков ниже (госсети, СКИПА, сканеры, Spamhaus…) блокируются полностью' },
+  { id: 'bl', title: 'Блок-листы IP', hint: () => 'адреса из включённых списков (госсети, СКИПА, сканеры, Spamhaus…) блокируются полностью' },
   {
     id: 'conn',
     title: 'Лимит соединений с одного IP',
@@ -29,7 +29,7 @@ const FEATURES: { id: string; title: string; hint: (s: GuardSettings) => string 
 ]
 
 const GROUPS: { id: BlockList['group']; title: string; note: string }[] = [
-  { id: 'key', title: 'Важные', note: 'госсети и СКИПА — включены везде' },
+  { id: 'key', title: 'Важные', note: 'госсети и СКИПА' },
   { id: 'reputation', title: 'Репутация', note: 'сканеры и известные плохие сети' },
   { id: 'own', title: 'Свои', note: 'списки по ссылке' },
 ]
@@ -54,6 +54,38 @@ function nodeState(n: GuardPage['nodes'][number], version: string): { tone: 'ok'
   return { tone: 'warn', text: 'ждёт агента' }
 }
 
+type Tab = 'nodes' | 'profile' | 'lists'
+type ListDraft = Pick<BlockList, 'id' | 'name' | 'urls' | 'enabled'>
+/** Everything on the page that waits for «Сохранить». */
+type Form = GuardSettings & { whitelistText: string; localText: string; excludeText: string; lists: ListDraft[]; /** Only those switched here. */ nodes: Record<string, boolean> }
+
+const toForm = (d: GuardPage): Form => ({
+  ...d.settings,
+  whitelistText: d.settings.whitelist.join('\n'),
+  localText: d.settings.local.join('\n'),
+  excludeText: d.settings.exclude.join('\n'),
+  lists: d.lists.map(({ id, name, urls, enabled }) => ({ id, name, urls, enabled })),
+  nodes: {},
+})
+
+/** Two forms are the same when they say the same, in whatever order. */
+const ordered = (f: Form) =>
+  JSON.stringify({
+    ...f,
+    features: [...f.features].sort(),
+    whitelist: lines(f.whitelistText),
+    local: lines(f.localText),
+    exclude: lines(f.excludeText),
+    whitelistText: '',
+    localText: '',
+    excludeText: '',
+    lists: [...f.lists].sort((a, b) => a.id.localeCompare(b.id)),
+    nodes: {},
+  })
+
+/** What is not saved yet outlives a look at another page. */
+let unsaved: Form | null = null
+
 export function Protect() {
   useTitle('Защита')
   useNow()
@@ -62,37 +94,46 @@ export function Protect() {
   const d = page.data
   const busy = !!d && (d.updating || d.nodes.some((n) => n.protect && n.online && n.guard?.applied !== (n.want || d.version)))
   useInterval(() => void page.reload(), busy ? 3000 : 15_000)
-  const [form, setForm] = useState<(GuardSettings & { whitelistText: string; localText: string; excludeText: string }) | null>(null)
+  const [params, setParams] = useSearchParams()
+  const asked = params.get('tab')
+  const tab: Tab = asked === 'profile' || asked === 'lists' ? asked : 'nodes'
+  // What is being edited; without changes the page shows what the server keeps.
+  const [draft, setDraftOnly] = useState<Form | null>(unsaved)
+  const setDraft = (f: Form | null) => {
+    unsaved = f
+    setDraftOnly(f)
+  }
+  const kept = useMemo(() => d && toForm(d), [d])
+  const form = draft || kept
+  const dirty = !!draft && !!kept && !!d && (ordered(draft) !== ordered(kept) || d.nodes.some((n) => (draft.nodes[n.id] ?? n.protect) !== n.protect))
+  useEffect(() => {
+    if (!dirty) return
+    const ask = (e: BeforeUnloadEvent) => e.preventDefault()
+    addEventListener('beforeunload', ask)
+    return () => removeEventListener('beforeunload', ask)
+  }, [dirty])
   const [saving, setSaving] = useState(false)
   const [adding, setAdding] = useState(false)
 
-  useEffect(() => {
-    if (d && !form)
-      setForm({
-        ...d.settings,
-        whitelistText: d.settings.whitelist.join('\n'),
-        localText: d.settings.local.join('\n'),
-        excludeText: d.settings.exclude.join('\n'),
-      })
-  }, [d, form])
-
-  const set = <K extends keyof NonNullable<typeof form>>(k: K, v: NonNullable<typeof form>[K]) => setForm((f) => (f ? { ...f, [k]: v } : f))
-  const toggleFeature = (id: string, on: boolean) =>
-    setForm((f) => (f ? { ...f, features: on ? [...f.features.filter((x) => x !== id), id] : f.features.filter((x) => x !== id) } : f))
+  const set = <K extends keyof Form>(k: K, v: Form[K]) => form && setDraft({ ...form, [k]: v })
+  const toggleFeature = (id: string, on: boolean) => form && set('features', on ? [...form.features.filter((x) => x !== id), id] : form.features.filter((x) => x !== id))
 
   const save = async () => {
-    if (!form) return
+    if (!form || !kept || !d) return
     setSaving(true)
+    const { whitelistText, localText, excludeText, lists, nodes, ...rest } = form
     try {
-      const st = await api.put<GuardSettings>('guard/settings', {
-        ...form,
-        whitelist: lines(form.whitelistText),
-        local: lines(form.localText),
-        exclude: lines(form.excludeText),
+      await api.put<GuardSettings>('guard/settings', {
+        ...rest,
+        whitelist: lines(whitelistText),
+        local: lines(localText),
+        exclude: lines(excludeText),
+        lists,
+        nodes: Object.fromEntries(d.nodes.filter((n) => (nodes[n.id] ?? n.protect) !== n.protect).map((n) => [n.id, nodes[n.id]])),
       })
-      setForm({ ...st, whitelistText: st.whitelist.join('\n'), localText: st.local.join('\n'), excludeText: st.exclude.join('\n') })
-      toast('Профиль сохранён: защищённые ноды получат его за полминуты')
       await page.reload()
+      setDraft(null)
+      toast('Сохранено: ноды получат изменения за полминуты')
     } catch (e) {
       toast(errorText(e), 'error')
     } finally {
@@ -100,32 +141,9 @@ export function Protect() {
     }
   }
 
-  const protect = async (id: string, on: boolean) => {
-    try {
-      await api.put(`nodes/${id}/protect`, { on })
-      await page.reload()
-    } catch (e) {
-      toast(errorText(e), 'error')
-    }
-  }
-
-  const setList = async (l: BlockList, enabled: boolean) => {
-    try {
-      await api.put(`guard/lists/${l.id}`, { name: l.name, urls: l.urls, enabled })
-      await page.reload()
-    } catch (e) {
-      toast(errorText(e), 'error')
-    }
-  }
-
-  const removeList = async (l: BlockList) => {
-    try {
-      await api.del(`guard/lists/${l.id}`)
-      await page.reload()
-    } catch (e) {
-      toast(errorText(e), 'error')
-    }
-  }
+  const protect = (id: string, on: boolean) => form && set('nodes', { ...form.nodes, [id]: on })
+  const setList = (id: string, enabled: boolean) => form && set('lists', form.lists.map((l) => (l.id === id ? { ...l, enabled } : l)))
+  const removeList = (id: string) => form && set('lists', form.lists.filter((l) => l.id !== id))
 
   const updateNow = async () => {
     try {
@@ -140,6 +158,12 @@ export function Protect() {
   if (page.error) return <Notice tone="error">{page.error.message}</Notice>
   if (!d || !form) return <Loading />
   const blOn = form.features.includes('bl')
+  // The lists as they will be: with what the server knows of those it has.
+  const lists = form.lists.map((l): BlockList & { fresh?: boolean } => {
+    const have = d.lists.find((x) => x.id === l.id)
+    return have ? { ...have, ...l } : { ...l, group: 'own', v4: 0, v6: 0, fresh: true }
+  })
+  const working = d.nodes.filter((n) => nodeState(n, n.want || d.version).tone === 'ok').length
 
   return (
     <div className="stack">
@@ -147,17 +171,37 @@ export function Protect() {
         <div>
           <h1>Защита</h1>
           <p>
-            Защита нод на nftables: анти-скан, перебор SSH, SYN-, UDP- и ICMP-флуд, мусорные пакеты, блок-листы. Один профиль на все
-            ноды, включается на каждой. Порты она не закрывает (это делает ufw), а режет атаки на открытые. После применения агент проверяет связь с
-            панелью: если её нет 2,5 минуты, защита снимается сама.
+            Правила nftables на нодах: один профиль на все, включается на каждой. Порты защита не закрывает (это делает ufw), а режет атаки на открытые. Если после
+            применения связь с панелью пропала на 2,5 минуты, защита снимается сама.
           </p>
         </div>
       </div>
 
+      <Tabs
+        label="Разделы защиты"
+        value={tab}
+        onChange={(t) => setParams(t === 'nodes' ? {} : { tab: t }, { replace: true })}
+        items={[
+          {
+            value: 'nodes',
+            label: 'Ноды',
+            icon: <IconServer2 size={16} aria-hidden />,
+            extra: d.nodes.length > 0 && <span className="tab-count">{`${working} из ${d.nodes.length}`}</span>,
+            title: `Защита действует на ${working} из ${d.nodes.length}`,
+          },
+          { value: 'profile', label: 'Профиль', icon: <IconAdjustments size={16} aria-hidden /> },
+          { value: 'lists', label: 'Блок-листы', icon: <IconListCheck size={16} aria-hidden />, extra: <span className="tab-count">{lists.filter((l) => l.enabled).length}</span> },
+        ]}
+      />
+
+      <div key={tab} className="stack page-in">
+      {tab === 'nodes' && (
       <section className="panel">
         <div className="panel-head">
-          <h2>Ноды</h2>
-          <span className="small muted">профиль {d.version}</span>
+          <h2>Где работает</h2>
+          <span className="small muted">
+            профиль <span className="mono">{d.version}</span>
+          </span>
         </div>
         {d.nodes.length === 0 ? (
           <div className="panel-body small muted">
@@ -165,28 +209,39 @@ export function Protect() {
           </div>
         ) : (
           <div className="xray-table" role="table">
+            <div className="xray-tr xray-th pt-tr" role="row">
+              <span role="columnheader">Нода</span>
+              <span role="columnheader">Состояние</span>
+              <span role="columnheader">Защита</span>
+              <span role="columnheader">CrowdSec</span>
+            </div>
             {d.nodes.map((n) => {
-              const st = nodeState(n, n.want || d.version)
+              const on = form.nodes[n.id] ?? n.protect
+              const st =
+                on === n.protect ? nodeState(n, n.want || d.version) : ({ tone: 'warn', text: on ? 'включится, когда сохраните' : 'снимется, когда сохраните' } as const)
               const cs = crowdsecLine(n.crowdsec)
               return (
                 <div key={n.id} className="xray-tr pt-tr" role="row">
                   <span role="cell" className="truncate">
-                    <span className={`dot ${n.online ? 'dot-ok' : 'dot-error'}`} aria-hidden /> <Link to={`/infra/nodes/${n.id}`}>{n.name}</Link>
+                    <Link className="pt-node" to={`/infra/nodes/${n.id}?tab=protect`}>
+                      <span className={`dot ${n.online ? 'dot-ok' : 'dot-error'}`} aria-hidden />
+                      {n.name}
+                    </Link>
                   </span>
                   <span role="cell" className={`small pt-state pt-${st.tone}`} title={st.text}>
                     {st.text}
                   </span>
                   <span role="cell">
                     <Switch
-                      checked={n.protect}
+                      checked={on}
                       disabled={n.mode !== 'manage' || !!n.guard?.foreign}
                       onChange={(v) => protect(n.id, v)}
-                      label={n.protect ? 'Включена' : 'Выключена'}
+                      label={on ? 'Включена' : 'Выключена'}
                     />
                   </span>
                   <span role="cell">
-                    <Link to={`/infra/nodes/${n.id}?tab=protect`} className="pt-cs small" title="CrowdSec этой ноды: состояние и настройка">
-                      CrowdSec <span className={`pt-${n.online ? cs.tone : 'muted'}`}>{cs.text}</span>
+                    <Link to={`/infra/nodes/${n.id}?tab=protect`} className={`pt-cs small pt-${n.online ? cs.tone : 'muted'}`} title="CrowdSec этой ноды: состояние и настройка">
+                      {cs.text}
                     </Link>
                   </span>
                 </div>
@@ -195,13 +250,15 @@ export function Protect() {
           </div>
         )}
       </section>
+      )}
 
+      {tab === 'profile' && (
       <section className="panel">
         <div className="panel-head">
-          <h2>Профиль защиты</h2>
-          <Button variant="primary" size="sm" icon={<IconDeviceFloppy size={15} />} busy={saving} onClick={save}>
-            Сохранить
-          </Button>
+          <div>
+            <h2>Что отбивать</h2>
+            <p>Мусорные пакеты отбрасываются всегда</p>
+          </div>
         </div>
         <div className="panel-body stack">
           <div className="pt-features">
@@ -247,13 +304,15 @@ export function Protect() {
           </div>
           <Field
             label="Белый список"
-            hint={`IP и сети через запятую или с новой строки: обходят все лимиты, баны и блок-листы. Адреса панели Remnawave${d.panelIps.length ? ` (${d.panelIps.join(', ')})` : ''} из «Настроек нод» добавляются сами.`}
+            hint={`IP и сети через запятую или с новой строки: обходят все лимиты, баны и блок-листы. Адреса панели Remnawave${d.panelIps.length ? ` (${d.panelIps.join(', ')})` : ''} из настроек добавляются сами.`}
           >
             {(id) => <Textarea id={id} rows={3} value={form.whitelistText} onChange={(e) => set('whitelistText', e.target.value)} />}
           </Field>
         </div>
       </section>
+      )}
 
+      {tab === 'lists' && (
       <section className={`panel ${blOn ? '' : 'pt-off'}`}>
         <div className="panel-head">
           <div>
@@ -281,24 +340,24 @@ export function Protect() {
           </div>
         </div>
         {GROUPS.map((g) => {
-          const items = d.lists.filter((l) => l.group === g.id)
+          const items = lists.filter((l) => l.group === g.id)
           if (items.length === 0) return null
           return (
             <div key={g.id} className="pt-group">
               <div className="pt-group-head">
-                <b>{g.title}</b> <span className="small muted">— {g.note}</span>
+                <b>{g.title}</b> <span className="small muted">{g.note}</span>
               </div>
               {items.map((l) => (
                 <div key={l.id} className="pt-list">
-                  <Switch checked={l.enabled} onChange={(v) => setList(l, v)} label={l.name} hint={l.urls.join(' · ')} />
+                  <Switch checked={l.enabled} onChange={(v) => setList(l.id, v)} label={l.name} hint={l.urls.join(', ')} />
                   <span className="small pt-list-stat">
                     {l.version ? (
                       <>
                         {fmtNum(l.v4 + l.v6)} {l.v6 ? `(IPv6: ${fmtNum(l.v6)})` : ''}
-                        <span className="muted"> · {relTime(l.updated)}</span>
+                        <span className="muted line">{relTime(l.updated)}</span>
                       </>
                     ) : (
-                      <span className="muted">{l.enabled ? 'ещё не скачан' : '—'}</span>
+                      <span className="muted">{l.fresh ? 'скачается, когда сохраните' : l.enabled ? 'ещё не скачан' : '—'}</span>
                     )}
                     {l.status === 'fail' && <span className="pt-error line">{l.error}</span>}
                   </span>
@@ -309,7 +368,8 @@ export function Protect() {
                       iconOnly
                       icon={<IconTrash size={15} />}
                       aria-label="Удалить список"
-                      onClick={() => removeList(l)}
+                      title="Удалить список"
+                      onClick={() => removeList(l.id)}
                     />
                   )}
                 </div>
@@ -325,39 +385,38 @@ export function Protect() {
             {(id) => <Textarea id={id} rows={4} value={form.excludeText} onChange={(e) => set('excludeText', e.target.value)} />}
           </Field>
         </div>
-        <div className="panel-foot">
-          <Button variant="primary" icon={<IconDeviceFloppy size={16} />} busy={saving} onClick={save}>
-            Сохранить профиль
-          </Button>
-        </div>
       </section>
+      )}
+      </div>
+      <SaveBar show={dirty} busy={saving} onSave={save} onReset={() => setDraft(null)} />
 
-      <AddList open={adding} onClose={() => setAdding(false)} onDone={() => void page.reload()} />
+      <AddList open={adding} onClose={() => setAdding(false)} taken={form.lists} onAdd={(l) => set('lists', [...form.lists, l])} />
     </div>
   )
 }
 
-function AddList({ open, onClose, onDone }: { open: boolean; onClose: () => void; onDone: () => void }) {
-  const { toast } = useOverlay()
+function AddList({ open, onClose, taken, onAdd }: { open: boolean; onClose: () => void; taken: ListDraft[]; onAdd: (l: ListDraft) => void }) {
   const [id, setId] = useState('')
   const [name, setName] = useState('')
   const [urls, setUrls] = useState('')
-  const [busy, setBusy] = useState(false)
-  const submit = async () => {
-    setBusy(true)
-    try {
-      await api.put(`guard/lists/${id.trim().toLowerCase()}`, { name, urls: lines(urls), enabled: true })
-      toast('Список добавлен, панель скачает его за минуту')
-      setId('')
-      setName('')
-      setUrls('')
-      onDone()
-      onClose()
-    } catch (e) {
-      toast(errorText(e), 'error')
-    } finally {
-      setBusy(false)
-    }
+  const [error, setError] = useState('')
+  useEffect(() => {
+    if (!open) return
+    setId('')
+    setName('')
+    setUrls('')
+    setError('')
+  }, [open])
+  // The same rules as on the server: found here, not after «Сохранить».
+  const submit = () => {
+    const code = id.trim().toLowerCase()
+    const links = lines(urls)
+    const bad = links.find((u) => !u.startsWith('https://'))
+    if (!/^[a-z0-9]{1,10}$/.test(code) || code === 'local') return setError('Код: латиница и цифры, до 10 знаков, кроме «local».')
+    if (taken.some((l) => l.id === code)) return setError(`Список с кодом «${code}» уже есть.`)
+    if (bad) return setError(`Ссылка должна начинаться с https://: ${bad}`)
+    onAdd({ id: code, name: name.trim(), urls: links, enabled: true })
+    onClose()
   }
   return (
     <Modal
@@ -369,13 +428,14 @@ function AddList({ open, onClose, onDone }: { open: boolean; onClose: () => void
           <Button variant="ghost" onClick={onClose}>
             Отмена
           </Button>
-          <Button variant="primary" busy={busy} disabled={!id || !name || !urls} onClick={submit}>
+          <Button variant="primary" disabled={!id.trim() || !name.trim() || !urls.trim()} onClick={submit}>
             Добавить
           </Button>
         </>
       }
     >
       <div className="stack">
+        {error && <Notice tone="error">{error}</Notice>}
         <Field label="Код" hint="латиница и цифры, до 10 знаков: имя набора на нодах">
           {(fid) => <Input id={fid} mono value={id} onChange={(e) => setId(e.target.value)} placeholder="myscan" />}
         </Field>

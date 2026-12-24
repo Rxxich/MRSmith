@@ -1,19 +1,23 @@
 import { useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { IconAlertTriangle, IconBan, IconX } from '@tabler/icons-react'
+import { IconAlertTriangle, IconBan, IconFileAlert, IconShieldX, IconUsers, IconWorldSearch } from '@tabler/icons-react'
 import { api } from '../lib/api'
-import { count, dateTime, fmtClock, fmtCompact, fmtNum } from '../lib/format'
+import { dateTime, fmtCompact, fmtNum, relTime } from '../lib/format'
 import { useAsync, useDebounced, useInterval, useTitle } from '../lib/hooks'
-import type { LogLine, NodeList, XrayReport } from '../lib/types'
-import { Button, Input, Loading, Notice, Segmented, Select } from '../ui/core'
+import type { LogLine, NodeList, Paged, XrayIPRow, XrayReport } from '../lib/types'
+import { Loading, Notice, SearchBox, Segmented, Select, Tabs } from '../ui/core'
 import { LineChart } from '../ui/chart'
 import { OwnerLine, useIPInfo } from '../ui/ipinfo'
 import { Roll } from '../ui/counter'
+import { Pager, usePages } from '../ui/pager'
+import { Clients } from './XrayClients'
 import { Dests, type DestKind } from './XrayDests'
 import { RuAlert, RuFilter } from './XrayRussian'
 
 type Range = 'hour' | 'day' | 'week'
 type Kind = 'host' | 'user' | 'ip'
+type Tab = 'dests' | 'users' | 'rejects' | 'errors'
+const TABS: Tab[] = ['dests', 'users', 'rejects', 'errors']
 
 const RANGE_MS: Record<Range, number> = { hour: 3600e3, day: 86400e3, week: 7 * 86400e3 }
 const KIND_HINT: Record<Kind, string> = {
@@ -31,6 +35,9 @@ export function XrayLogs() {
   const list = (params.get('list') as DestKind) || 'site'
   const ru = params.get('ru') === '1'
   const blocked = params.get('block') === '1'
+  const wanted = params.get('tab') as Tab
+  // Refused before they went anywhere: no rule there.
+  const tab: Tab = TABS.includes(wanted) && !(blocked && wanted === 'rejects') ? wanted : 'dests'
   const [text, setText] = useState(params.get('q') || '')
   const q = useDebounced(text.trim(), 350)
   const set = (patch: Record<string, string>) => {
@@ -44,7 +51,7 @@ export function XrayLogs() {
   const nodes = useAsync(() => api.get<NodeList>('nodes'), [])
   const qs = new URLSearchParams({ range, ...(node ? { node } : {}), ...(q ? { [kind]: q } : {}), ...(ru ? { ru: '1' } : {}), ...(blocked ? { block: '1' } : {}) }).toString()
   const rep = useAsync(() => api.get<{ report: XrayReport; keepDays: number }>(`xray?${qs}`), [qs])
-  const errs = useAsync(() => api.get<LogLine[]>(`xray/errors${node ? `?node=${node}` : ''}`), [node])
+  const errs = useAsync(() => api.get<Paged<LogLine>>(`xray/errors?size=1${node ? `&node=${node}` : ''}`), [node])
   useInterval(() => {
     void rep.reload()
     void errs.reload()
@@ -54,9 +61,11 @@ export function XrayLogs() {
   // A node without a link reads nothing now, whatever it said last.
   const withLogs = (nodes.data?.nodes || []).filter((n) => n.online && n.info.xray?.accessLog)
   const without = (nodes.data?.nodes || []).filter((n) => n.online && !n.info.xray?.accessLog)
+  // One client or site: the first thing to see is where it went; an address, who came from it.
   const drill = (k: Kind, v: string) => {
     setText(v)
-    set({ kind: k, q: v })
+    set({ kind: k, q: v, tab: k === 'ip' ? 'users' : '' })
+    window.scrollTo({ top: 0, behavior: 'smooth' })
   }
   const r = rep.data?.report
 
@@ -75,7 +84,7 @@ export function XrayLogs() {
         nodeName={nodeName}
         onShow={(r) => {
           setText('')
-          set({ ru: '1', block: '', q: '', node: '', range: 'day', list: r.sites > 0 ? '' : 'ip' })
+          set({ ru: '1', block: '', q: '', node: '', range: 'day', list: r.sites > 0 ? '' : 'ip', tab: '' })
         }}
       />
 
@@ -94,8 +103,8 @@ export function XrayLogs() {
           onChange={(v) => set({ range: v })}
           options={[
             { value: 'hour', label: 'Час' },
-            { value: 'day', label: 'Сутки' },
-            { value: 'week', label: 'Неделя' },
+            { value: 'day', label: '24 часа' },
+            { value: 'week', label: '7 дней' },
           ]}
         />
         <Segmented
@@ -119,32 +128,16 @@ export function XrayLogs() {
           BLOCK
         </button>
         <RuFilter on={ru} onChange={(v) => set({ ru: v ? '1' : '' })} />
-        <div className="xray-search">
-          <Input
-            mono
-            value={text}
-            onChange={(e) => {
-              setText(e.target.value)
-              set({ q: e.target.value.trim() })
-            }}
-            placeholder={kind === 'host' ? 'x.com' : kind === 'user' ? '101' : '203.0.113.7'}
-            aria-label={KIND_HINT[kind]}
-            title={KIND_HINT[kind]}
-          />
-          {text && (
-            <Button
-              variant="ghost"
-              size="sm"
-              iconOnly
-              icon={<IconX size={15} />}
-              aria-label="Сбросить поиск"
-              onClick={() => {
-                setText('')
-                set({ q: '' })
-              }}
-            />
-          )}
-        </div>
+        <SearchBox
+          className="xray-search"
+          value={text}
+          onChange={(v) => {
+            setText(v)
+            set({ q: v.trim() })
+          }}
+          placeholder={kind === 'host' ? 'x.com' : kind === 'user' ? '101' : '203.0.113.7'}
+          label={KIND_HINT[kind]}
+        />
       </div>
 
       {nodes.data && withLogs.length === 0 && (
@@ -194,19 +187,37 @@ export function XrayLogs() {
             <Notice tone="warn">Часть строк ({fmtNum(r.dropped)}) не вошла в сводки: за 5 минут было слишком много разных адресов.</Notice>
           )}
           {r.timeline.length > 0 && (
-            <LineChart
-              title={`${blocked ? 'Заблокированные подключения' : 'Подключения'}${ru ? ' в Россию' : ''} за 5 минут`}
-              times={r.timeline.map((p) => new Date(p.at).getTime())}
-              series={[{ name: 'Подключения', values: r.timeline.map((p) => p.conns) }]}
-              from={Date.now() - RANGE_MS[range]}
-              to={Date.now()}
-              step={300}
-              format={(v) => fmtNum(Math.round(v))}
-              axisFormat={fmtCompact}
-              integer
-              height={130}
-            />
+            <section className="panel">
+              <LineChart
+                title={`${blocked ? 'Заблокированные подключения' : 'Подключения'}${ru ? ' в Россию' : ''} за 5 минут`}
+                times={r.timeline.map((p) => new Date(p.at).getTime())}
+                series={[{ name: 'Подключения', values: r.timeline.map((p) => p.conns) }]}
+                from={Date.now() - RANGE_MS[range]}
+                to={Date.now()}
+                step={300}
+                format={(v) => fmtNum(Math.round(v))}
+                axisFormat={fmtCompact}
+                integer
+                height={130}
+              />
+            </section>
           )}
+        </>
+      )}
+
+      <Tabs
+        label="Подробности"
+        value={tab}
+        onChange={(t) => set({ tab: t === 'dests' ? '' : t })}
+        items={[
+          { value: 'dests', label: 'Куда ходили', icon: <IconWorldSearch size={16} aria-hidden /> },
+          { value: 'users', label: 'Клиенты', icon: <IconUsers size={16} aria-hidden />, extra: r && <span className="tab-count">{fmtNum(r.users)}</span> },
+          ...(blocked ? [] : [{ value: 'rejects' as const, label: 'Отклонённые', icon: <IconShieldX size={16} aria-hidden />, extra: r && <span className="tab-count">{fmtNum(r.rejectIps)}</span> }]),
+          { value: 'errors', label: 'Ошибки Xray', icon: <IconFileAlert size={16} aria-hidden />, extra: !!errs.data?.total && <span className="tab-count">{fmtNum(errs.data.total)}</span> },
+        ]}
+      />
+      <div key={tab} className="stack page-in">
+        {tab === 'dests' && (
           <Dests
             filter={qs}
             empty={blocked ? 'За этот период Xray ничего такого не блокировал.' : 'За этот период пусто.'}
@@ -215,133 +226,144 @@ export function XrayLogs() {
             nodeName={nodeName}
             onUser={(u) => drill('user', u)}
             onHost={(h) => drill('host', h)}
+            onIP={(ip) => drill('ip', ip)}
           />
-          <TopUsers rows={r.topUsers} nodeName={nodeName} onPick={(u) => drill('user', u)} />
-          <div className={blocked ? undefined : 'grid-2'}>
-            <TopIPs title="Адреса клиентов" hint={blocked ? 'Откуда эти клиенты подключались в то же время' : 'Откуда подключались'} rows={r.topIps} onPick={(ip) => drill('ip', ip)} />
-            {!blocked && <TopIPs title="Отклонённые" hint="Неверный ID, сканеры, пробы протокола" rows={r.rejects} onPick={(ip) => drill('ip', ip)} />}
-          </div>
-          <p className="small muted">Сводки хранятся {rep.data?.keepDays} дней (MRSMITH_TELEMETRY_DAYS).</p>
-        </>
-      )}
-
-      <section className="panel">
-        <div className="panel-head">
-          <div>
-            <h2>Ошибки Xray</h2>
-            <p>Строки [Error] и [Warning] из error.log</p>
-          </div>
-        </div>
-        {!errs.data ? (
-          <Loading />
-        ) : errs.data.length === 0 ? (
-          <div className="panel-body small muted">Ошибок нет.</div>
-        ) : (
-          <div className="log-lines">
-            {errs.data.slice(0, 100).map((l, i) => (
-              <div key={i} className="log-line">
-                {l.level === 'error' && <IconAlertTriangle size={14} className="text-error" aria-label="ошибка" />}
-                <span className="small muted nowrap">
-                  {dateTime(l.at)} · {nodeName(l.node)}
-                </span>
-                <code>{l.text}</code>
-              </div>
-            ))}
-          </div>
         )}
-      </section>
+        {tab === 'users' && (
+          <Clients
+            filter={qs}
+            empty={blocked ? 'За этот период ни у кого ничего не блокировалось.' : 'За этот период никто не подключался.'}
+            nodeName={nodeName}
+            onUser={(u) => drill('user', u)}
+            onIP={(ip) => drill('ip', ip)}
+          />
+        )}
+        {tab === 'rejects' && <Rejects filter={qs} nodeName={nodeName} />}
+        {tab === 'errors' && <Errors node={node} nodeName={nodeName} />}
+        {rep.data && <p className="small muted">Сводки хранятся {rep.data.keepDays} дней (MRSMITH_TELEMETRY_DAYS).</p>}
+      </div>
     </div>
   )
 }
 
-function Rows<T>({ title, hint, rows, head, cells, wide }: { title: string; hint: string; /** Takes the whole width: roomier columns. */ wide?: boolean; rows: T[]; head: string[]; cells: (r: T) => React.ReactNode[] }) {
+type Level = '' | 'error' | 'warning'
+
+function Errors({ node, nodeName }: { node: string; nodeName: (id: string) => string }) {
+  const [text, setText] = useState('')
+  const [level, setLevel] = useState<Level>('')
+  const q = useDebounced(text.trim(), 300)
+  const list = new URLSearchParams({ ...(node ? { node } : {}), ...(level ? { level } : {}), ...(q ? { q } : {}) }).toString()
+  const at = usePages('xray-errors', list)
+  const qs = `${list}&page=${at.page}&size=${at.size}`
+  const res = useAsync(() => api.get<Paged<LogLine>>(`xray/errors?${qs}`), [qs])
+  useInterval(() => void res.reload(), 60_000)
+  const r = res.data
   return (
     <section className="panel">
       <div className="panel-head">
         <div>
-          <h2>{title}</h2>
-          <p>{hint}</p>
+          <h2>Ошибки Xray</h2>
+          <p>Строки [Error] и [Warning] из error.log</p>
         </div>
+        <Segmented
+          label="Какие показать"
+          value={level}
+          onChange={setLevel}
+          options={[
+            { value: '', label: 'Все' },
+            { value: 'error', label: 'Ошибки' },
+            { value: 'warning', label: 'Предупреждения' },
+          ]}
+        />
       </div>
-      {rows.length === 0 ? (
-        <div className="panel-body small muted">Пусто.</div>
+      <div className="dest-tools">
+        <SearchBox value={text} onChange={setText} placeholder="Слова из строки, адрес или порт" />
+      </div>
+      {res.error && (
+        <div className="panel-body">
+          <Notice tone="error">{res.error.message}</Notice>
+        </div>
+      )}
+      {!r ? (
+        !res.error && <Loading />
+      ) : r.total === 0 ? (
+        <div className="panel-body small muted">{q || level ? 'Таких строк нет.' : 'Ошибок нет.'}</div>
       ) : (
-        <div className={`xray-table ${wide ? 'xray-wide' : ''}`} role="table">
-          <div className="xray-tr xray-th" role="row">
-            {head.map((h) => (
-              <span key={h} role="columnheader">
-                {h}
-              </span>
+        <>
+          <div className="log-lines" aria-busy={res.loading}>
+            {r.rows.map((l, i) => (
+              <div key={i} className={l.level === 'error' ? 'log-line is-bad' : 'log-line'}>
+                <span className="small muted nowrap">{dateTime(l.at)}</span>
+                <span className="small nowrap truncate">{nodeName(l.node)}</span>
+                <code>
+                  {l.level === 'error' && <IconAlertTriangle size={14} aria-label="ошибка" />}
+                  {l.text}
+                </code>
+              </div>
             ))}
           </div>
-          {rows.slice(0, 30).map((r, i) => (
-            <div key={i} className="xray-tr" role="row">
-              {cells(r).map((c, j) => (
-                <span key={j} role="cell">
-                  {c}
-                </span>
-              ))}
-            </div>
-          ))}
-        </div>
+          <Pager at={at} total={r.total} />
+        </>
       )}
     </section>
   )
 }
 
-function Pick({ onClick, children }: { onClick: () => void; children: string }) {
+function Rejects({ filter, nodeName }: { filter: string; nodeName: (id: string) => string }) {
+  const at = usePages('rejects', filter)
+  const qs = `${filter}&page=${at.page}&size=${at.size}`
+  const res = useAsync(() => api.get<Paged<XrayIPRow>>(`xray/rejects?${qs}`), [qs])
+  useInterval(() => void res.reload(), 60_000)
+  const r = res.data
+  const info = useIPInfo(r?.rows.map((x) => x.ip))
   return (
-    <button type="button" className="link-btn mono truncate" onClick={onClick} title={children}>
-      {children}
-    </button>
-  )
-}
-
-function TopUsers({ rows, nodeName, onPick }: { rows: XrayReport['topUsers']; nodeName: (id: string) => string; onPick: (u: string) => void }) {
-  return (
-    <Rows
-      title="Клиенты"
-      hint="Больше всего подключений. Нажмите ID, чтобы увидеть всё только по нему"
-      wide
-      rows={rows}
-      head={['Клиент', 'Подключения', 'Адресов', 'Куда ходил', 'Когда']}
-      cells={(u) => [
-        <span className="xray-user">
-          {u.user ? <Pick onClick={() => onPick(u.user)}>{u.user}</Pick> : <span className="muted">без ID</span>}
-          {!!u.ru && (
-            <span className="ru-mark" title="Подключения к российским адресам за период">
-              Россия {fmtNum(u.ru)}
-            </span>
-          )}
-        </span>,
-        fmtNum(u.conns),
-        u.ips,
-        count(u.hosts, ['место', 'места', 'мест']),
-        <span className="small muted" title={u.nodes.map(nodeName).join(', ')}>
-          {fmtClock(u.last)}
-        </span>,
-      ]}
-    />
-  )
-}
-
-function TopIPs({ title, hint, rows, onPick }: { title: string; hint: string; rows: XrayReport['topIps']; onPick: (ip: string) => void }) {
-  const info = useIPInfo(rows.slice(0, 30).map((r) => r.ip))
-  return (
-    <Rows
-      title={title}
-      hint={hint}
-      rows={rows}
-      head={['Адрес', 'Раз', 'Клиенты', 'Когда']}
-      cells={(r) => [
-        <div className="truncate">
-          <Pick onClick={() => onPick(r.ip)}>{r.ip}</Pick>
-          <OwnerLine info={info.get(r.ip)} />
-        </div>,
-        fmtNum(r.conns),
-        <span className="small mono truncate">{r.users?.join(', ') || '—'}</span>,
-        <span className="small muted">{fmtClock(r.last)}</span>,
-      ]}
-    />
+    <section className="panel">
+      <div className="panel-head">
+        <div>
+          <h2>Отклонённые</h2>
+          <p>Неверный ID, сканеры, пробы протокола</p>
+        </div>
+      </div>
+      {res.error && (
+        <div className="panel-body">
+          <Notice tone="error">{res.error.message}</Notice>
+        </div>
+      )}
+      {!r ? (
+        !res.error && <Loading />
+      ) : r.total === 0 ? (
+        <div className="panel-body small muted">Пусто.</div>
+      ) : (
+        <>
+          <div className="xray-table" role="table" aria-busy={res.loading}>
+            <div className="xray-tr xray-th rej-tr" role="row">
+              <span role="columnheader">Адрес</span>
+              <span role="columnheader">Раз</span>
+              <span role="columnheader">Ноды</span>
+              <span role="columnheader">Последний</span>
+            </div>
+            {r.rows.map((x) => {
+              const where = (x.nodes || []).map(nodeName).join(', ')
+              return (
+                <div key={x.ip} className="xray-tr rej-tr" role="row">
+                  <span role="cell" className="sec-addr">
+                    <span className="mono truncate line">{x.ip}</span>
+                    <OwnerLine info={info.get(x.ip)} />
+                  </span>
+                  <span role="cell">{fmtNum(x.conns)}</span>
+                  <span role="cell" className="small truncate" title={where}>
+                    {where || '—'}
+                  </span>
+                  <span role="cell" className="small muted" title={dateTime(x.last)}>
+                    {relTime(x.last)}
+                  </span>
+                </div>
+              )
+            })}
+          </div>
+          <Pager at={at} total={r.total} />
+        </>
+      )}
+    </section>
   )
 }

@@ -177,7 +177,7 @@ func (s *Service) CreateJob(node string, req JobRequest) (*Job, error) {
 			return nil, err
 		}
 		if key == "" {
-			return nil, apperr.Bad("сначала сохраните SECRET_KEY в «Настройках нод»")
+			return nil, apperr.Bad("сначала сохраните SECRET_KEY в «Настройках», вкладка «Ноды»")
 		}
 		sp := *spec
 		sp.SecretKey = ""

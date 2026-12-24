@@ -79,7 +79,7 @@ export function NetworkCard({
         <Loading />
       ) : !res.data.ready ? (
         <Notice>
-          Сведения об IP выключены или базы ещё скачиваются. Включить можно в <Link to="/settings">настройках</Link>.
+          Сведения об IP выключены или базы ещё скачиваются. Включить можно в <Link to="/settings?tab=ip">настройках</Link>.
         </Notice>
       ) : info ? (
         <NetworkFacts info={info} addTo={addTo} />

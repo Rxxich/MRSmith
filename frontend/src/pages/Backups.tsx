@@ -247,8 +247,7 @@ export function BackupsPanel() {
   )
 }
 
-/** The temper strip again: it cools from the last automatic backup to the
- *  next one. */
+/** The way from the last automatic backup to the next one. */
 function Schedule({ st }: { st: BackupStatus }) {
   const every = st.settings.everyHours * 3600_000
   const last = st.lastAutoAt ? new Date(st.lastAutoAt).getTime() : 0
@@ -256,8 +255,8 @@ function Schedule({ st }: { st: BackupStatus }) {
   const next = st.nextAutoAt && new Date(st.nextAutoAt).getTime() > Date.now() + 45_000 ? relTime(st.nextAutoAt) : 'в течение минуты'
   return (
     <div>
-      <div className={f === null ? 'temper is-manual' : 'temper'} role="img" aria-label={`Следующий автоматический бэкап ${next}`}>
-        {f !== null && <span className="temper-cover" style={{ width: `${(1 - Math.max(f, 0.03)) * 100}%` }} />}
+      <div className="temper" role="img" aria-label={`Следующий автоматический бэкап ${next}`}>
+        {f !== null && <i style={{ transform: `scaleX(${Math.max(f, 0.02)})` }} />}
       </div>
       <div className="temper-legend">
         <span>{last ? `Последний автоматический ${relTime(st.lastAutoAt)}` : 'Автоматических бэкапов ещё не было'}</span>

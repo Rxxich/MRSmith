@@ -143,7 +143,7 @@ export function MapSettingsPanel({
   return (
     <>
       <div className="panel-head">
-        <h2>Настройки карты</h2>
+        <h2>Вид карты</h2>
         <Button variant="ghost" size="sm" iconOnly icon={<IconX size={16} />} onClick={onClose} aria-label="Закрыть настройки" />
       </div>
       <div className="ms-body" id="map-settings">

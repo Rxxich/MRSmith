@@ -57,19 +57,19 @@ export function ObjectPicker({ open, onClose, onPick }: Props) {
           ) : (
             <div className="entries">
               {up !== null && (
-                <button type="button" className="entry pick" onClick={() => setPrefix(up)}>
+                <button type="button" className="entry pick-row" onClick={() => setPrefix(up)}>
                   <span className="entry-text">..</span>
                 </button>
               )}
               {listing.data.folders.map((f) => (
-                <button key={f} type="button" className="entry pick" onClick={() => setPrefix(f)}>
+                <button key={f} type="button" className="entry pick-row" onClick={() => setPrefix(f)}>
                   <span className="entry-text row-flex">
-                    <IconFolder size={15} color="var(--straw)" aria-hidden /> {f.slice(prefix.length)}
+                    <IconFolder size={15} color="var(--ink-2)" aria-hidden /> {f.slice(prefix.length)}
                   </span>
                 </button>
               ))}
               {listing.data.objects.map((o) => (
-                <button key={o.key} type="button" className="entry pick" onClick={() => onPick(o.bucket, o.key)}>
+                <button key={o.key} type="button" className="entry pick-row" onClick={() => onPick(o.bucket, o.key)}>
                   <span className={isRuleFile(o.key) ? 'entry-text row-flex' : 'entry-text row-flex muted'}>
                     <IconFile size={15} aria-hidden /> {o.key.slice(prefix.length)}
                   </span>

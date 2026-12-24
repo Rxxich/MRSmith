@@ -40,13 +40,13 @@ func TestXrayQuery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if all.Conns != 11 || all.Users != 3 || all.Rejected != 9 || len(all.Timeline) != 2 || all.TopUsers[0].User != "101" || all.TopUsers[0].Conns != 7 || all.TopUsers[0].IPs != 2 {
+	if all.Conns != 11 || all.Users != 3 || all.Rejected != 9 || len(all.Timeline) != 2 || all.Clients[0].User != "101" || all.Clients[0].Conns != 7 || all.Clients[0].IPs != 2 {
 		t.Fatalf("all: %+v", all)
 	}
 
 	// who went to x.com: the name and its subdomains, on both nodes
 	x, _ := s.QueryXray(XrayQuery{From: now.Add(-time.Hour), To: *now, Host: "x.com"})
-	if len(x.TopUsers) != 2 || x.Conns != 7 {
+	if len(x.Clients) != 2 || x.Conns != 7 {
 		t.Fatalf("host: %+v", x)
 	}
 	d, _ := s.QueryDests(DestQuery{XrayQuery: XrayQuery{From: now.Add(-time.Hour), To: *now, Host: "x.com"}, Kind: DestSite})
@@ -56,13 +56,13 @@ func TestXrayQuery(t *testing.T) {
 
 	// one user: their sites and addresses
 	u, _ := s.QueryXray(XrayQuery{From: now.Add(-time.Hour), To: *now, User: "101"})
-	if len(u.TopUsers) != 1 || u.TopUsers[0].Hosts != 3 || len(u.TopIPs) != 2 {
+	if len(u.Clients) != 1 || u.Clients[0].Hosts != 3 || len(u.Clients[0].Addrs) != 2 {
 		t.Fatalf("user: %+v", u)
 	}
 
 	// one node
 	b, _ := s.QueryXray(XrayQuery{Node: "nodeB", From: now.Add(-time.Hour), To: *now})
-	if b.Conns != 1 || b.TopUsers[0].User != "103" {
+	if b.Conns != 1 || b.Clients[0].User != "103" {
 		t.Fatalf("node: %+v", b)
 	}
 

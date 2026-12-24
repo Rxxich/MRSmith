@@ -71,8 +71,9 @@ func (s *Server) handleAlerts(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	now := time.Now().UTC()
+	off, n := pageOf(r)
 	rep, err := s.tm.Alerts(telemetry.AlertQuery{
-		Node: node, From: now.Add(-span(r, 24*time.Hour)), To: now, Text: truncate(r.URL.Query().Get("q"), 100), Limit: PageSize, Offset: pageOffset(r),
+		Node: node, From: now.Add(-span(r, 24*time.Hour)), To: now, Text: truncate(r.URL.Query().Get("q"), 100), Limit: n, Offset: off,
 	})
 	if err != nil {
 		return err
@@ -182,7 +183,8 @@ func (s *Server) handleBlockLists(w http.ResponseWriter, r *http.Request) error 
 		return apperr.Bad("неизвестный список")
 	}
 	sp := span(r, 24*time.Hour)
-	rep, err := s.tm.BlockListHits(telemetry.ListQuery{Node: node, Since: time.Now().Add(-sp), Kind: kind, Text: truncate(q.Get("q"), 60), Limit: PageSize, Offset: pageOffset(r)})
+	off, n := pageOf(r)
+	rep, err := s.tm.BlockListHits(telemetry.ListQuery{Node: node, Since: time.Now().Add(-sp), Kind: kind, Text: truncate(q.Get("q"), 60), Limit: n, Offset: off})
 	if err != nil {
 		return err
 	}
@@ -204,16 +206,21 @@ func (s *Server) handleBlockLists(w http.ResponseWriter, r *http.Request) error 
 	return nil
 }
 
-// PageSize is how many rows one page of the security lists has.
-const PageSize = 100
+// maxPage is the most rows one page of a list has, and how many it has when
+// nobody says.
+const maxPage = 100
 
-// pageOffset reads ?page= (from 0).
-func pageOffset(r *http.Request) int {
+// pageOf reads ?page= (from 0) and ?size=: how many rows to skip and to give.
+func pageOf(r *http.Request) (off, n int) {
+	n, err := strconv.Atoi(r.URL.Query().Get("size"))
+	if err != nil || n < 1 || n > maxPage {
+		n = maxPage
+	}
 	p, err := strconv.Atoi(r.URL.Query().Get("page"))
 	if err != nil || p < 0 {
-		return 0
+		p = 0
 	}
-	return min(p, 10000) * PageSize
+	return min(p, 100000) * n, n
 }
 
 func listIDOK(v string) bool {

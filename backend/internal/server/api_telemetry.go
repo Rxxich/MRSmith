@@ -46,25 +46,72 @@ func queryNode(r *http.Request) (string, error) {
 	return n, nil
 }
 
-func (s *Server) handleXray(w http.ResponseWriter, r *http.Request) error {
+// xrayQuery reads the filters all Xray lists share.
+func (s *Server) xrayQuery(r *http.Request) (telemetry.XrayQuery, error) {
 	if err := s.telemetryOn(); err != nil {
-		return err
+		return telemetry.XrayQuery{}, err
 	}
 	node, err := queryNode(r)
 	if err != nil {
-		return err
+		return telemetry.XrayQuery{}, err
 	}
 	q := r.URL.Query()
 	now := time.Now().UTC()
-	rep, err := s.tm.QueryXray(telemetry.XrayQuery{
+	return telemetry.XrayQuery{
 		Node: node, From: now.Add(-span(r, 24*time.Hour)), To: now,
-		User: truncate(q.Get("user"), 100), IP: truncate(q.Get("ip"), 60), Host: truncate(q.Get("host"), 200), Limit: 100,
+		User: truncate(q.Get("user"), 100), IP: truncate(q.Get("ip"), 60), Host: truncate(q.Get("host"), 200),
 		Ru: s.ruWhyNow(), OnlyRu: q.Get("ru") == "1", OnlyBlocked: q.Get("block") == "1",
-	})
+	}, nil
+}
+
+func (s *Server) handleXray(w http.ResponseWriter, r *http.Request) error {
+	q, err := s.xrayQuery(r)
+	if err != nil {
+		return err
+	}
+	rep, err := s.tm.QueryXray(q)
 	if err != nil {
 		return err
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"report": rep, "keepDays": s.tm.KeepDays()})
+	return nil
+}
+
+// handleXrayClients lists the clients with their addresses, page by page.
+func (s *Server) handleXrayClients(w http.ResponseWriter, r *http.Request) error {
+	q, err := s.xrayQuery(r)
+	if err != nil {
+		return err
+	}
+	rep, err := s.tm.QueryXray(q)
+	if err != nil {
+		return err
+	}
+	rows := rep.Clients
+	if text := strings.ToLower(strings.TrimSpace(truncate(r.URL.Query().Get("q"), 100))); text != "" {
+		rows = slices.DeleteFunc(rows, func(u telemetry.UserRow) bool {
+			return !strings.Contains(strings.ToLower(u.User), text) &&
+				!slices.ContainsFunc(u.Addrs, func(a telemetry.ClientAddr) bool { return strings.HasPrefix(a.IP, text) })
+		})
+	}
+	telemetry.SortClients(rows, r.URL.Query().Get("sort"))
+	off, n := pageOf(r)
+	writeJSON(w, http.StatusOK, telemetry.PageOf(rows, off, n))
+	return nil
+}
+
+// handleXrayRejects lists the addresses Xray refused, page by page.
+func (s *Server) handleXrayRejects(w http.ResponseWriter, r *http.Request) error {
+	q, err := s.xrayQuery(r)
+	if err != nil {
+		return err
+	}
+	rep, err := s.tm.QueryXray(q)
+	if err != nil {
+		return err
+	}
+	off, n := pageOf(r)
+	writeJSON(w, http.StatusOK, telemetry.PageOf(rep.Rejects, off, n))
 	return nil
 }
 
@@ -118,36 +165,49 @@ func (s *Server) handleRussian(w http.ResponseWriter, r *http.Request) error {
 	return s.writeRussian(w, nil)
 }
 
-func (s *Server) writeRussian(w http.ResponseWriter, skipped []string) error {
+// ruWatch is the warning about Russian addresses and what it is made from.
+type ruWatch struct {
+	On bool `json:"on"`
+	// Owners: without the IP databases only names are looked at.
+	Owners bool `json:"owners"`
+	// Domains is the size of the list, Own: it is not the default one.
+	Domains int  `json:"domains"`
+	Own     bool `json:"own"`
+	// Skipped are the entries of a list just saved that are no domains.
+	Skipped []string            `json:"skipped,omitempty"`
+	Report  *telemetry.RuReport `json:"report,omitempty"`
+}
+
+func (s *Server) russianNow() (*ruWatch, error) {
 	p := prefs.Load(s.db)
 	list, own := ruDomains(p)
-	out := struct {
-		On bool `json:"on"`
-		// Owners: without the IP databases only names are looked at.
-		Owners bool `json:"owners"`
-		// Domains is the size of the list, Own: it is not the default one.
-		Domains int  `json:"domains"`
-		Own     bool `json:"own"`
-		// Skipped are the entries of a list just saved that are no domains.
-		Skipped []string            `json:"skipped,omitempty"`
-		Report  *telemetry.RuReport `json:"report,omitempty"`
-	}{On: !p.RuOff, Owners: s.ipinfo != nil && s.ipinfo.Ready(), Domains: len(list), Own: own, Skipped: skipped}
-	if out.On {
-		now := time.Now().UTC()
-		h := fnv.New64a()
-		for _, d := range list {
-			_, _ = io.WriteString(h, d+"\n")
-		}
-		version := strconv.FormatUint(h.Sum64(), 16)
-		if s.ipinfo != nil {
-			version += s.ipinfo.Version()
-		}
-		rep, err := s.tm.Russian(telemetry.RuQuery{From: now.Add(-24 * time.Hour), To: now, Seen: p.RuSeen, Why: s.ruWhy(list), Version: version})
-		if err != nil {
-			return err
-		}
-		out.Report = rep
+	out := &ruWatch{On: !p.RuOff, Owners: s.ipinfo != nil && s.ipinfo.Ready(), Domains: len(list), Own: own}
+	if !out.On {
+		return out, nil
 	}
+	now := time.Now().UTC()
+	h := fnv.New64a()
+	for _, d := range list {
+		_, _ = io.WriteString(h, d+"\n")
+	}
+	version := strconv.FormatUint(h.Sum64(), 16)
+	if s.ipinfo != nil {
+		version += s.ipinfo.Version()
+	}
+	rep, err := s.tm.Russian(telemetry.RuQuery{From: now.Add(-24 * time.Hour), To: now, Seen: p.RuSeen, Why: s.ruWhy(list), Version: version})
+	if err != nil {
+		return nil, err
+	}
+	out.Report = rep
+	return out, nil
+}
+
+func (s *Server) writeRussian(w http.ResponseWriter, skipped []string) error {
+	out, err := s.russianNow()
+	if err != nil {
+		return err
+	}
+	out.Skipped = skipped
 	writeJSON(w, http.StatusOK, out)
 	return nil
 }
@@ -207,23 +267,13 @@ func (s *Server) handleRussianSet(w http.ResponseWriter, r *http.Request) error 
 
 // destQuery reads the filters of the destination lists.
 func (s *Server) destQuery(r *http.Request) (telemetry.DestQuery, error) {
-	if err := s.telemetryOn(); err != nil {
-		return telemetry.DestQuery{}, err
-	}
-	node, err := queryNode(r)
+	xq, err := s.xrayQuery(r)
 	if err != nil {
 		return telemetry.DestQuery{}, err
 	}
 	q := r.URL.Query()
-	now := time.Now().UTC()
-	out := telemetry.DestQuery{
-		XrayQuery: telemetry.XrayQuery{
-			Node: node, From: now.Add(-span(r, 24*time.Hour)), To: now,
-			User: truncate(q.Get("user"), 100), IP: truncate(q.Get("ip"), 60), Host: truncate(q.Get("host"), 200), Limit: PageSize,
-			Ru: s.ruWhyNow(), OnlyRu: q.Get("ru") == "1", OnlyBlocked: q.Get("block") == "1",
-		},
-		Kind: q.Get("kind"), Text: truncate(q.Get("q"), 100), Sort: q.Get("sort"), Offset: pageOffset(r),
-	}
+	off, n := pageOf(r)
+	out := telemetry.DestQuery{XrayQuery: xq, Kind: q.Get("kind"), Text: truncate(q.Get("q"), 100), Sort: q.Get("sort"), Offset: off, Limit: n}
 	switch out.Kind {
 	case telemetry.DestSite, telemetry.DestIP, telemetry.DestNet:
 	default:
@@ -281,7 +331,12 @@ func (s *Server) handleXrayErrors(w http.ResponseWriter, r *http.Request) error 
 	if err != nil {
 		return err
 	}
-	lines, err := s.tm.XrayErrors(node, 200)
+	level := r.URL.Query().Get("level")
+	if level != "" && level != "error" && level != "warning" {
+		return badRequest("неизвестный уровень")
+	}
+	off, n := pageOf(r)
+	lines, err := s.tm.XrayErrors(node, truncate(r.URL.Query().Get("q"), 100), level, off, n)
 	if err != nil {
 		return err
 	}
@@ -297,7 +352,8 @@ func (s *Server) handleDecisions(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	q := telemetry.DecisionQuery{Node: node, Text: truncate(r.URL.Query().Get("q"), 100), Limit: PageSize, Offset: pageOffset(r)}
+	off, n := pageOf(r)
+	q := telemetry.DecisionQuery{Node: node, Text: truncate(r.URL.Query().Get("q"), 100), Limit: n, Offset: off, OnlyClients: r.URL.Query().Get("clients") == "1"}
 	if r.URL.Query().Get("range") != "" && r.URL.Query().Get("range") != "active" {
 		q.Since = time.Now().Add(-span(r, 24*time.Hour))
 	}

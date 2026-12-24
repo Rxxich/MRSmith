@@ -1,5 +1,4 @@
 import { type FormEvent, useEffect, useState } from 'react'
-import { Link } from 'react-router-dom'
 import { IconAdjustments, IconBrandGithub, IconCloudDownload, IconFile, IconFileCode, IconPlus, IconRefresh, IconTrash } from '@tabler/icons-react'
 import { useMe } from '../app/auth'
 import { ApiError, api, errorText } from '../lib/api'
@@ -49,7 +48,7 @@ function byPlatform<T extends { name: string }>(files: T[]) {
 }
 
 export function Mirrors() {
-  useTitle('Зеркало')
+  useTitle('Зеркала')
   useNow()
   const list = useAsync(() => api.get<Mirror[]>('mirrors'), [])
   const busy = !!list.data?.some((m) => m.syncing || m.state.status === 'pending')
@@ -62,10 +61,7 @@ export function Mirrors() {
     <div className="stack">
       <div className="page-head">
         <div>
-          <div className="crumbs">
-            <Link to="/storage">Хранилище</Link>
-          </div>
-          <h1>Зеркало</h1>
+          <h1>Зеркала</h1>
           <p>
             Копии файлов с GitHub и других сайтов на вашем домене. Дайте ссылку на manifest.json, на сам файл или на страницу релизов на GitHub:
             панель скачает файлы, выдаст ссылки с вашего сервера и будет сама забирать новые версии.

@@ -92,6 +92,49 @@ func (s *Store) EachHistory(from, to time.Time, node string, fn func(node, kind,
 	})
 }
 
+// clientDays: an address counts as a client's for so long after the last
+// connection; later it may well be somebody else's.
+const clientDays = 7
+
+// ClientHit is the client last seen at an address.
+type ClientHit struct {
+	User string    `json:"user"`
+	Node string    `json:"node"`
+	Last time.Time `json:"last"`
+}
+
+// clientsAt finds which of the addresses Xray clients came from.
+func (s *Store) clientsAt(ips map[string]bool, from, to time.Time) (map[string]ClientHit, error) {
+	out := map[string]ClientHit{}
+	if len(ips) == 0 {
+		return out, nil
+	}
+	err := s.db.View(func(tx *bolt.Tx) error {
+		root := tx.Bucket(bHistory)
+		for d := from.UTC().Truncate(24 * time.Hour); !d.After(to); d = d.Add(24 * time.Hour) {
+			b := root.Bucket(day(d))
+			if b == nil {
+				continue
+			}
+			c := b.Cursor()
+			for k, _ := c.First(); k != nil; {
+				node, _, _ := strings.Cut(string(k), "|")
+				for ip := range ips {
+					var r HistRow
+					raw := b.Get(histKey(node, HistClient, ip))
+					if raw == nil || json.Unmarshal(raw, &r) != nil || r.Last.Before(from) || !r.Last.After(out[ip].Last) {
+						continue
+					}
+					out[ip] = ClientHit{User: r.Label, Node: node, Last: r.Last}
+				}
+				k, _ = c.Seek([]byte(node + "}")) // the byte after "|": the next node
+			}
+		}
+		return nil
+	})
+	return out, err
+}
+
 func (s *Store) pruneHistory(tx *bolt.Tx) error {
 	cut := string(day(s.now().Add(-HistoryDays * 24 * time.Hour)))
 	root := tx.Bucket(bHistory)

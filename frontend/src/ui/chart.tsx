@@ -1,4 +1,5 @@
 import {
+  Fragment,
   type KeyboardEvent,
   type PointerEvent,
   type ReactNode,
@@ -12,6 +13,8 @@ import {
   useState,
 } from 'react'
 import { IconArrowsMaximize } from '@tabler/icons-react'
+import { fmtBytes } from '../lib/format'
+import type { Part } from '../lib/period'
 
 /** Series colours in fixed order (checked for colour-blind separation on the panel surface). */
 export const SERIES_COLORS = ['var(--series-1)', 'var(--series-2)', 'var(--series-3)', 'var(--series-4)', 'var(--series-5)', 'var(--series-6)']
@@ -107,22 +110,47 @@ const S = 1000
 const M = 60 * S
 const H = 60 * M
 const D = 24 * H
-const TIME_STEPS = [5 * S, 10 * S, 15 * S, 30 * S, M, 2 * M, 5 * M, 10 * M, 15 * M, 30 * M, H, 2 * H, 3 * H, 6 * H, 12 * H, D, 2 * D, 7 * D]
+/** Only a stretch shorter than this shows seconds. */
+const SECONDS = 10 * M
+const TIME_STEPS = [5 * S, 10 * S, 15 * S, 30 * S, M, 2 * M, 5 * M, 10 * M, 15 * M, 30 * M, H, 2 * H, 3 * H, 6 * H, 12 * H, D, 2 * D, 7 * D, 14 * D]
 
 const secFmt = new Intl.DateTimeFormat('ru', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
 const timeFmt = new Intl.DateTimeFormat('ru', { hour: '2-digit', minute: '2-digit' })
 const dateFmt = new Intl.DateTimeFormat('ru', { day: 'numeric', month: 'short' })
+const monthFmt = new Intl.DateTimeFormat('ru', { month: 'short' })
+const minuteFmt = new Intl.DateTimeFormat('ru', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
 const fullFmt = new Intl.DateTimeFormat('ru', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit' })
 
 /** Round moments of local time, about one per 80 pixels. */
 function timeTicks(from: number, to: number, width: number) {
   const room = Math.max(2, Math.floor(width / 80))
-  const every = TIME_STEPS.find((s) => (to - from) / s <= room) ?? 7 * D
-  const off = new Date(from).getTimezoneOffset() * M
+  const least = to - from < SECONDS ? 0 : M
+  const every = TIME_STEPS.find((s) => s >= least && (to - from) / s <= room)
   const out: { t: number; text: string }[] = []
+  const start = new Date(from)
+  if (!every) {
+    // Months and years: January says which one began.
+    const months = [1, 2, 3, 6, 12].find((n) => (to - from) / (n * 30 * D) <= room) ?? 12
+    for (let i = 0; ; i++) {
+      const at = new Date(start.getFullYear(), start.getMonth() + i, 1)
+      const t = at.getTime()
+      if (t > to) return out
+      if (t >= from && at.getMonth() % months === 0) out.push({ t, text: at.getMonth() === 0 ? String(at.getFullYear()) : monthFmt.format(t).replace('.', '') })
+    }
+  }
+  if (every >= D) {
+    // By the calendar: a day is not always 24 hours.
+    for (let i = 0; ; i++) {
+      const at = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i)
+      const t = at.getTime()
+      if (t > to) return out
+      if (t >= from && Math.round((t - at.getTimezoneOffset() * M) / D) % (every / D) === 0) out.push({ t, text: dateFmt.format(t) })
+    }
+  }
+  const off = start.getTimezoneOffset() * M
   for (let t = Math.ceil((from - off) / every) * every + off; t <= to; t += every) {
-    const midnight = every < D && (t - off) % D === 0
-    out.push({ t, text: every >= D || midnight ? dateFmt.format(t) : every < M ? secFmt.format(t) : timeFmt.format(t) })
+    const midnight = (t - off) % D === 0
+    out.push({ t, text: midnight ? dateFmt.format(t) : every < M ? secFmt.format(t) : timeFmt.format(t) })
   }
   return out
 }
@@ -131,13 +159,13 @@ function timeTicks(from: number, to: number, width: number) {
 export function fmtStretch(from: number, to: number) {
   const day = new Date(from).toDateString() !== new Date(to).toDateString()
   const today = new Date(from).toDateString() === new Date().toDateString()
-  const f = to - from < 10 * M ? secFmt : timeFmt
+  const f = to - from < SECONDS ? secFmt : timeFmt
   const one = (t: number) => (day || !today ? `${dateFmt.format(t)} ${f.format(t)}` : f.format(t))
   return day ? `${one(from)} — ${one(to)}` : `${one(from)} — ${f.format(to)}`
 }
 
 export function fmtSpan(ms: number) {
-  if (ms < 2 * M) return `${Math.round(ms / S)} с`
+  if (ms < 2 * M && ms !== M) return `${Math.round(ms / S)} с`
   if (ms < 2 * H) return `${Math.round(ms / M)} мин`
   if (ms < 2 * D) return `${(ms / H).toLocaleString('ru', { maximumFractionDigits: 1 })} ч`
   return `${(ms / D).toLocaleString('ru', { maximumFractionDigits: 1 })} д`
@@ -189,12 +217,14 @@ interface Points {
 /**
  * At most one point per four pixels: more turn a line into fur. A point is
  * the average of its samples and remembers their peak. Points start at round
- * moments, so they stay put as new samples come.
+ * moments, so they stay put as new samples come. From half an hour up they
+ * are whole minutes.
  */
 function merge(times: number[], series: Series[], step: number, span: number, width: number): Points {
   const k = Math.ceil(span / (step * S) / Math.max(40, width / 4))
-  if (k <= 1) return { times, avg: series.map((s) => s.values), peak: series.map((s) => s.values), span: step * S, merged: false }
-  const size = k * step * S
+  let size = k * step * S
+  if (span >= 30 * M) size = Math.ceil(size / M) * M
+  if (size <= step * S) return { times, avg: series.map((s) => s.values), peak: series.map((s) => s.values), span: step * S, merged: false }
   const out: Points = { times: [], avg: series.map(() => []), peak: series.map(() => []), span: size, merged: true }
   let i = 0
   while (i < times.length) {
@@ -274,6 +304,8 @@ interface Props {
   height?: number
   /** A line under the title: what the chart counts. */
   sub?: ReactNode
+  /** Show the highest sample of each point: a pale band and a figure in the hint. */
+  peaks?: boolean
   /** Series drawn as layers on top of each other (parts of a whole). */
   stacked?: boolean
   /** Colours in place of the series palette. */
@@ -303,6 +335,7 @@ export function LineChart({
   bytes,
   height = 172,
   sub,
+  peaks = true,
   stacked,
   colors = SERIES_COLORS,
   hints,
@@ -334,7 +367,7 @@ export function LineChart({
     let under: (number | null)[] = times.map(() => 0)
     return pts.avg.map((vs) => (under = vs.map((v, i) => (v === null || v === undefined || under[i] === null ? null : v + (under[i] as number)))))
   }, [pts, stacked, times])
-  const band = pts.merged && !stacked && raw.length <= 2
+  const band = peaks && pts.merged && !stacked && raw.length <= 2
 
   const { top, ticks } = useMemo(() => {
     let hi = max ?? 0
@@ -407,6 +440,10 @@ export function LineChart({
 
   const tail = clock ? 4 * S : 0 // the edge runs ahead until the next render
   const xTicks = useMemo(() => timeTicks(from, to + tail, plotW + (tail / span) * plotW), [from, to, tail, plotW, span])
+
+  // A chart that stands still often begins and ends at midnight, right on a
+  // label: it turns inside. On a sliding one labels just pass under the edge.
+  const side = (px: number) => (clock && !clock.still ? 'middle' : px < PAD.left + 14 ? 'start' : px > PAD.left + plotW - 14 ? 'end' : 'middle')
 
   // Live: the plot slides left between renders.
   const shift = useRef(0)
@@ -503,33 +540,51 @@ export function LineChart({
   }
   const label = `${title}: ${raw.map((s, n) => `${s.name} ${last(n) === null ? 'нет данных' : format(last(n)!)}`).join(', ')}`
   const hx = hover !== null ? x(times[hover]) : 0
+  // The note keeps one width while the pointer moves: room for the longest
+  // figures of the period is there from the start.
+  const room = useMemo(() => {
+    const longest = (vs: (number | null)[]) => vs.reduce<string>((a, v) => (v === null || v === undefined ? a : ((t) => (t.length > a.length ? t : a))(format(v))), '—')
+    return raw.map((s, i) => ({ name: s.name, value: longest(pts.avg[i]), peak: peaks && pts.merged && !stacked ? longest(pts.peak[i]) : '' }))
+  }, [raw, pts, peaks, stacked, format])
   const tipLeft = hx - shift.current > width / 2
+  // The hint only grows while the pointer is here: figures differ by a pixel
+  // or two, and its edge would tremble.
+  const wide = useRef(0)
+  useLayoutEffect(() => {
+    const el = tip.current
+    if (!el) {
+      wide.current = 0
+      return
+    }
+    wide.current = Math.max(wide.current, Math.ceil(el.getBoundingClientRect().width))
+    el.style.minWidth = `${wide.current}px`
+  })
 
   return (
     <section className={onOpen ? 'chart chart-open' : 'chart'}>
       <div className="chart-head">
         <div className="chart-title">
           <h3>{title}</h3>
-          {sub && <p>{sub}</p>}
+          {sub && <p className="truncate">{sub}</p>}
         </div>
         {raw.length === 1 && value !== undefined && <span className="chart-value">{value}</span>}
+        {raw.length > 1 && (
+          <div className="chart-legend">
+            {raw.map((s, i) => (
+              <span key={s.name} title={hints?.[i] || s.name}>
+                <i style={{ background: colors[i] }} aria-hidden />
+                <em>{s.name}</em>
+                <b>{last(i) === null ? '—' : format(last(i)!)}</b>
+              </span>
+            ))}
+          </div>
+        )}
         {onOpen && (
           <button type="button" className="btn btn-ghost btn-sm btn-icon chart-more" title="Подробнее" aria-label={`${title}: подробнее`} onClick={onOpen}>
             <IconArrowsMaximize size={15} />
           </button>
         )}
       </div>
-      {raw.length > 1 && (
-        <div className="chart-legend">
-          {raw.map((s, i) => (
-            <span key={s.name} title={hints?.[i]}>
-              <i style={{ background: colors[i] }} aria-hidden />
-              {s.name}
-              <b>{last(i) === null ? '—' : format(last(i)!)}</b>
-            </span>
-          ))}
-        </div>
-      )}
       <div
         ref={box}
         className="chart-box"
@@ -565,7 +620,7 @@ export function LineChart({
           <g clipPath={`url(#${uid}x)`}>
             <g ref={(el) => void (moving.current[0] = el)}>
               {xTicks.map(({ t, text }) => (
-                <text key={t} x={x(t)} y={height - 7} textAnchor="middle" className="chart-axis">
+                <text key={t} x={x(t)} y={height - 7} textAnchor={side(x(t))} className="chart-axis">
                   {text}
                 </text>
               ))}
@@ -622,7 +677,7 @@ export function LineChart({
         ) : (
           hover !== null && (
             <div ref={tip} className="chart-tip" style={tipLeft ? { right: width - hx + 12 } : { left: hx + 12 }}>
-              <div className="chart-tip-time">{fullFmt.format(times[hover])}</div>
+              <div className="chart-tip-time">{(to - from < SECONDS ? fullFmt : minuteFmt).format(times[hover])}</div>
               {(stacked ? raw.map((_, i) => raw.length - 1 - i) : raw.map((_, i) => i)).map((i) => {
                 const v = pts.avg[i][hover]
                 const pk = pts.peak[i][hover]
@@ -631,11 +686,19 @@ export function LineChart({
                     <i style={{ background: colors[i] }} aria-hidden />
                     <b>{v === null || v === undefined ? '—' : format(v)}</b>
                     {raw.length > 1 && <span>{raw[i].name}</span>}
-                    {pts.merged && !stacked && pk !== null && pk !== undefined && v !== null && pk > v * 1.05 && <em>пик {format(pk)}</em>}
+                    {peaks && pts.merged && !stacked && <em>пик {pk === null || pk === undefined ? '—' : format(pk)}</em>}
                   </div>
                 )
               })}
-              {pts.merged && <div className="chart-tip-note">среднее за {fmtSpan(pts.span)}</div>}
+              {room.map((r) => (
+                <div key={r.name} className="chart-tip-row chart-tip-room" aria-hidden>
+                  <i />
+                  <b>{r.value}</b>
+                  {raw.length > 1 && <span>{r.name}</span>}
+                  {r.peak && <em>пик {r.peak}</em>}
+                </div>
+              ))}
+              {pts.merged && pts.span >= M && <div className="chart-tip-note">среднее за {fmtSpan(pts.span)}</div>}
             </div>
           )
         )}
@@ -757,6 +820,178 @@ export function BarChart({ title, value, times, values, step, format, color = SE
             <div className="chart-tip-row">
               <i style={{ background: color }} aria-hidden />
               <b>{format(values[hover])}</b>
+            </div>
+          </div>
+        )}
+      </div>
+    </section>
+  )
+}
+
+interface SpentProps {
+  title: string
+  value?: ReactNode
+  sub?: ReactNode
+  /** What the total is made of, from the bottom up. */
+  names: string[]
+  /** Bytes of every hour, day or month of the period. */
+  parts: Part[]
+  colors?: string[]
+  height?: number
+  /** A click looks closer at the hour or day under the pointer. */
+  onPick?: (p: Part) => void
+}
+
+/**
+ * How much went through since the start of the period, its parts one on
+ * another. A total never falls; what each hour or day added is in the hint.
+ */
+export function SpentChart({ title, value, sub, names, parts, colors = SERIES_COLORS, height = 172, onPick }: SpentProps) {
+  const uid = cleanId(useId())
+  const { box, width } = useWidth()
+  const [hover, setHover] = useState<number | null>(null)
+  const plotW = width - PAD.left - PAD.right
+  const plotH = height - PAD.top - PAD.bottom
+  const base = PAD.top + plotH
+  const n = parts.length
+  const from = n ? parts[0].from : 0
+  const to = n ? parts[n - 1].to : 1
+  // sums[k][i]: what series k had gathered by the end of part i.
+  const sums = useMemo(
+    () =>
+      names.map((_, k) => {
+        let sum = 0
+        return parts.map((p) => (sum += p.values[k] || 0))
+      }),
+    [names.length, parts],
+  )
+  const upTo = (k: number, i: number) => sums.slice(0, k + 1).reduce((v, s) => v + s[i], 0)
+  const all = names.length - 1
+  const total = n ? upTo(all, n - 1) : 0
+  // Round numbers of one unit: 5 ТБ, 10 ТБ, 15 ТБ.
+  const pow = Math.min(5, Math.floor(Math.log(Math.max(1, total)) / Math.log(1024)))
+  const unit = Math.pow(1024, pow)
+  const st = niceStep(Math.max(1, total) / unit, 4) * unit
+  const axis = (v: number) => (v ? `${(v / unit).toLocaleString('ru', { maximumFractionDigits: 2 })}${['', 'K', 'M', 'G', 'T', 'P'][pow]}` : '0')
+  const top = Math.ceil(Math.max(1, total) / st) * st
+  const ticks: number[] = []
+  for (let v = 0; v <= top + st / 1000; v += st) ticks.push(v)
+  const x = (t: number) => PAD.left + ((t - from) / Math.max(1, to - from)) * plotW
+  const y = (v: number) => base - (v / top) * plotH
+  const edge = (k: number): Pt[] => [[x(from), base], ...parts.map((p, i): Pt => [x(p.to), k < 0 ? base : y(upTo(k, i))])]
+  const at = hover !== null && hover < n ? hover : null
+  const hx = at !== null ? x(parts[at].to) : 0
+  // Beside the line: to the left in the right half, if it fits there. Never past the window's edge.
+  const tip = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const el = tip.current
+    if (!el || !box.current) return
+    const w = el.offsetWidth
+    const before = hx - 12 - w
+    const last = document.documentElement.clientWidth - 20 - w - box.current.getBoundingClientRect().left
+    el.style.left = `${hx > width / 2 && before >= 0 ? before : Math.max(0, Math.min(last, hx + 12))}px`
+  })
+
+  return (
+    <section className="chart">
+      <div className="chart-head">
+        <div className="chart-title">
+          <h3>{title}</h3>
+          {sub && <p className="truncate">{sub}</p>}
+        </div>
+        {value !== undefined && <span className="chart-value">{value}</span>}
+      </div>
+      <div
+        ref={box}
+        className="chart-box"
+        tabIndex={0}
+        role="img"
+        aria-label={`${title}: всего ${fmtBytes(total)}`}
+        onKeyDown={(e) => {
+          if (e.key === 'ArrowLeft') setHover((h) => Math.max(0, (h ?? n) - 1))
+          else if (e.key === 'ArrowRight') setHover((h) => Math.min(n - 1, (h ?? -1) + 1))
+          else if (e.key === 'Enter' && at !== null && onPick) onPick(parts[at])
+          else if (e.key === 'Escape' && hover !== null) setHover(null)
+          else return
+          e.preventDefault()
+          e.stopPropagation()
+        }}
+        onBlur={() => setHover(null)}
+      >
+        <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`}>
+          <defs>
+            {names.map((_, k) => (
+              <linearGradient key={k} id={`${uid}s${k}`} x1="0" x2="0" y1={PAD.top} y2={base} gradientUnits="userSpaceOnUse">
+                <stop offset="0" stopColor={colors[k]} stopOpacity={0.6} />
+                <stop offset="1" stopColor={colors[k]} stopOpacity={0.28} />
+              </linearGradient>
+            ))}
+          </defs>
+          {ticks.map((t) => (
+            <g key={t}>
+              <line x1={PAD.left} x2={width - PAD.right} y1={y(t)} y2={y(t)} className={t === 0 ? 'chart-grid chart-grid-base' : 'chart-grid'} />
+              <text x={PAD.left - 8} y={y(t)} dy="0.32em" textAnchor="end" className="chart-axis">
+                {axis(t)}
+              </text>
+            </g>
+          ))}
+          {n > 0 &&
+            timeTicks(from, to, plotW).map(({ t, text }) => (
+              <text key={t} x={x(t)} y={height - 7} textAnchor={x(t) < PAD.left + 14 ? 'start' : x(t) > PAD.left + plotW - 14 ? 'end' : 'middle'} className="chart-axis">
+                {text}
+              </text>
+            ))}
+          {total > 0 && names.map((_, k) => <path key={`a${k}`} d={between(edge(k), edge(k - 1))} fill={`url(#${uid}s${k})`} />)}
+          {total > 0 && names.map((_, k) => <path key={`l${k}`} d={`M${curve(edge(k))}`} fill="none" stroke={colors[k]} strokeWidth={2} strokeLinejoin="round" />)}
+          {at !== null && (
+            <>
+              <rect x={x(parts[at].from)} y={PAD.top} width={Math.max(1, hx - x(parts[at].from))} height={plotH} className="chart-part" />
+              <line x1={hx} x2={hx} y1={PAD.top} y2={base} className="chart-cross" />
+              {total > 0 && names.map((_, k) => <circle key={k} cx={hx} cy={y(upTo(k, at))} r={4.5} fill={colors[k]} className="chart-dot" />)}
+            </>
+          )}
+          <rect
+            x={PAD.left}
+            y={PAD.top}
+            width={plotW}
+            height={plotH + PAD.bottom}
+            className={onPick ? 'chart-hit chart-hit-open' : 'chart-hit'}
+            onPointerMove={(e) => {
+              const r = e.currentTarget.getBoundingClientRect()
+              const t = from + ((e.clientX - r.left) / Math.max(1, r.width)) * (to - from)
+              const i = parts.findIndex((p) => t < p.to)
+              setHover(i < 0 ? n - 1 : i)
+            }}
+            onPointerLeave={() => setHover(null)}
+            onClick={() => at !== null && onPick?.(parts[at])}
+          />
+        </svg>
+        {at !== null && (
+          <div ref={tip} className="chart-tip">
+            <div className="chart-tip-time">{parts[at].title}</div>
+            <div className="chart-sums">
+              <span />
+              <span>добавилось</span>
+              <span>накопилось</span>
+              {names
+                .map((_, k) => all - k)
+                .map((k) => (
+                  <Fragment key={k}>
+                    <span>
+                      <i style={{ background: colors[k] }} aria-hidden />
+                      {names[k]}
+                    </span>
+                    <b>{fmtBytes(parts[at].values[k] || 0)}</b>
+                    <b>{fmtBytes(sums[k][at])}</b>
+                  </Fragment>
+                ))}
+              {names.length > 1 && (
+                <>
+                  <span>Всего</span>
+                  <b>{fmtBytes(parts[at].values.reduce((v, w) => v + w, 0))}</b>
+                  <b>{fmtBytes(upTo(all, at))}</b>
+                </>
+              )}
             </div>
           </div>
         )}

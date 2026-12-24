@@ -116,7 +116,7 @@ func checkSpec(sp *nodeproto.InstallSpec) error {
 	case !nodeproto.DomainRe.MatchString(sp.Domain):
 		return errors.New("неверный домен")
 	case !nodeproto.ValidSecret(sp.SecretKey):
-		return errors.New("нет SECRET_KEY: задайте его в «Настройках нод»")
+		return errors.New("нет SECRET_KEY: задайте его в «Настройках», вкладка «Ноды»")
 	case !nodeproto.VersionRe.MatchString(sp.Version):
 		return errors.New("неверная версия образа")
 	case sp.NodePort < 1 || sp.NodePort > 65535:

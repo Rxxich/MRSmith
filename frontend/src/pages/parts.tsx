@@ -1,11 +1,12 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { IconHistory, IconListDetails } from '@tabler/icons-react'
 import { api } from '../lib/api'
-import { RULES, count, dateTime, fmtNum, relTime } from '../lib/format'
+import { count, dateTime, fmtNum, relTime } from '../lib/format'
 import { useAsync, useDebounced } from '../lib/hooks'
 import type { DiffPage, RulesetEvent } from '../lib/types'
-import { Button, Empty, Loading, Notice, RuleText, SearchBox, Segmented } from '../ui/core'
+import { Empty, Loading, Notice, RuleText, SearchBox, Segmented } from '../ui/core'
+import { Pager, usePages } from '../ui/pager'
 import { Modal } from '../ui/overlay'
 
 const TRIGGER: Record<string, string> = {
@@ -93,10 +94,17 @@ export function EventList({ events, showName }: { events: RulesetEvent[]; showNa
       </div>
       {/* Outside the list: the last event must stay its last child, so it
           draws no line over the panel's rounded bottom. */}
-      <Modal open={!!open} onClose={() => setOpen(null)} title={open ? `${open.rulesetName}: изменения от ${dateTime(open.time)}` : ''} wide>
-        {open && <DiffView ev={open} />}
-      </Modal>
+      <DiffDialog ev={open} onClose={() => setOpen(null)} />
     </>
+  )
+}
+
+/** The full change list of one build. */
+export function DiffDialog({ ev, onClose }: { ev?: RulesetEvent | null; onClose: () => void }) {
+  return (
+    <Modal open={!!ev} onClose={onClose} title={ev ? `${ev.rulesetName}: изменения от ${dateTime(ev.time)}` : ''} wide>
+      {ev && <DiffView ev={ev} />}
+    </Modal>
   )
 }
 
@@ -122,21 +130,18 @@ function MirrorEvent({ ev }: { ev: RulesetEvent }) {
   )
 }
 
-const PAGE = 100
-
 /** The full list of what one build added or removed, searchable and paged. */
 function DiffView({ ev }: { ev: RulesetEvent }) {
   const [kind, setKind] = useState<'added' | 'removed'>(ev.added > 0 || ev.removed === 0 ? 'added' : 'removed')
   const [q, setQ] = useState('')
   const dq = useDebounced(q.trim())
-  const [offset, setOffset] = useState(0)
-  useEffect(() => setOffset(0), [kind, dq])
+  const pages = usePages('diff', `${ev.id} ${kind} ${dq}`)
   const page = useAsync(
     () =>
       api.get<DiffPage>(
-        `rulesets/${ev.rulesetId}/events/${ev.id}/diff?kind=${kind}&q=${encodeURIComponent(dq)}&offset=${offset}&limit=${PAGE}`,
+        `rulesets/${ev.rulesetId}/events/${ev.id}/diff?kind=${kind}&q=${encodeURIComponent(dq)}&offset=${pages.offset}&limit=${pages.size}`,
       ),
-    [ev.rulesetId, ev.id, kind, dq, offset],
+    [ev.rulesetId, ev.id, kind, dq, pages.offset, pages.size],
   )
   const d = page.data
   return (
@@ -163,7 +168,7 @@ function DiffView({ ev }: { ev: RulesetEvent }) {
         </Empty>
       ) : (
         <>
-          <ol className="diff-list" start={offset + 1}>
+          <ol className="diff-list" start={pages.offset + 1}>
             {d.items.map((r) => (
               <li key={r} className={kind === 'added' ? 'plus' : 'minus'}>
                 <span aria-hidden>{kind === 'added' ? '+ ' : '− '}</span>
@@ -171,21 +176,7 @@ function DiffView({ ev }: { ev: RulesetEvent }) {
               </li>
             ))}
           </ol>
-          <div className="pager">
-            <span>
-              {fmtNum(offset + 1)}–{fmtNum(Math.min(offset + PAGE, d.total))} из {count(d.total, RULES)}
-            </span>
-            {d.total > PAGE && (
-              <div className="row-flex">
-                <Button size="sm" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - PAGE))}>
-                  Назад
-                </Button>
-                <Button size="sm" disabled={offset + PAGE >= d.total} onClick={() => setOffset(offset + PAGE)}>
-                  Дальше
-                </Button>
-              </div>
-            )}
-          </div>
+          <Pager at={pages} total={d.total} />
         </>
       )}
     </div>

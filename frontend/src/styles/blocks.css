@@ -1,0 +1,421 @@
+/* ---- the head of a page --------------------------------------------------- */
+
+.page-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 22px;
+}
+
+.stack > .page-head {
+  margin-bottom: 6px;
+}
+
+.stack > .tabs {
+  margin-bottom: 4px;
+}
+
+/* Buttons stay beside the title while there is room for a few words of it. */
+.page-head > :first-child {
+  flex: 1 1 280px;
+}
+
+/* A form or a few facts: wide lines would only pull them apart. */
+.page-narrow {
+  max-width: 720px;
+}
+
+/* What a tab shows, when it is switched. */
+.page-in {
+  animation: fade-in 0.18s ease-out backwards;
+}
+
+.grid-2.grid-even {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.page-head p {
+  color: var(--ink-2);
+  margin-top: 7px;
+  max-width: 68ch;
+}
+
+.crumbs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink-3);
+  font-size: 13px;
+  margin-bottom: 8px;
+  flex-wrap: wrap;
+}
+
+.crumbs a {
+  color: var(--ink-3);
+  text-decoration: none;
+}
+
+.crumbs a:hover {
+  color: var(--ink);
+}
+
+/* ---- panels ------------------------------------------------------------- */
+
+.panel {
+  background: var(--surface);
+  border-radius: var(--r-l);
+  min-width: 0;
+}
+
+.panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 15px 18px;
+  border-bottom: 1px solid var(--line);
+  flex-wrap: wrap;
+}
+
+@media (min-width: 861px) {
+  .panel-head > .row-flex {
+    flex-wrap: nowrap;
+  }
+}
+
+.panel-head .select {
+  width: auto;
+}
+
+.panel-head p {
+  color: var(--ink-3);
+  font-size: 13px;
+  margin-top: 2px;
+}
+
+/* Nothing below: the line under the last row would only cut the corner. */
+.panel > :last-child:not(.panel-foot),
+.panel > :last-child > :last-child {
+  border-bottom: 0;
+}
+
+.panel-body {
+  padding: 18px;
+}
+
+.panel-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 14px 18px;
+  border-top: 1px solid var(--line);
+}
+
+.grid-2 {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+@media (max-width: 1100px) {
+  .grid-2,
+  .grid-2.grid-even {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* ---- names and values --------------------------------------------------- */
+
+.facts {
+  display: grid;
+  grid-template-columns: minmax(130px, auto) minmax(0, 1fr);
+  gap: 8px 28px;
+  margin: 0;
+  font-size: 13.5px;
+}
+
+.facts dt {
+  color: var(--ink-3);
+}
+
+.facts dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+/* ---- something folded ------------------------------------------------------ */
+
+summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: fit-content;
+  border-radius: var(--r-xs);
+  cursor: pointer;
+  list-style: none;
+}
+
+summary::-webkit-details-marker {
+  display: none;
+}
+
+summary::before {
+  content: '';
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin: 0 2px;
+  border-right: 1.7px solid var(--ink-3);
+  border-bottom: 1.7px solid var(--ink-3);
+  transform: rotate(-45deg);
+  transition: transform var(--quick);
+}
+
+details[open] > summary::before {
+  transform: rotate(45deg) translate(-2px, -2px);
+}
+
+summary:hover::before {
+  border-color: var(--ink);
+}
+
+/* ---- tables ------------------------------------------------------------- */
+
+.table-wrap {
+  overflow-x: auto;
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.table th {
+  text-align: left;
+  font-weight: 500;
+  font-size: 12.5px;
+  color: var(--ink-3);
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+}
+
+.table td {
+  padding: 11px 14px;
+  border-bottom: 1px solid var(--line);
+  vertical-align: middle;
+}
+
+.table :is(th, td):first-child {
+  padding-left: 18px;
+}
+
+.table :is(th, td):last-child {
+  padding-right: 18px;
+}
+
+.table tr:last-child td {
+  border-bottom: 0;
+}
+
+.table tbody tr:hover td {
+  background: rgb(255 255 255 / 0.03);
+}
+
+.table .num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.table .actions {
+  text-align: right;
+  white-space: nowrap;
+  width: 1%;
+}
+
+.table .check {
+  width: 1%;
+  padding-right: 0;
+}
+
+.table th.wrap-head {
+  white-space: normal;
+  max-width: 110px;
+  line-height: 1.25;
+}
+
+/* ---- numbers of a section ------------------------------------------------- */
+
+.ledger {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  background: var(--surface);
+  border-radius: var(--r-l);
+  overflow: hidden;
+}
+
+.ledger > div {
+  padding: 15px 18px;
+  border-right: 1px solid var(--line);
+  margin-right: -1px;
+}
+
+.ledger b {
+  display: block;
+  font-size: 23px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.25;
+}
+
+.ledger div > span {
+  color: var(--ink-3);
+  font-size: 13px;
+}
+
+/* ---- notices ------------------------------------------------------------ */
+
+.notice {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--raise);
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+
+.notice > svg {
+  flex: none;
+  margin-top: 1px;
+  color: var(--ink-3);
+}
+
+.notice-error {
+  background: color-mix(in srgb, var(--bad) 13%, transparent);
+}
+
+.notice-error > svg {
+  color: var(--bad);
+}
+
+.notice-warn {
+  background: color-mix(in srgb, var(--warn) 11%, transparent);
+}
+
+.notice-warn > svg {
+  color: var(--warn);
+}
+
+.empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 36px 24px;
+  max-width: 540px;
+}
+
+.empty svg {
+  color: var(--ink-4);
+}
+
+.empty p {
+  color: var(--ink-3);
+}
+
+.empty .btn svg {
+  color: inherit;
+}
+
+/* It shows only when the answer is slow: a blink of a spinner is noise. */
+.loading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--ink-3);
+  padding: 28px 4px;
+  animation: fade-in 0.3s 0.25s backwards;
+}
+
+.loading svg {
+  animation: spin 0.8s linear infinite;
+}
+
+.progress {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--fill-2);
+  overflow: hidden;
+}
+
+.progress i {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--ink);
+  transition: width 0.3s ease-out;
+}
+
+/* ---- digits that roll ------------------------------------------------------ */
+
+/* The "Spinning counter" of transitions.dev (.t-reel*): one drum per
+   digit, a hidden sizer for the width and ten stacked cells that
+   ui/counter.tsx places per frame. */
+.ctr {
+  display: inline-flex;
+  align-items: center;
+  height: 1.2em;
+  vertical-align: bottom;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.ctr-col {
+  position: relative;
+  display: inline-block;
+  height: 1.2em;
+  line-height: 1.2em;
+}
+
+.ctr-sizer {
+  visibility: hidden;
+}
+
+.ctr-cell {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+}
+
+.ctr-sym {
+  display: inline-block;
+  height: 1.2em;
+  line-height: 1.2em;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ctr-cell {
+    filter: none !important;
+  }
+}
+
+@media (max-width: 860px) {
+  .panel-head {
+    padding: 13px 16px;
+  }
+
+  .panel-body {
+    padding: 16px;
+  }
+}

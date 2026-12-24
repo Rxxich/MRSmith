@@ -1,61 +1,103 @@
 import { type FormEvent, useState } from 'react'
-import { IconDeviceDesktop, IconKey, IconLogout, IconSend } from '@tabler/icons-react'
+import { useSearchParams } from 'react-router-dom'
+import { IconArchive, IconBrandTelegram, IconDeviceDesktop, IconInfoCircle, IconKey, IconLogout, IconSend, IconServer2, IconWorld } from '@tabler/icons-react'
 import { useAuth, useMe } from '../app/auth'
+import { REPO } from '../app/sections'
 import { api, errorText } from '../lib/api'
 import { count, dateTime, describeBrowser, fmtBytes, publicBase, relTime } from '../lib/format'
 import { useAsync, useTitle } from '../lib/hooks'
 import type { Integrations, ProxyInfo, SessionInfo } from '../lib/types'
-import { Button, Field, Input, Loading, Notice, Switch } from '../ui/core'
+import { Button, Field, Input, Loading, Notice, Switch, type TabItem, Tabs } from '../ui/core'
 import { useOverlay } from '../ui/overlay'
 import { BackupsPanel } from './Backups'
 import { IPInfoPanel } from '../ui/ipinfo'
+import { RemnawaveSettings } from './NodeSettings'
 import { TOTPPanel } from './TOTPPanel'
+
+type Tab = 'access' | 'nodes' | 'notify' | 'ip' | 'backup' | 'server'
+const TABS: TabItem<Tab>[] = [
+  { value: 'access', label: 'Вход', icon: <IconKey size={17} /> },
+  { value: 'nodes', label: 'Ноды', icon: <IconServer2 size={17} /> },
+  { value: 'notify', label: 'GitHub и Telegram', icon: <IconBrandTelegram size={17} /> },
+  { value: 'ip', label: 'Сведения об IP', icon: <IconWorld size={17} /> },
+  { value: 'backup', label: 'Бэкапы', icon: <IconArchive size={17} /> },
+  { value: 'server', label: 'О панели', icon: <IconInfoCircle size={17} /> },
+]
 
 export function Settings() {
   useTitle('Настройки')
+  const [params, setParams] = useSearchParams()
+  const asked = params.get('tab')
+  const tab = TABS.find((x) => x.value === asked)?.value || 'access'
+  return (
+    <>
+      <div className="page-head">
+        <h1>Настройки</h1>
+      </div>
+      <Tabs label="Разделы настроек" value={tab} items={TABS} onChange={(t) => setParams(t === 'access' ? {} : { tab: t }, { replace: true })} />
+      <div key={tab} className="stack page-in">
+        {tab === 'access' && (
+          <>
+            <div className="grid-2 grid-even">
+              <PasswordForm />
+              <div className="stack">
+                <TOTPPanel />
+                <UsernameForm />
+              </div>
+            </div>
+            <Sessions />
+          </>
+        )}
+        {tab === 'nodes' && <RemnawaveSettings />}
+        {tab === 'notify' && (
+          <div className="page-narrow">
+            <IntegrationsPanel />
+          </div>
+        )}
+        {tab === 'ip' && (
+          <div className="page-narrow">
+            <IPInfoPanel />
+          </div>
+        )}
+        {tab === 'backup' && <BackupsPanel />}
+        {tab === 'server' && (
+          <div className="page-narrow">
+            <ServerPanel />
+          </div>
+        )}
+      </div>
+    </>
+  )
+}
+
+function ServerPanel() {
   const me = useMe()
   return (
-    <div className="stack">
-      <div className="page-head">
+    <section className="panel">
+      <div className="panel-head">
         <div>
-          <h1>Настройки</h1>
-          <p>Вход в панель, бэкапы, связь с GitHub и Telegram, сведения об IP, активные сессии.</p>
+          <h2>MRSmith {me.version}</h2>
+          <p>
+            <a href={`${REPO}/blob/main/CHANGELOG.md`} target="_blank" rel="noopener noreferrer">
+              Что изменилось в версиях
+            </a>
+          </p>
         </div>
       </div>
-      <div className="grid-2">
-        <div className="stack">
-          <PasswordForm />
-          <TOTPPanel />
-          <UsernameForm />
-        </div>
-        <div className="stack">
-          <section className="panel">
-            <div className="panel-head">
-              <h2>Сервер</h2>
-            </div>
-            <div className="panel-body">
-              <dl className="facts">
-                <dt>Версия</dt>
-                <dd className="mono">{me.version}</dd>
-                <dt>Адрес ссылок</dt>
-                <dd className="mono truncate">{publicBase(me)}</dd>
-                <dt>Путь панели</dt>
-                <dd className="mono">{me.panelPath}</dd>
-                <dt>Лимит загрузки файла</dt>
-                <dd>{fmtBytes(me.limits.maxUpload)}</dd>
-                <dt>Лимит скачивания источника</dt>
-                <dd>{fmtBytes(me.limits.maxFetch)}</dd>
-              </dl>
-              <p className="small muted mt-s">Эти параметры задаются переменными окружения MRSMITH_* в docker-compose.</p>
-            </div>
-          </section>
-          <IntegrationsPanel />
-          <IPInfoPanel />
-        </div>
+      <div className="panel-body">
+        <dl className="facts">
+          <dt>Адрес ссылок</dt>
+          <dd className="mono truncate">{publicBase(me)}</dd>
+          <dt>Путь панели</dt>
+          <dd className="mono">{me.panelPath}</dd>
+          <dt>Лимит загрузки файла</dt>
+          <dd>{fmtBytes(me.limits.maxUpload)}</dd>
+          <dt>Лимит скачивания источника</dt>
+          <dd>{fmtBytes(me.limits.maxFetch)}</dd>
+        </dl>
+        <p className="small muted mt-s">Эти параметры задаются переменными окружения MRSMITH_* в docker-compose.</p>
       </div>
-      <BackupsPanel />
-      <Sessions />
-    </div>
+    </section>
   )
 }
 

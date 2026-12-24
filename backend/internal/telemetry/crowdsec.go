@@ -1,7 +1,9 @@
 package telemetry
 
 import (
+	"cmp"
 	"encoding/json"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -19,6 +21,8 @@ type Decision struct {
 	Seen time.Time `json:"seen"`
 	// Ended is when the ban was lifted or expired; zero while active.
 	Ended time.Time `json:"ended,omitzero"`
+	// Client: an Xray client came from this address lately. Not stored.
+	Client *ClientHit `json:"client,omitempty"`
 }
 
 func decisionKey(node string, id int64) []byte {
@@ -98,6 +102,8 @@ type DecisionQuery struct {
 	Text   string
 	Limit  int
 	Offset int
+	// OnlyClients keeps the bans of addresses clients came from.
+	OnlyClients bool
 }
 
 type Count struct {
@@ -106,7 +112,9 @@ type Count struct {
 }
 
 type DecisionReport struct {
-	Active    int        `json:"active"`
+	Active int `json:"active"`
+	// Clients counts the active bans that hit a client.
+	Clients   int        `json:"clients"`
 	Total     int        `json:"total"`
 	Items     []Decision `json:"items"`
 	Scenarios []Count    `json:"scenarios"`
@@ -123,6 +131,7 @@ func (s *Store) Decisions(q DecisionQuery) (*DecisionReport, error) {
 	text := strings.ToLower(strings.TrimSpace(q.Text))
 	rep := &DecisionReport{Items: []Decision{}}
 	scen, nodes := map[string]int{}, map[string]int{}
+	var all []Decision
 	add := func(d Decision) {
 		if q.Node != "" && d.Node != q.Node {
 			return
@@ -134,15 +143,10 @@ func (s *Store) Decisions(q DecisionQuery) (*DecisionReport, error) {
 		if text != "" && !strings.Contains(strings.ToLower(d.Value+" "+d.Scenario), text) {
 			return
 		}
-		if active {
-			rep.Active++
-		} else if d.Ended.IsZero() {
+		if !active && d.Ended.IsZero() {
 			d.Ended = d.Until
 		}
-		rep.Total++
-		scen[d.Scenario]++
-		nodes[d.Node]++
-		rep.Items = append(rep.Items, d)
+		all = append(all, d)
 	}
 	if err := s.guardDecisions(q.Node, add); err != nil {
 		return nil, err
@@ -159,7 +163,43 @@ func (s *Store) Decisions(q DecisionQuery) (*DecisionReport, error) {
 	if err != nil {
 		return nil, err
 	}
-	sort.Slice(rep.Items, func(i, j int) bool { return rep.Items[i].Seen.After(rep.Items[j].Seen) })
+	ips := map[string]bool{}
+	for _, d := range all {
+		ips[d.Value] = true
+	}
+	hits, err := s.clientsAt(ips, now.Add(-clientDays*24*time.Hour), now)
+	if err != nil {
+		return nil, err
+	}
+	for _, d := range all {
+		if h, ok := hits[d.Value]; ok {
+			d.Client = &h
+			if d.Ended.IsZero() {
+				rep.Clients++
+			}
+		} else if q.OnlyClients {
+			continue
+		}
+		if d.Ended.IsZero() {
+			rep.Active++
+		}
+		rep.Total++
+		scen[d.Scenario]++
+		nodes[d.Node]++
+		rep.Items = append(rep.Items, d)
+	}
+	// Among the bans in force those that hold clients lead.
+	first := func(d Decision) int {
+		if q.Since.IsZero() && d.Client != nil {
+			return 0
+		}
+		return 1
+	}
+	// Bans read together have one time: without the rest of the order they
+	// would change places with every look.
+	slices.SortFunc(rep.Items, func(a, b Decision) int {
+		return cmp.Or(first(a)-first(b), b.Seen.Compare(a.Seen), cmp.Compare(a.Node, b.Node), cmp.Compare(a.Value, b.Value), cmp.Compare(a.ID, b.ID))
+	})
 	rep.Items = window(rep.Items, q.Offset, q.Limit)
 	rep.Scenarios, rep.Nodes = counts(scen), counts(nodes)
 	return rep, nil

@@ -249,7 +249,7 @@ export function BucketBrowser() {
                 {u.error ? (
                   <span className="small text-error">{u.error}</span>
                 ) : u.done ? (
-                  <IconCheck size={16} color="var(--patina)" aria-label="загружен" />
+                  <IconCheck size={16} color="var(--ok)" aria-label="загружен" />
                 ) : (
                   <>
                     <div className="progress">
@@ -400,7 +400,7 @@ export function BucketBrowser() {
             {l.objects.map((o) => (
               <button key={o.key} type="button" className={selected.has(o.key) ? 'tile is-selected' : 'tile'} onClick={() => setPreview(o)}>
                 <div className={isImage(o.contentType) ? 'tile-preview' : 'tile-preview is-file'}>
-                  {isImage(o.contentType) ? <img src={rawURL(o)} alt="" loading="lazy" /> : isRuleFile(o.key) ? <IconFileCode size={34} stroke={1.4} color="var(--straw)" /> : <IconFile size={34} stroke={1.4} />}
+                  {isImage(o.contentType) ? <img src={rawURL(o)} alt="" loading="lazy" /> : isRuleFile(o.key) ? <IconFileCode size={34} stroke={1.4} color="var(--ink-2)" /> : <IconFile size={34} stroke={1.4} />}
                 </div>
                 <div className="tile-info">
                   <span className="tile-name" title={o.key}>

@@ -1,16 +1,18 @@
 import { useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
-import { IconBan, IconLockOpen, IconListCheck, IconShieldCheck, IconWorld } from '@tabler/icons-react'
+import { IconBan, IconLockOpen, IconListCheck, IconShieldCheck, IconUserExclamation, IconWorld } from '@tabler/icons-react'
 import { api } from '../lib/api'
 import { count, dateTime, fmtClock, fmtCompact, fmtNum, plural, relTime } from '../lib/format'
 import { useAsync, useDebounced, useInterval, useNow, useTitle } from '../lib/hooks'
 import { KEY_LISTS, counterName, decisionText, detailGroups, listName, scenarioText } from '../lib/security'
-import type { AlertsPage, BlockListsPage, DecisionReport, NodeList, NodeView } from '../lib/types'
+import type { AlertsPage, BlockListsPage, Decision, DecisionReport, NodeList, NodeView } from '../lib/types'
 import { BarChart } from '../ui/chart'
-import { Button, Empty, Loading, Notice, Pager, SearchBox, Segmented, Select } from '../ui/core'
+import { Button, Empty, Loading, Notice, SearchBox, Segmented, Select, Tabs } from '../ui/core'
 import { OwnerLine, useIPInfo } from '../ui/ipinfo'
 import { Roll } from '../ui/counter'
 import { useListMotion } from '../ui/motion'
+import { isInstalled } from './NodeCrowdSec'
+import { Pager, usePages } from '../ui/pager'
 
 type Tab = 'alerts' | 'bans' | 'lists'
 
@@ -53,24 +55,23 @@ export function Security() {
             сюда не попадает.
           </p>
         </div>
-        <Link className="btn btn-ghost" to={`/infra/map${node ? `?node=${node}` : ''}`}>
-          <IconWorld size={16} /> Карта
+        <Link className="btn btn-secondary" to={`/infra/map${node ? `?node=${node}` : ''}`}>
+          <IconWorld size={16} /> На карте
         </Link>
       </div>
 
-      <div className="tabs" role="tablist">
-        <button type="button" role="tab" aria-selected={tab === 'alerts'} onClick={() => switchTab('alerts')}>
-          <IconShieldCheck size={16} /> Алерты
-        </button>
-        <button type="button" role="tab" aria-selected={tab === 'bans'} onClick={() => switchTab('bans')}>
-          <IconBan size={16} /> Баны
-        </button>
-        <button type="button" role="tab" aria-selected={tab === 'lists'} onClick={() => switchTab('lists')}>
-          <IconListCheck size={16} /> Блок-листы
-        </button>
-      </div>
+      <Tabs
+        label="Что показать"
+        value={tab}
+        onChange={switchTab}
+        items={[
+          { value: 'alerts', label: 'Алерты', icon: <IconShieldCheck size={16} aria-hidden /> },
+          { value: 'bans', label: 'Баны', icon: <IconBan size={16} aria-hidden /> },
+          { value: 'lists', label: 'Блок-листы', icon: <IconListCheck size={16} aria-hidden /> },
+        ]}
+      />
 
-      <div className="tab-pane stack" key={tab}>
+      <div className="page-in stack" key={tab}>
         {tab === 'alerts' && <AlertsTab nodes={list} nodeName={nodeName} />}
         {tab === 'bans' && <BansTab nodes={list} nodeName={nodeName} />}
         {tab === 'lists' && <ListsTab nodes={list} nodeName={nodeName} />}
@@ -106,41 +107,38 @@ interface NodeState {
 }
 
 const SETTLING: NodeState = { ok: false, wait: true, text: 'CrowdSec запускается' }
+/** Not every server needs it. */
+const NO_CROWDSEC: NodeState = { ok: false, wait: true, text: 'CrowdSec не установлен' }
 
-/** One status line per node: does the agent read this source? */
-function NodeStates({ nodes, state }: { nodes: NodeView[]; state: (n: NodeView) => NodeState }) {
+/** Do the agents read this source? One line says where all is well, then each node with trouble. */
+function NodeStates({ nodes, state, reads }: { nodes: NodeView[]; reads: string; state: (n: NodeView) => NodeState }) {
   if (nodes.length === 0) return null
+  // What a node without a link said last is not news: grey, with when.
+  const all = nodes.map((n) => ({ n, st: n.online ? state(n) : ({ ok: false, wait: true, text: `нет связи ${relTime(n.lastSeen)}` } as NodeState) }))
+  const good = all.filter((x) => x.st.ok)
   return (
-    <div className="cs-nodes">
-      {nodes.map((n) => {
-        // What a node without a link said last is not news: grey, with when.
-        const st: NodeState = n.online ? state(n) : { ok: false, wait: true, text: `нет связи ${relTime(n.lastSeen)}` }
-        return (
+    <div className="cs-nodes small">
+      <span className="cs-node" title={good.map((x) => `${x.n.name}: ${x.st.text}`).join('\n') || undefined}>
+        <span className={good.length ? 'dot dot-ok' : 'dot dot-off'} aria-hidden />
+        {reads} на {good.length === nodes.length && nodes.length > 1 ? 'всех нодах' : `${good.length} из ${count(nodes.length, ['ноды', 'нод', 'нод'])}`}
+      </span>
+      {all
+        .filter((x) => !x.st.ok)
+        .map(({ n, st }) => (
           <span key={n.id} className="cs-node" title={st.text}>
-            <span className={`dot ${st.wait ? 'dot-off' : st.ok ? 'dot-ok' : 'dot-error'}`} aria-hidden />
-            <Link to={`/infra/nodes/${n.id}`}>{n.name}</Link>
-            <span className="small muted truncate">{st.text}</span>
+            <span className={`dot ${st.wait ? 'dot-off' : 'dot-error'}`} aria-hidden />
+            <Link to={`/infra/nodes/${n.id}?tab=protect`}>{n.name}</Link>
+            <span className="muted truncate">{st.text}</span>
           </span>
-        )
-      })}
+        ))}
     </div>
   )
 }
 
-/** Rows per page: the panel sends this many at a time. */
-const PAGE = 100
-
-/** The page of a list; a new filter starts it from the first. */
-function usePage(key: string) {
-  const [at, setAt] = useState({ key, page: 0 })
-  const page = at.key === key ? at.page : 0
-  return [page, (p: number) => setAt({ key, page: p })] as const
-}
-
 const RANGES = [
   { value: 'hour', label: 'Час' },
-  { value: 'day', label: 'Сутки' },
-  { value: 'week', label: 'Неделя' },
+  { value: 'day', label: '24 часа' },
+  { value: 'week', label: '7 дней' },
 ] as const
 
 // ---- alerts --------------------------------------------------------------------
@@ -152,8 +150,8 @@ function AlertsTab({ nodes, nodeName }: TabProps) {
   const [text, setText] = useState(params.get('q') || '')
   const q = useDebounced(text.trim(), 300)
   const filter = new URLSearchParams({ range, ...(node ? { node } : {}), ...(q ? { q } : {}) }).toString()
-  const [pageNo, setPageNo] = usePage(filter)
-  const qs = `${filter}&page=${pageNo}`
+  const at = usePages('alerts', filter)
+  const qs = `${filter}&page=${at.page}&size=${at.size}`
   const page = useAsync(() => api.get<AlertsPage>(`security/alerts?${qs}`), [qs])
   useInterval(() => void page.reload(), 30_000)
   const r = page.data?.report
@@ -168,8 +166,11 @@ function AlertsTab({ nodes, nodeName }: TabProps) {
       </div>
       <NodeStates
         nodes={nodes}
+        reads="Алерты читаются"
         state={(n) =>
-          n.info.crowdsec?.settling
+          !isInstalled(n.info.crowdsec)
+            ? NO_CROWDSEC
+            : n.info.crowdsec?.settling
             ? SETTLING
             : n.info.crowdsec?.alerts
               ? { ok: true, text: 'алерты читаются' }
@@ -208,14 +209,16 @@ function AlertsTab({ nodes, nodeName }: TabProps) {
             </div>
           </div>
           {r.total > 0 && (
-            <BarChart
-              title="Алерты"
-              times={r.timeline.map((b) => new Date(b.at).getTime())}
-              values={r.timeline.map((b) => b.n)}
-              step={r.step}
-              format={(v) => fmtCompact(v)}
-              color="var(--map-attack)"
-            />
+            <section className="panel">
+              <BarChart
+                title="Алерты"
+                times={r.timeline.map((b) => new Date(b.at).getTime())}
+                values={r.timeline.map((b) => b.n)}
+                step={r.step}
+                format={(v) => fmtCompact(v)}
+                color="var(--map-attack)"
+              />
+            </section>
           )}
           {(r.scenarios.length > 1 || (page.data?.countries.length ?? 0) > 0) && (
             <div className="sec-chips">
@@ -224,7 +227,7 @@ function AlertsTab({ nodes, nodeName }: TabProps) {
                   <span className="muted">Сценарии:</span>
                   {r.scenarios.slice(0, 8).map((s) => (
                     <button key={s.name} type="button" className="copy-chip" onClick={() => setText(s.name)}>
-                      {scenarioText(s.name)} · {s.count}
+                      {scenarioText(s.name)} <b>{s.count}</b>
                     </button>
                   ))}
                 </div>
@@ -234,14 +237,14 @@ function AlertsTab({ nodes, nodeName }: TabProps) {
                   <span className="muted">Откуда:</span>
                   {page.data!.countries.slice(0, 8).map((c) => (
                     <span key={c.name} className="sec-tag">
-                      {c.name} · {c.count}
+                      {c.name} <b>{c.count}</b>
                     </span>
                   ))}
                 </div>
               )}
             </div>
           )}
-          {r.items.length === 0 ? (
+          {r.total === 0 ? (
             <section className="panel">
               <Empty icon={<IconShieldCheck size={30} />} title="Алертов не было">
                 Здесь появятся срабатывания сценариев CrowdSec на нодах: перебор SSH, сканеры, атаки на nginx — с тем, что адрес пытался сделать.
@@ -298,7 +301,7 @@ function AlertsTab({ nodes, nodeName }: TabProps) {
                   )
                 })}
               </div>
-              <Pager page={pageNo} size={PAGE} total={r.total} onPage={setPageNo} />
+              <Pager at={at} total={r.total} />
             </section>
           )}
         </>
@@ -313,31 +316,35 @@ function BansTab({ nodes, nodeName }: TabProps) {
   const [params, set] = useParam()
   const node = params.get('node') || ''
   const range = params.get('range') || 'active'
-  const [text, setText] = useState('')
+  const clients = params.get('clients') === '1'
+  const [text, setText] = useState(params.get('q') || '')
   const q = useDebounced(text.trim(), 300)
-  const filter = new URLSearchParams({ range, ...(node ? { node } : {}), ...(q ? { q } : {}) }).toString()
-  const [pageNo, setPageNo] = usePage(filter)
-  const qs = `${filter}&page=${pageNo}`
+  const filter = new URLSearchParams({ range, ...(node ? { node } : {}), ...(clients ? { clients: '1' } : {}), ...(q ? { q } : {}) }).toString()
+  const at = usePages('bans', filter)
+  const qs = `${filter}&page=${at.page}&size=${at.size}`
   const rep = useAsync(() => api.get<DecisionReport>(`security/decisions?${qs}`), [qs])
   const r = rep.data
-  const [asked, setAsked] = useState<Record<string, boolean>>({})
+  // Asked just now, until the server says it of itself; a new ban of the address is another key.
+  const [asked, setAsked] = useState<Record<string, number>>({})
+  const banKey = (d: { node: string; value: string; seen: string }) => `${d.node}|${d.value}|${d.seen}`
+  const isLifting = (d: Decision) =>
+    !d.ended && new Date(d.until).getTime() > Date.now() && (Date.now() - (asked[banKey(d)] || 0) < 30_000 || !!r?.unbanning?.[d.node]?.includes(d.value))
   const bansRef = useListMotion<HTMLDivElement>()
   // While a node lifts a ban the list is asked for often, to show it gone.
-  const stillBanned = (k: string) => !!r?.items.some((d) => `${d.node}|${d.value}` === k && !d.ended && new Date(d.until).getTime() > Date.now())
-  const waiting = Object.keys(r?.unbanning || {}).length > 0 || Object.keys(asked).some((k) => asked[k] && stillBanned(k))
+  const waiting = !!r?.items.some(isLifting)
   useInterval(() => void rep.reload(), waiting ? 3_000 : 30_000)
   const info = useIPInfo(r?.items.map((d) => d.value))
   const [unbanErr, setUnbanErr] = useState('')
   const manage = (id: string) => nodes.find((n) => n.id === id)?.info.mode === 'manage'
-  const unban = async (d: { node: string; value: string }) => {
-    const k = `${d.node}|${d.value}`
+  const unban = async (d: Decision) => {
+    const k = banKey(d)
     setUnbanErr('')
-    setAsked((m) => ({ ...m, [k]: true }))
+    setAsked((m) => ({ ...m, [k]: Date.now() }))
     try {
       await api.post('security/unban', { node: d.node, ip: d.value })
       await rep.reload()
     } catch (e) {
-      setAsked((m) => ({ ...m, [k]: false }))
+      setAsked((m) => ({ ...m, [k]: 0 }))
       setUnbanErr(e instanceof Error ? e.message : String(e))
     }
   }
@@ -352,16 +359,30 @@ function BansTab({ nodes, nodeName }: TabProps) {
           onChange={(v) => set('range', v === 'active' ? '' : v)}
           options={[
             { value: 'active', label: 'Действуют' },
-            { value: 'day', label: 'За сутки' },
-            { value: 'week', label: 'За неделю' },
+            { value: 'day', label: 'За 24 часа' },
+            { value: 'week', label: 'За 7 дней' },
           ]}
         />
+        <button
+          type="button"
+          className="btn btn-secondary client-toggle"
+          aria-pressed={clients}
+          onClick={() => set('clients', clients ? '' : '1')}
+          title="Показать только баны адресов, с которых подключались ваши клиенты"
+        >
+          <IconUserExclamation size={16} aria-hidden />
+          Адреса клиентов
+          {!!r?.clients && <span className="tab-count">{fmtNum(r.clients)}</span>}
+        </button>
         <SearchBox value={text} onChange={setText} placeholder="IP или сценарий" />
       </div>
       <NodeStates
         nodes={nodes}
+        reads="CrowdSec читается"
         state={(n) =>
-          n.info.crowdsec?.settling
+          !isInstalled(n.info.crowdsec)
+            ? NO_CROWDSEC
+            : n.info.crowdsec?.settling
             ? SETTLING
             : { ok: !!n.info.crowdsec?.ready, text: n.info.crowdsec?.ready ? 'CrowdSec читается' : n.info.crowdsec?.note || 'агент не сообщил' }
         }
@@ -383,7 +404,13 @@ function BansTab({ nodes, nodeName }: TabProps) {
               <b>
                 <Roll text={String(fmtNum(r.total))} />
               </b>
-              <span>{range === 'active' ? 'всего показано' : range === 'day' ? 'за сутки' : 'за неделю'}</span>
+              <span>{range === 'active' ? 'всего показано' : range === 'day' ? 'за 24 часа' : 'за 7 дней'}</span>
+            </div>
+            <div className={r.clients ? 'is-warn' : undefined}>
+              <b>
+                <Roll text={String(fmtNum(r.clients))} />
+              </b>
+              <span>{r.clients ? 'из них держат адреса клиентов' : 'адресов клиентов среди них'}</span>
             </div>
             <div>
               <b>
@@ -396,15 +423,17 @@ function BansTab({ nodes, nodeName }: TabProps) {
             <div className="row-flex small">
               {r.scenarios.slice(0, 8).map((s) => (
                 <button key={s.name} type="button" className="copy-chip" onClick={() => setText(s.name)}>
-                  {scenarioText(s.name)} · {s.count}
+                  {scenarioText(s.name)} <b>{s.count}</b>
                 </button>
               ))}
             </div>
           )}
-          {r.items.length === 0 ? (
+          {r.total === 0 ? (
             <section className="panel">
-              <Empty icon={<IconShieldCheck size={30} />} title={range === 'active' ? 'Сейчас никто не забанен' : 'Банов не было'}>
-                Здесь появятся адреса, которые заблокировали CrowdSec и nftables-защита нод: перебор SSH, сканеры, атаки на nginx.
+              <Empty icon={<IconShieldCheck size={30} />} title={clients ? 'Адресов клиентов среди банов нет' : range === 'active' ? 'Сейчас никто не забанен' : 'Банов не было'}>
+                {clients
+                  ? 'Панель сверяет баны с логами Xray: если клиент подключался с забаненного адреса, бан появится здесь и во «Внимании».'
+                  : 'Здесь появятся адреса, которые заблокировали CrowdSec и nftables-защита нод: перебор SSH, сканеры, атаки на nginx.'}
               </Empty>
             </section>
           ) : (
@@ -420,12 +449,22 @@ function BansTab({ nodes, nodeName }: TabProps) {
                 </div>
                 {r.items.map((d) => {
                   const active = !d.ended && new Date(d.until).getTime() > Date.now()
-                  const k = `${d.node}|${d.value}`
-                  const lifting = active && (asked[k] || r.unbanning?.[d.node]?.includes(d.value))
+                  const lifting = isLifting(d)
                   return (
-                    <div key={`${d.node}-${d.id}-${d.value}-${d.seen}`} className={`xray-tr cs-tr has-act ${active ? '' : 'cs-ended'}`} role="row">
+                    <div key={`${d.node}-${d.id}-${d.value}-${d.seen}`} className={`xray-tr cs-tr has-act${active ? '' : ' cs-ended'}${d.client ? ' is-client' : ''}`} role="row">
                       <span role="cell" className="sec-addr">
-                        <span className="mono truncate line">{d.value}</span>
+                        <span className="cl-id">
+                          <span className="mono truncate">{d.value}</span>
+                          {d.client && (
+                            <Link
+                              className="client-tag"
+                              to={`/infra/xray?kind=ip&q=${encodeURIComponent(d.value)}&tab=users`}
+                              title={`С этого адреса подключался ваш клиент, последний раз ${relTime(d.client.last)} (${nodeName(d.client.node)}). Открыть в логах Xray`}
+                            >
+                              клиент {d.client.user || 'без ID'}
+                            </Link>
+                          )}
+                        </span>
                         <OwnerLine info={info.get(d.value)} />
                       </span>
                       <span role="cell" className="small" title={d.scenario}>
@@ -464,7 +503,7 @@ function BansTab({ nodes, nodeName }: TabProps) {
                   )
                 })}
               </div>
-              <Pager page={pageNo} size={PAGE} total={r.total} onPage={setPageNo} />
+              <Pager at={at} total={r.total} />
             </section>
           )}
         </>
@@ -487,8 +526,8 @@ function ListsTab({ nodes, nodeName }: TabProps) {
   const [text, setText] = useState('')
   const q = useDebounced(text.trim(), 300)
   const filter = new URLSearchParams({ range, ...(node ? { node } : {}), ...(listId ? { list: listId } : {}), ...(q ? { q } : {}) }).toString()
-  const [pageNo, setPageNo] = usePage(filter)
-  const qs = `${filter}&page=${pageNo}`
+  const at = usePages('lists', filter)
+  const qs = `${filter}&page=${at.page}&size=${at.size}`
   const page = useAsync(() => api.get<BlockListsPage>(`security/lists?${qs}`), [qs])
   useInterval(() => void page.reload(), 30_000)
   const d = page.data
@@ -508,10 +547,11 @@ function ListsTab({ nodes, nodeName }: TabProps) {
       </div>
       <NodeStates
         nodes={nodes}
+        reads="nftables читается"
         state={(n) =>
           n.info.guard?.table
             ? { ok: true, text: `таблица ${n.info.guard.table}, ${count(n.info.guard.lists?.length || 0, ['список', 'списка', 'списков'])}` }
-            : { ok: false, text: n.info.guard?.note || 'агент не сообщил о nftables' }
+            : { ok: false, wait: !n.protect && !n.info.guard?.error, text: n.info.guard?.note || (n.protect ? 'агент не сообщил о nftables' : 'защита не включена') }
         }
       />
       {page.error && <Notice tone="error">{page.error.message}</Notice>}
@@ -568,14 +608,14 @@ function ListsTab({ nodes, nodeName }: TabProps) {
                   </span>
                   <b>{fmtNum(l.ips)}</b>
                   <span className="small muted">
-                    {l.ips ? `${plural(l.ips, ['адрес', 'адреса', 'адресов'])} · последний ${relTime(l.last)}` : 'попаданий не было'}
+                    {l.ips ? `${plural(l.ips, ['адрес', 'адреса', 'адресов'])}, последний ${relTime(l.last)}` : 'попаданий не было'}
                   </span>
                 </button>
               ))}
             </div>
           )}
 
-          {d.report.items.length === 0 ? (
+          {d.report.total === 0 ? (
             <section className="panel">
               <Empty icon={<IconListCheck size={30} />} title="Попаданий не было">
                 Здесь появятся адреса, которые стучались на ноды из блок-листов: госсети, СКИПА, сканеры, Spamhaus. Ноды помнят их сутки.
@@ -612,7 +652,7 @@ function ListsTab({ nodes, nodeName }: TabProps) {
                   </div>
                 ))}
               </div>
-              <Pager page={pageNo} size={PAGE} total={d.report.total} onPage={setPageNo} />
+              <Pager at={at} total={d.report.total} />
             </section>
           )}
         </>

@@ -141,6 +141,30 @@ func (s *Server) handleNodePackages(w http.ResponseWriter, r *http.Request) erro
 	return nil
 }
 
+// handleFleet returns the figures of all nodes together, or of ?node=, from
+// ?from= to ?to= (milliseconds).
+func (s *Server) handleFleet(w http.ResponseWriter, r *http.Request) error {
+	if err := s.nodesOn(); err != nil {
+		return err
+	}
+	node, err := queryNode(r)
+	if err != nil {
+		return err
+	}
+	q := r.URL.Query()
+	from, err1 := strconv.ParseInt(q.Get("from"), 10, 64)
+	to, err2 := strconv.ParseInt(q.Get("to"), 10, 64)
+	if err1 != nil || err2 != nil {
+		return apperr.Bad("неверный отрезок времени")
+	}
+	f, err := s.nodes.Fleet(time.UnixMilli(from), time.UnixMilli(to), node)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, f)
+	return nil
+}
+
 func (s *Server) handleNodeMetrics(w http.ResponseWriter, r *http.Request) error {
 	if err := s.nodesOn(); err != nil {
 		return err

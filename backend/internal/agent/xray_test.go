@@ -66,8 +66,9 @@ func TestXrayTailAndWindows(t *testing.T) {
 	}
 	for _, d := range w[0].Dests {
 		got[d.User+">"+d.Host] = d.N
+		got[d.IP+">"+d.Host] = d.N
 	}
-	if got["101@1.2.3.4"] != 2 || got["101>x.com"] != 2 || got["102@5.5.5.5"] != 1 || got["@9.9.9.9"] != 0 || len(w[0].Rejects) != 1 {
+	if got["101@1.2.3.4"] != 2 || got["101>x.com"] != 2 || got["1.2.3.4>x.com"] != 2 || got["102@5.5.5.5"] != 1 || got["@9.9.9.9"] != 0 || len(w[0].Rejects) != 1 {
 		t.Fatalf("window: %+v", got)
 	}
 	// a failed sync gives them back

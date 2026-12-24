@@ -1,11 +1,12 @@
-import { type FormEvent, useEffect, useState } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
+import { type FormEvent, useEffect, useMemo, useRef, useState } from 'react'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import {
   IconAdjustments,
   IconArrowBackUp,
   IconBox,
   IconCircleCheck,
   IconCode,
+  IconDots,
   IconDownload,
   IconLink,
   IconLock,
@@ -13,6 +14,7 @@ import {
   IconPlus,
   IconRefresh,
   IconSearch,
+  IconStethoscope,
   IconTrash,
   IconWorld,
   IconX,
@@ -20,9 +22,12 @@ import {
 import { useMe } from '../app/auth'
 import { api, errorText } from '../lib/api'
 import { FORMAT_INFO, RULES, count, counterText, counterTitle, dateTime, droppedText, fmtBytes, fmtNum, providerSnippet, relTime, rulesetDownloads, rulesetLink } from '../lib/format'
-import { useAsync, useDebounced, useInterval, useNow, useTitle } from '../lib/hooks'
+import { useAsync, useDebounced, useInterval } from '../lib/hooks'
+import { rulesetList } from '../lib/lists'
 import type { OutputFormat, Ruleset, RulesetEvent, Source } from '../lib/types'
-import { BehaviorTag, Button, CopyButton, CopyField, Input, Loading, Notice, RuleText, SearchBox, StatusDot } from '../ui/core'
+import { BehaviorTag, Button, CopyButton, CopyField, Input, Loading, Notice, RuleText, SearchBox, StatusDot, Tabs } from '../ui/core'
+import { Pager, usePages } from '../ui/pager'
+import { Menu } from '../ui/menu'
 import { Modal, useOverlay } from '../ui/overlay'
 import { Temper } from '../ui/temper'
 import { EventList } from './parts'
@@ -31,28 +36,41 @@ import { NetworkCard, OwnerLine, OwnersPanel, looksLikeNetwork, useIPInfo } from
 import { toInput } from './RulesetForm'
 
 type Tab = 'entries' | 'sources' | 'overrides' | 'history'
+const TABS: Tab[] = ['entries', 'sources', 'overrides', 'history']
 
-export function RulesetDetail() {
-  const { id = '' } = useParams()
+/** Everything about one set, beside the list of all of them. */
+export function RulesetView({ id }: { id: string }) {
   const nav = useNavigate()
   const me = useMe()
   const { toast, confirm } = useOverlay()
-  useNow()
   const res = useAsync(() => api.get<Ruleset>(`rulesets/${id}`), [id])
-  const rs = res.data
-  useTitle(rs?.name || 'Набор')
+  // The list knows nearly all of it: the page opens with that at once.
+  const listed = rulesetList.use().data?.find((x) => x.id === id)
+  const rs = useMemo(() => res.data || (listed && { ...listed, include: listed.include || [], exclude: listed.exclude || [] }), [res.data, listed])
   const building = !!rs && (rs.running || rs.state.status === 'pending')
   useInterval(() => void res.reload(), building || rs?.queued ? 1500 : 30_000)
-  const [tab, setTab] = useState<Tab>('entries')
+  const [params, setParams] = useSearchParams()
+  const asked = params.get('tab') as Tab
+  const tab: Tab = TABS.includes(asked) ? asked : 'entries'
+  const setTab = (t: Tab) => setParams(t === 'entries' ? {} : { tab: t }, { replace: true })
   const [refreshing, setRefreshing] = useState(false)
   const [snippet, setSnippet] = useState<OutputFormat | null>(null)
   const [version, setVersion] = useState(0) // bumps when contents change
 
+  const hash = useRef<string>(undefined)
   useEffect(() => {
-    if (rs && !building) setVersion((v) => v + 1)
+    if (!rs || building || hash.current === rs.state.hash) return
+    if (hash.current !== undefined) setVersion((v) => v + 1)
+    hash.current = rs.state.hash
   }, [rs?.state.hash, building]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  if (res.error) return <Notice tone="error">{res.error.message}</Notice>
+  // What the page learned goes to the list too: the two never disagree.
+  const loaded = res.data
+  useEffect(() => {
+    if (loaded) rulesetList.set((all) => all.map((x) => (x.id === loaded.id ? loaded : x)))
+  }, [loaded])
+
+  if (res.error && !res.data) return <Notice tone="error">{res.error.message}</Notice>
   if (!rs) return <Loading />
 
   const refresh = async () => {
@@ -82,7 +100,8 @@ export function RulesetDetail() {
     try {
       await api.del(`rulesets/${id}`)
       toast('Набор удалён')
-      nav('/rulesets')
+      rulesetList.set((all) => all.filter((x) => x.id !== id))
+      nav('/rulesets', { replace: true })
     } catch (e) {
       toast(errorText(e), 'error')
     }
@@ -93,11 +112,8 @@ export function RulesetDetail() {
 
   return (
     <div className="stack">
-      <div className="page-head">
+      <div className="page-head rs-top">
         <div className="grow">
-          <div className="crumbs">
-            <Link to="/rulesets">Наборы правил</Link>
-          </div>
           <div className="row-flex">
             <h1>{rs.name}</h1>
             <BehaviorTag behavior={st.behavior || rs.behavior} />
@@ -111,12 +127,21 @@ export function RulesetDetail() {
         </div>
         <div className="row-flex">
           <Button variant="primary" busy={refreshing || building} onClick={refresh} icon={<IconRefresh size={17} />}>
-            {building ? 'Собирается…' : 'Обновить сейчас'}
+            {building ? 'Собирается…' : 'Обновить'}
           </Button>
           <Link to={`/rulesets/${id}/edit`} className="btn btn-secondary">
             <IconAdjustments size={17} /> Настройки
           </Link>
-          <Button variant="danger" iconOnly onClick={remove} title="Удалить набор" aria-label="Удалить набор" icon={<IconTrash size={17} />} />
+          <Menu
+            label="Ещё"
+            icon={<IconDots size={18} />}
+            items={[
+              { label: 'Проверить на пересечения', icon: <IconStethoscope size={17} />, to: '/audit' },
+              { label: 'Кто скачивал', icon: <IconDownload size={17} />, to: '/downloads' },
+              'line',
+              { label: 'Удалить набор', icon: <IconTrash size={17} />, danger: true, onClick: () => void remove() },
+            ]}
+          />
         </div>
       </div>
 
@@ -135,6 +160,7 @@ export function RulesetDetail() {
       )}
       {st.status === 'ok' && st.error && <Notice tone="warn">{st.error}</Notice>}
 
+      <div className="pipeline-box">
       <div className="pipeline">
         <div className="stage">
           <div className="stage-title">
@@ -204,7 +230,7 @@ export function RulesetDetail() {
           )}
         </div>
 
-        <div className="stage">
+        <div className="stage stage-files">
           <div className="stage-title">
             <IconDownload size={15} aria-hidden /> Файлы и ссылки
           </div>
@@ -252,14 +278,20 @@ export function RulesetDetail() {
           <DownloadsLine rs={rs} />
         </div>
       </div>
+      </div>
 
       <div>
-        <div className="tabs" role="tablist">
-          <TabButton id="entries" tab={tab} setTab={setTab} label="Содержимое" n={st.count} />
-          <TabButton id="sources" tab={tab} setTab={setTab} label="Источники" n={rs.sources.length} />
-          <TabButton id="overrides" tab={tab} setTab={setTab} label="Ручные правки" n={rs.include.length + rs.exclude.length} />
-          <TabButton id="history" tab={tab} setTab={setTab} label="История" />
-        </div>
+        <Tabs
+          label="Что показать о наборе"
+          value={tab}
+          onChange={setTab}
+          items={[
+            { value: 'entries', label: 'Содержимое', extra: <N n={st.count} /> },
+            { value: 'sources', label: 'Источники', extra: <N n={rs.sources.length} /> },
+            { value: 'overrides', label: 'Ручные правки', extra: <N n={rs.include.length + rs.exclude.length} /> },
+            { value: 'history', label: 'История' },
+          ]}
+        />
         {tab === 'entries' && (
           <div className="stack">
             {st.cidrs > 0 && <OwnersPanel id={rs.id} version={version} />}
@@ -337,34 +369,24 @@ function sourceLabel(s: Source) {
   }
 }
 
-function TabButton({ id, tab, setTab, label, n }: { id: Tab; tab: Tab; setTab: (t: Tab) => void; label: string; n?: number }) {
-  return (
-    <button type="button" role="tab" aria-selected={tab === id} onClick={() => setTab(id)}>
-      {label}
-      {n !== undefined && n > 0 && <span className="tab-count">{fmtNum(n)}</span>}
-    </button>
-  )
-}
+const N = ({ n }: { n: number }) => (n > 0 ? <span className="tab-count">{fmtNum(n)}</span> : null)
 
 // ---- contents --------------------------------------------------------------
-
-const PAGE = 100
 
 function Entries({ rs, version, onChanged }: { rs: Ruleset; version: number; onChanged: (r: Ruleset) => void }) {
   const { toast } = useOverlay()
   const [q, setQ] = useState('')
   const dq = useDebounced(q)
-  const [offset, setOffset] = useState(0)
+  const pages = usePages('rules', `${rs.id} ${dq}`)
   const [add, setAdd] = useState('')
   const [busy, setBusy] = useState(false)
   const [excluding, setExcluding] = useState<string | null>(null)
   const [editing, setEditing] = useState<string | null>(null)
   const [draft, setDraft] = useState('')
   const [card, setCard] = useState<string | null>(null)
-  useEffect(() => setOffset(0), [dq])
   const data = useAsync(
-    () => api.get<{ total: number; items: string[] }>(`rulesets/${rs.id}/entries?q=${encodeURIComponent(dq)}&offset=${offset}&limit=${PAGE}`),
-    [rs.id, dq, offset, version],
+    () => api.get<{ total: number; items: string[] }>(`rulesets/${rs.id}/entries?q=${encodeURIComponent(dq)}&offset=${pages.offset}&limit=${pages.size}`),
+    [rs.id, dq, pages.offset, pages.size, version],
   )
   const ip = useIPInfo(data.data?.items)
 
@@ -521,19 +543,7 @@ function Entries({ rs, version, onChanged }: { rs: Ruleset; version: number; onC
               ),
             )}
           </div>
-          <div className="pager">
-            <span>
-              {fmtNum(offset + 1)}–{fmtNum(Math.min(offset + PAGE, data.data.total))} из {fmtNum(data.data.total)}
-            </span>
-            <div className="row-flex">
-              <Button size="sm" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - PAGE))}>
-                Назад
-              </Button>
-              <Button size="sm" disabled={offset + PAGE >= data.data.total} onClick={() => setOffset(offset + PAGE)}>
-                Дальше
-              </Button>
-            </div>
-          </div>
+          <Pager at={pages} total={data.data.total} />
         </>
       )}
       <ExcludeDialog rs={rs} rule={excluding} onClose={() => setExcluding(null)} onDone={excluded} />

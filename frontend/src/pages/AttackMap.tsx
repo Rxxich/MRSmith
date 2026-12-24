@@ -1,14 +1,16 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
-import { IconChevronDown, IconChevronUp, IconPlayerPause, IconPlayerPlay, IconSettings, IconX } from '@tabler/icons-react'
+import { IconAdjustmentsHorizontal, IconChevronDown, IconChevronUp, IconInfoCircle, IconPlayerPause, IconPlayerPlay, IconX } from '@tabler/icons-react'
 import { api } from '../lib/api'
 import { count, fmtClock, fmtNum, relTime } from '../lib/format'
 import { useAsync, useInterval, useNow, useTitle } from '../lib/hooks'
 import { COLOR_PRESETS, MAP_KINDS, kindCount, layerColors, listName, scenarioText } from '../lib/security'
 import type { Count, HeatCell, MapData, MapEvent, MapKind, MapNode, MapPoint, MapSettings, MapVisual, NodeList } from '../lib/types'
-import { Button, CopyChip, Notice, Pager, Segmented } from '../ui/core'
+import { Button, CopyChip, Notice, Segmented } from '../ui/core'
+import { Pager, usePages } from '../ui/pager'
 import { useOverlay } from '../ui/overlay'
 import { OwnerLine, useIPInfo } from '../ui/ipinfo'
+import { Note } from '../ui/menu'
 import { Counter } from '../ui/counter'
 import { DEFAULT_VISUAL, WorldMap, type MapItem } from '../ui/worldmap'
 import { MapNodes } from './MapNodes'
@@ -54,7 +56,6 @@ const MIN_GAP = 150
 const MAX_GAP = 3_000
 // How long a place picked in the feed stays marked (as the map's rings).
 const MARK_MS = 7_000
-const FROM_PAGE = 20
 
 /** What one address of a place did, counted. */
 const ADDR_UNIT: Record<MapKind, [string, string, string]> = {
@@ -355,10 +356,8 @@ export default function AttackMap() {
   }, [heat.data])
   const unplacedNodes = nodes.filter((n) => !n.placed)
   const sorted = useMemo(() => [...points].sort((a, b) => b.n - a.n), [points])
-  const [fromPage, setFromPage] = useState(0)
-  const pages = Math.max(1, Math.ceil(sorted.length / FROM_PAGE))
-  const pageNo = Math.min(fromPage, pages - 1)
-  const top = sorted.slice(pageNo * FROM_PAGE, (pageNo + 1) * FROM_PAGE)
+  const from = usePages('places', '')
+  const top = sorted.slice(from.offset, from.offset + from.size)
   const [open, setOpen] = useState<Set<string>>(() => new Set())
   const toggleOpen = (k: string) =>
     setOpen((o) => {
@@ -423,20 +422,8 @@ export default function AttackMap() {
 
   const page = (
     <div className="stack">
-      <div className="page-head">
-        <div>
-          <h1>Карта</h1>
-          <p>
-            Откуда идут атаки на ноды, кто стучится из блок-листов, где ваши клиенты и куда подключаются сами ноды. Дуги с бегущими огнями — то, что происходит сейчас, новые
-            события пролетают вспышкой.{' '}
-            {live ? `Точка гаснет и уходит, если с этого места ${live} мин не было событий` : 'Точки — всё за выбранный период'}
-            {!live || live > outMin ? `, исходящие соединения — за последние ${outMin} мин.` : '.'} Чем больше точка, тем чаще; одно место на все ноды. Тепловая карта — откуда приходили за {heatDaysText}. Места приблизительные: по базе адресов. Тяните
-            глобус мышью, колесо — масштаб.
-          </p>
-        </div>
-      </div>
-
-      <div className="xray-filters">
+      <div className="wm-head">
+        <h1>Карта</h1>
         <MapNodes nodes={allNodes.data?.nodes || EMPTY_NODES} node={node} hidden={off} onNode={(id) => set('node', id)} onHidden={hideNodes} />
         {cfg && !cfg.liveOnly && (
           <Segmented
@@ -445,8 +432,8 @@ export default function AttackMap() {
             onChange={(v) => set('range', v === 'day' ? '' : v)}
             options={[
               { value: 'hour', label: 'Час' },
-              { value: 'day', label: 'Сутки' },
-              { value: 'week', label: 'Неделя' },
+              { value: 'day', label: '24 часа' },
+              { value: 'week', label: '7 дней' },
               { value: 'month', label: '30 дней' },
             ]}
           />
@@ -463,26 +450,37 @@ export default function AttackMap() {
         />
         {mode === 'globe' && (
           <Button
-            size="sm"
             variant="ghost"
-            icon={visual.spin ? <IconPlayerPause size={15} /> : <IconPlayerPlay size={15} />}
+            iconOnly
+            icon={visual.spin ? <IconPlayerPause size={17} /> : <IconPlayerPlay size={17} />}
             onClick={() => setVisual({ spin: !visual.spin })}
-            aria-pressed={visual.spin}
+            aria-label={visual.spin ? 'Остановить вращение' : 'Вращать'}
             title={visual.spin ? 'Остановить вращение' : 'Вращать'}
-          >
-            {visual.spin ? 'Вращается' : 'Стоит'}
-          </Button>
+          />
         )}
-        <Button
-          size="sm"
-          variant={showCfg ? 'primary' : 'ghost'}
-          icon={<IconSettings size={15} />}
-          onClick={openCfg}
-          aria-expanded={showCfg}
-          aria-controls="map-settings"
-        >
-          Настройки карты
-        </Button>
+        <span className="wm-head-end">
+          <Note label="Как читать" icon={<IconInfoCircle size={17} />}>
+            <p>Откуда идут атаки на ноды, кто стучится из блок-листов, где ваши клиенты и куда подключаются сами ноды. Одно место на все ноды: чем больше точка, тем чаще.</p>
+            <dl>
+              <dt>Дуги с бегущими огнями</dt>
+              <dd>То, что происходит сейчас. Новые события пролетают вспышкой.</dd>
+              <dt>Точки</dt>
+              <dd>
+                {live ? `Точка гаснет и уходит, если с этого места ${live} мин не было событий.` : 'Всё за выбранный период.'}
+                {(!live || live > outMin) && ` Исходящие соединения — за последние ${outMin} мин.`}
+              </dd>
+              <dt>Тепловая карта</dt>
+              <dd>Откуда приходили за {heatDaysText}.</dd>
+              <dt>Места</dt>
+              <dd>Приблизительные: по базе адресов.</dd>
+              <dt>Мышь</dt>
+              <dd>Тяните глобус, колесо меняет масштаб.</dd>
+            </dl>
+          </Note>
+          <Button variant={showCfg ? 'primary' : 'secondary'} icon={<IconAdjustmentsHorizontal size={17} />} onClick={openCfg} aria-expanded={showCfg} aria-controls="map-settings">
+            Вид карты
+          </Button>
+        </span>
       </div>
 
       <div className="wm-legend" role="group" aria-label="Слои карты">
@@ -510,13 +508,13 @@ export default function AttackMap() {
       {data.error && <Notice tone="error">{data.error.message}</Notice>}
       {d?.geo === 'off' && (
         <Notice tone="warn">
-          Адреса ставит на карту база городов, а она выключена. Включите «Сведения об IP» в <Link to="/settings">настройках</Link> — без неё видны
+          Адреса ставит на карту база городов, а она выключена. Включите «Сведения об IP» в <Link to="/settings?tab=ip">настройках</Link> — без неё видны
           только алерты, для которых CrowdSec сам знает место.
         </Notice>
       )}
       {d?.geo === 'country' && (
         <Notice>
-          Сейчас точки стоят в центрах стран. Чтобы видеть города, включите города в «Сведениях об IP» в <Link to="/settings">настройках</Link>.
+          Сейчас точки стоят в центрах стран. Чтобы видеть города, включите города в «Сведениях об IP» в <Link to="/settings?tab=ip">настройках</Link>.
         </Notice>
       )}
       {unplacedNodes.length > 0 && d?.geo !== 'off' && (
@@ -586,8 +584,8 @@ export default function AttackMap() {
             <h2>Места</h2>
             <span className="small muted">
               {count(sorted.length, ['место', 'места', 'мест'])}
-              {d.unplaced > 0 ? ` · ${count(d.unplaced, ['адрес', 'адреса', 'адресов'])} без места на карте` : ''}
-              {live ? ` · за ${live} мин` : ''}
+              {live ? ` за ${live} мин` : ''}
+              {d.unplaced > 0 ? `, ещё ${count(d.unplaced, ['адрес', 'адреса', 'адресов'])} без места на карте` : ''}
             </span>
           </div>
           {top.length === 0 ? (
@@ -628,7 +626,7 @@ export default function AttackMap() {
                     >
                       <span role="cell" className="truncate">
                         {p.place || '—'}
-                        {!p.exact && p.place && <span className="muted"> · центр страны</span>}
+                        {!p.exact && p.place && <span className="muted"> (центр страны)</span>}
                       </span>
                       <span role="cell" className="small truncate">
                         <Swatch kind={p.kind} /> {p.labels?.[0] ? labelText(p.kind, p.labels[0].name) : kindLabel(p.kind)}
@@ -682,7 +680,7 @@ export default function AttackMap() {
               })}
             </div>
           )}
-          <Pager page={pageNo} size={FROM_PAGE} total={sorted.length} onPage={setFromPage} />
+          <Pager at={from} total={sorted.length} />
         </section>
       )}
     </div>
@@ -836,7 +834,7 @@ function SelectedCard({
           <OwnerLine info={ownerInfo} />
         </div>
         <Link to={`/infra/security?q=${encodeURIComponent(h.top)}`} className="small">
-          Алерты и баны этого адреса →
+          Алерты и баны этого адреса
         </Link>
       </div>
     )
@@ -949,7 +947,7 @@ function SelectedCard({
         <div className="wm-labels">
           {p.labels.map((l) => (
             <span key={l.name} className="sec-tag">
-              {labelText(p.kind, l.name)} · {l.count}
+              {labelText(p.kind, l.name)} <b>{l.count}</b>
             </span>
           ))}
         </div>
@@ -959,8 +957,7 @@ function SelectedCard({
           ? 'Алерты и баны этого адреса'
           : p.kind === 'list'
             ? 'Попадания по этому списку'
-            : 'Этот адрес в логах Xray'}{' '}
-        →
+            : 'Этот адрес в логах Xray'}
       </Link>
     </div>
   )

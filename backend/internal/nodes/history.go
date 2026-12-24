@@ -19,7 +19,8 @@ import (
 // written to its own bbolt file as it comes, so a restart, an update or a
 // crash of the panel does not blank the charts. On disk the finer levels
 // live longer than in memory: a stretch picked on a chart is read from there
-// (Window).
+// (Window). The hours stay for years: they are small, and what traffic a
+// server has spent is asked about months later.
 
 // Range is a period of the charts.
 type Range string
@@ -44,8 +45,11 @@ const recentKey = 'r'
 var tiers = [...]tier{
 	{'m', time.Minute, 24 * time.Hour, 7 * 24 * time.Hour},
 	{'t', 10 * time.Minute, 7 * 24 * time.Hour, 30 * 24 * time.Hour},
-	{'h', time.Hour, 30 * 24 * time.Hour, 30 * 24 * time.Hour},
+	{'h', time.Hour, 30 * 24 * time.Hour, LongKeep},
 }
+
+// LongKeep is how far back the hours go: about 7 MB a year for a node.
+const LongKeep = 3 * 366 * 24 * time.Hour
 
 // rawTier are the samples as they come.
 var rawTier = tier{recentKey, 10 * time.Second, recentKeep, 24 * time.Hour}
@@ -90,12 +94,33 @@ func (l *live) add(m nodeproto.Metrics) []point {
 	return out
 }
 
+// below is the length of the points the averages of a level are made of.
+func below(i int) time.Duration {
+	if i == 0 {
+		return rawTier.step
+	}
+	return tiers[i-1].step
+}
+
+// covered is how many seconds the points have samples for.
+func covered(ms []nodeproto.Metrics, step time.Duration) int {
+	n := 0
+	for _, m := range ms {
+		if m.Secs > 0 {
+			n += m.Secs
+		} else {
+			n += int(step / time.Second)
+		}
+	}
+	return n
+}
+
 func (l *live) feed(i int, m nodeproto.Metrics, out *[]point) {
 	s := &l.tiers[i]
 	start := m.At.Truncate(tiers[i].step)
 	if len(s.acc) > 0 && !start.Equal(s.start) {
 		avg := Average(s.acc)
-		avg.At = s.start
+		avg.At, avg.Secs = s.start, min(covered(s.acc, below(i)), int(tiers[i].step/time.Second))
 		s.points = append(s.points, avg)
 		s.acc = nil
 		*out = append(*out, point{tiers[i].key, avg})
@@ -149,17 +174,23 @@ func (l *live) history(r Range) []nodeproto.Metrics {
 	for j := i - 1; j >= 0; j-- {
 		if len(l.tiers[j].acc) > 0 {
 			avg := Average(l.tiers[j].acc)
-			avg.At = l.tiers[j].start
+			avg.At, avg.Secs = l.tiers[j].start, covered(l.tiers[j].acc, below(j))
 			part = append(part, avg)
 		}
 	}
-	if len(part) > 0 {
-		cur := Average(part)
-		cur.At = s.start
-		if len(s.acc) == 0 {
-			cur.At = part[0].At.Truncate(tiers[i].step)
+	// After a pause in the samples a lower level is already in a later period
+	// than the one still open above it: each gets its own point.
+	step := tiers[i].step
+	for lo := 0; lo < len(part); {
+		at := part[lo].At.Truncate(step)
+		hi := lo + 1
+		for hi < len(part) && part[hi].At.Truncate(step).Equal(at) {
+			hi++
 		}
+		cur := Average(part[lo:hi])
+		cur.At, cur.Secs = at, min(covered(part[lo:hi], below(i)), int(step/time.Second))
 		out = append(out, cur)
+		lo = hi
 	}
 	return out
 }
@@ -197,46 +228,33 @@ func (s *Service) OpenHistory(path string) error {
 	s.hist = db
 	return db.Update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(histBucket)
-		var gone [][]byte
-		err := b.ForEach(func(k, v []byte) error {
-			id, rest, ok := bytes.Cut(k, []byte("/"))
-			l := s.live[string(id)]
-			if !ok || len(rest) != 9 || l == nil {
-				gone = append(gone, append([]byte(nil), k...)) // a deleted node
-				return nil
-			}
-			at := time.Unix(0, int64(binary.BigEndian.Uint64(rest[1:])))
-			for _, t := range levels {
-				if t.key == rest[0] && at.Before(now.Add(-t.keep)) {
-					return nil // stays on disk only
-				}
-			}
-			var m nodeproto.Metrics
-			if json.Unmarshal(v, &m) != nil {
-				gone = append(gone, append([]byte(nil), k...))
-				return nil
-			}
-			switch rest[0] {
-			case recentKey:
-				l.recent = append(l.recent, m)
-				if m.At.After(l.lastAt) {
-					l.lastAt = m.At
-				}
-			default:
-				for i, t := range tiers {
-					if t.key == rest[0] {
-						l.tiers[i].points = append(l.tiers[i].points, m)
+		c := b.Cursor()
+		var gone [][]byte // nodes that were deleted
+		for k, _ := c.First(); k != nil; {
+			id, _, ok := bytes.Cut(k, []byte("/"))
+			node := string(id)
+			if l := s.live[node]; !ok || l == nil {
+				gone = append(gone, []byte(node))
+			} else {
+				for _, t := range levels {
+					// Older points stay on disk only.
+					end := histKey(node, t.key+1, time.Unix(0, 0))
+					for k, v := c.Seek(histKey(node, t.key, now.Add(-t.keep))); k != nil && bytes.Compare(k, end) < 0; k, v = c.Next() {
+						var m nodeproto.Metrics
+						if json.Unmarshal(v, &m) != nil {
+							continue
+						}
+						l.load(t.key, m)
 					}
 				}
 			}
-			return nil
-		})
-		if err != nil {
-			return err
+			k, _ = c.Seek([]byte(node + "0")) // the byte after "/": the next node
 		}
-		for _, k := range gone {
-			if err := b.Delete(k); err != nil {
-				return err
+		for _, id := range gone {
+			for k, _ := c.Seek(id); k != nil && bytes.HasPrefix(k, id); k, _ = c.Seek(id) {
+				if err := c.Delete(); err != nil {
+					return err
+				}
 			}
 		}
 		for _, l := range s.live {
@@ -245,6 +263,22 @@ func (s *Service) OpenHistory(path string) error {
 		}
 		return nil
 	})
+}
+
+// load puts back a point read from the file.
+func (l *live) load(level byte, m nodeproto.Metrics) {
+	if level == recentKey {
+		l.recent = append(l.recent, m)
+		if m.At.After(l.lastAt) {
+			l.lastAt = m.At
+		}
+		return
+	}
+	for i, t := range tiers {
+		if t.key == level {
+			l.tiers[i].points = append(l.tiers[i].points, m)
+		}
+	}
 }
 
 // rebuild fills the periods being collected from the level below: they are
@@ -328,7 +362,16 @@ func (s *Service) Window(id string, from, to time.Time) ([]nodeproto.Metrics, in
 	if !from.Before(to) {
 		return nil, 0, apperr.Bad("неверный отрезок времени")
 	}
-	t := windowTier(from, to, now)
+	out, step, err := s.window(id, from, to, now, windowTier(from, to, now))
+	if err != nil {
+		return nil, 0, err
+	}
+	out, step = thin(out, step)
+	return out, int(step / time.Second), nil
+}
+
+// window reads one level of a node's points.
+func (s *Service) window(id string, from, to, now time.Time, t tier) ([]nodeproto.Metrics, time.Duration, error) {
 	// A point stands at the start of its period: the one that began just
 	// before the stretch belongs to it too.
 	lo := from.Add(-t.step)
@@ -337,7 +380,7 @@ func (s *Service) Window(id string, from, to time.Time) ([]nodeproto.Metrics, in
 	l, db := s.live[id], s.hist
 	if l == nil {
 		s.mu.Unlock()
-		return out, int(t.step / time.Second), nil
+		return out, t.step, nil
 	}
 	var mem []nodeproto.Metrics
 	switch t.key {
@@ -374,7 +417,61 @@ func (s *Service) Window(id string, from, to time.Time) ([]nodeproto.Metrics, in
 		}
 		out = append(out, m)
 	}
-	return out, int(t.step / time.Second), nil
+	return out, t.step, nil
+}
+
+// thin makes averages of points that are too many for a chart: months of
+// hours.
+func thin(ms []nodeproto.Metrics, step time.Duration) ([]nodeproto.Metrics, time.Duration) {
+	k := (len(ms) + maxWindow - 1) / maxWindow
+	if k <= 1 {
+		return ms, step
+	}
+	long := time.Duration(k) * step
+	out := make([]nodeproto.Metrics, 0, maxWindow+1)
+	for lo := 0; lo < len(ms); {
+		at := ms[lo].At.Truncate(long)
+		hi := lo + 1
+		for hi < len(ms) && ms[hi].At.Truncate(long).Equal(at) {
+			hi++
+		}
+		m := Average(ms[lo:hi])
+		m.At, m.Secs = at, covered(ms[lo:hi], step)
+		out = append(out, m)
+		lo = hi
+	}
+	return out, long
+}
+
+// oldest is the time of the first hour kept of any node.
+func (s *Service) oldest(ids []string) time.Time {
+	var first time.Time
+	s.mu.Lock()
+	db := s.hist
+	for _, id := range ids {
+		// Without a file, or in the first hour, memory knows.
+		if l := s.live[id]; l != nil && len(l.recent) > 0 && (first.IsZero() || l.recent[0].At.Before(first)) {
+			first = l.recent[0].At
+		}
+	}
+	s.mu.Unlock()
+	if db == nil {
+		return first
+	}
+	_ = db.View(func(tx *bolt.Tx) error {
+		c := tx.Bucket(histBucket).Cursor()
+		for _, id := range ids {
+			k, _ := c.Seek(histKey(id, 'h', time.Unix(0, 0)))
+			if len(k) != len(id)+10 || string(k[:len(id)+2]) != id+"/h" {
+				continue
+			}
+			if at := time.Unix(0, int64(binary.BigEndian.Uint64(k[len(id)+2:]))).UTC(); first.IsZero() || at.Before(first) {
+				first = at
+			}
+		}
+		return nil
+	})
+	return first
 }
 
 // forgetHistory removes the charts of a deleted node.

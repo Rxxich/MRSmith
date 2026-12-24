@@ -1,0 +1,725 @@
+/* ---- map: live chip and settings ------------------------------------------------ */
+
+.wm-live-chip {
+  padding: 0 12px;
+  border-radius: 9px;
+  background: var(--field);
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 36px;
+  white-space: nowrap;
+}
+
+/* The name of the page and its controls in one row: the map gets the height. */
+.wm-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.wm-head h1 {
+  margin-right: 14px;
+}
+
+.wm-head-end {
+  display: flex;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.note-pop {
+  width: min(420px, calc(100vw - 16px));
+  padding: 18px 20px 20px;
+  color: var(--ink-2);
+}
+
+.note-pop dl {
+  margin: 14px 0 0;
+}
+
+.note-pop dt {
+  margin-top: 10px;
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.note-pop dd {
+  margin: 0;
+}
+
+/* The settings stand next to the map, so a change is seen at once. */
+.ms-body {
+  flex-direction: column;
+  min-height: 0;
+  display: flex;
+  overflow-y: auto;
+}
+
+.ms-group {
+  border-top: 1px solid var(--line);
+  flex-direction: column;
+  gap: 13px;
+  padding: 16px 16px 18px;
+  display: flex;
+}
+
+.ms-group:first-child {
+  border-top: 0;
+}
+
+.ms-group h3 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.ms-line {
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px 12px;
+  min-height: 30px;
+  display: flex;
+}
+
+.ms-line .segmented {
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+
+.ms-select {
+  width: 186px;
+  max-width: 100%;
+}
+
+.ms-presets {
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  display: grid;
+}
+
+.ms-preset {
+  border: 0;
+  border-radius: 10px;
+  background: var(--field);
+  color: var(--ink);
+  cursor: pointer;
+  font: 13px var(--ui);
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  display: flex;
+  transition: background-color 0.12s;
+}
+
+.ms-preset:hover {
+  background: var(--fill);
+}
+
+.ms-preset[aria-pressed='true'] {
+  background: var(--fill);
+  box-shadow: inset 0 0 0 1.5px var(--ink);
+}
+
+.ms-dots {
+  gap: 4px;
+  display: flex;
+}
+
+.ms-dots i {
+  border-radius: 50%;
+  width: 12px;
+  height: 12px;
+}
+
+.ms-color {
+  appearance: none;
+  border: 0;
+  border-radius: var(--r-s);
+  cursor: pointer;
+  background: var(--field);
+  width: 42px;
+  height: 28px;
+  padding: 4px;
+}
+
+.ms-color::-webkit-color-swatch-wrapper {
+  padding: 0;
+}
+
+.ms-color::-webkit-color-swatch {
+  border: 0;
+  border-radius: 5px;
+}
+
+.ms-color::-moz-color-swatch {
+  border: 0;
+  border-radius: 5px;
+}
+
+@media (max-width: 1100px) {
+  /* Under the map there: the map stays in sight while the settings scroll. */
+  .wm-layout.is-cfg .wm-stage {
+    z-index: 3;
+    align-self: start;
+    position: sticky;
+    top: 0;
+  }
+
+  .wm-layout.is-cfg .wm-side {
+    max-height: none;
+  }
+}
+
+@media (max-width: 860px) {
+  /* below the bar with the sections */
+  .wm-layout {
+    scroll-margin-top: 60px;
+  }
+
+  .wm-layout.is-cfg .wm-stage {
+    top: 52px;
+  }
+}
+
+/* ---- map ------------------------------------------------------------------------- */
+
+.map-nodes {
+  position: relative;
+}
+
+.map-nodes > .select {
+  max-width: 240px;
+  overflow: hidden;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.map-nodes-menu {
+  position: absolute;
+  z-index: 30;
+  top: calc(100% + 6px);
+  left: 0;
+  width: min(310px, calc(100vw - 32px)); /* fixed: the eyes stay put when the first row grows */
+  max-height: min(60vh, 440px);
+  overflow-y: auto;
+  padding: 6px;
+  background: var(--pop);
+  backdrop-filter: var(--blur);
+  border-radius: 14px;
+  box-shadow: var(--pop-edge), var(--pop-shadow);
+  transform-origin: 0 0;
+  scrollbar-width: thin;
+  animation: pop-in var(--quick);
+}
+
+.map-nodes-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.map-nodes-row:first-child {
+  margin-bottom: 4px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--line);
+}
+
+.map-nodes-row button {
+  display: inline-flex;
+  align-items: center;
+  min-height: 34px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: var(--r-s);
+  background: none;
+  color: var(--ink);
+  font: 14px var(--ui);
+  cursor: pointer;
+}
+
+.map-nodes-row button:hover {
+  background: rgb(255 255 255 / 0.08);
+}
+
+.map-nodes-row button:focus-visible {
+  outline-offset: -2px;
+}
+
+.map-nodes-row .map-nodes-name {
+  flex: 1 1 auto;
+  justify-content: space-between;
+  gap: 14px;
+  min-width: 0;
+  text-align: left;
+}
+
+.map-nodes-name span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.map-nodes-name svg {
+  flex: none;
+  color: var(--accent);
+}
+
+.map-nodes-row .map-nodes-eye {
+  flex: none;
+  justify-content: center;
+  width: 36px;
+  padding: 0;
+  color: var(--ink-3);
+}
+
+.map-nodes-row .map-nodes-eye:hover {
+  color: var(--ink);
+}
+
+.map-nodes-row .map-nodes-all {
+  flex: none;
+  color: var(--accent);
+  font-size: 13px;
+}
+
+.map-nodes-row.is-off .map-nodes-name {
+  color: var(--ink-4);
+}
+
+.map-nodes-row.is-off .map-nodes-eye {
+  color: var(--ink-4);
+}
+
+.wm-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 320px;
+  gap: 14px;
+  align-items: stretch;
+}
+
+.wm-stage {
+  overflow: hidden;
+  background: var(--map-sea);
+}
+
+.wm {
+  position: relative;
+  height: max(420px, 100dvh - 206px);
+}
+
+.wm-canvas {
+  position: relative;
+  display: block;
+  cursor: grab;
+  touch-action: none;
+}
+
+/* the still layer drawn by the video card, under the canvas */
+.wm-gl {
+  position: absolute;
+  top: 0;
+  left: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.wm-canvas:active {
+  cursor: grabbing;
+}
+
+.wm-note {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: var(--ink-3);
+  font-size: 13px;
+}
+
+.wm-tip {
+  position: absolute;
+  z-index: 2;
+  transform: translateY(-50%);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-width: 260px;
+  padding: 10px 13px;
+  border-radius: 11px;
+  background: var(--pop);
+  box-shadow: var(--pop-edge), var(--pop-shadow);
+  font-size: 13px;
+  pointer-events: none;
+}
+
+.wm-tip-kind {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink-2);
+  font-size: 12px;
+}
+
+.wm-zoom {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  display: flex;
+  flex-direction: column;
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--pop);
+  box-shadow: var(--pop-edge);
+}
+
+.wm-zoom button {
+  width: 36px;
+  height: 36px;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font: 500 17px var(--ui);
+  cursor: pointer;
+}
+
+.wm-zoom button + button {
+  border-top: 1px solid var(--line);
+}
+
+.wm-zoom button:hover {
+  background: var(--fill);
+}
+
+.wm-swatch {
+  display: inline-block;
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  vertical-align: -1px;
+}
+
+.wm-swatch-list {
+  border-radius: 1px;
+  transform: rotate(45deg) scale(0.85);
+}
+
+.wm-swatch-guard {
+  border-radius: 1px;
+}
+
+.wm-swatch-heat {
+  background: radial-gradient(circle, var(--map-attack) 0%, transparent 72%) !important;
+  width: 14px;
+  height: 14px;
+  vertical-align: -3px;
+}
+
+.wm-swatch-client {
+  border: 2px solid var(--map-client);
+}
+
+.wm-swatch-out {
+  border-radius: 0;
+  clip-path: polygon(50% 4%, 100% 92%, 0 92%);
+}
+
+.wm-swatch-node {
+  background: var(--ink);
+  border-radius: 1px;
+  transform: rotate(45deg) scale(0.85);
+}
+
+.wm-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.wm-layer {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--ink);
+  font: 13.5px var(--ui);
+  cursor: pointer;
+  transition:
+    background-color 0.12s,
+    opacity 0.12s;
+}
+
+button.wm-layer:hover {
+  background: var(--raise);
+}
+
+.wm-layer b {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.wm-layer[aria-pressed='false'] {
+  opacity: 0.45;
+}
+
+.wm-layer[aria-pressed='false'] span {
+  text-decoration: line-through;
+}
+
+.wm-layer-static {
+  background: none;
+  cursor: default;
+}
+
+.wm-side {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  max-height: max(420px, 100dvh - 206px);
+  overflow: hidden;
+}
+
+.wm-feed {
+  overflow-y: auto;
+  min-height: 0;
+  contain: layout paint style;
+}
+
+.wm-event {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 16px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+/* New rows push the list down and come in from a few pixels above, then
+   glow once. Only transforms and opacity move, so the video card does it:
+   the page is laid out once per batch, not on every frame. */
+.wm-feed-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.wm-feed-row {
+  position: relative;
+  flex: none;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 56px;
+}
+
+.wm-feed-row > .wm-event {
+  width: 100%;
+}
+
+.wm-feed-row[data-new] > .wm-event {
+  animation: wm-in 0.25s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.wm-feed-row[data-new]::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  opacity: 0;
+  pointer-events: none;
+  animation: wm-flash 1.2s ease-out;
+}
+
+@keyframes wm-flash {
+  from {
+    opacity: 1;
+  }
+}
+
+.wm-event:hover {
+  background: rgb(255 255 255 / 0.04);
+}
+
+.wm-event.is-picked {
+  background: var(--fill);
+}
+
+.wm-event-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+
+@keyframes wm-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
+.wm-now {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.wm-now .ctr {
+  color: var(--accent);
+}
+
+.link-btn.wm-more {
+  align-items: center;
+  gap: 3px;
+  margin-left: 6px;
+  font-size: 12px;
+  display: inline-flex;
+}
+
+.wm-from {
+  border-top: 1px solid var(--line);
+}
+
+.wm-from.is-open {
+  background: var(--sunk);
+}
+
+.wm-addrs {
+  flex-direction: column;
+  gap: 4px;
+  padding: 2px 18px 12px;
+  animation: 0.3s ease-out wm-in;
+  display: flex;
+}
+
+.wm-addr {
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  display: flex;
+}
+
+.wm-addr .ip-owner {
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  margin-left: 0;
+  overflow: hidden;
+}
+
+.wm-card {
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  display: flex;
+  overflow-y: auto;
+}
+
+.wm-card h2 {
+  font-size: 16px;
+}
+
+.wm-card-head {
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  display: flex;
+}
+
+.wm-facts {
+  grid-template-columns: 1fr 1fr;
+  gap: 8px 12px;
+  margin: 0;
+  display: grid;
+}
+
+.wm-facts dt {
+  color: var(--ink-3);
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  display: flex;
+}
+
+.wm-facts dd {
+  font-variant-numeric: tabular-nums;
+  margin: 2px 0 0;
+}
+
+.wm-top {
+  flex-direction: column;
+  gap: 2px;
+  display: flex;
+}
+
+.wm-labels {
+  flex-wrap: wrap;
+  gap: 6px;
+  display: flex;
+}
+
+.wm-tr {
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1.1fr) minmax(0, 0.7fr) minmax(0, 0.8fr) minmax(0, 1.3fr);
+}
+
+.xray-table .wm-tr:has(> :nth-child(5)) {
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1.1fr) minmax(0, 0.7fr) minmax(0, 0.8fr) minmax(0, 1.3fr);
+}
+
+.wm-row {
+  cursor: pointer;
+}
+
+.wm-row:focus-visible {
+  outline-offset: -2px;
+}
+
+@media (max-width: 1100px) {
+  .wm-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .wm-side {
+    max-height: 420px;
+  }
+}
+
+@media (max-width: 860px) {
+  .wm {
+    height: 420px;
+  }
+  .wm-head-end {
+    margin-left: 0;
+  }
+
+  .wm-tr {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .xray-table .wm-tr:has(> :nth-child(5)) {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wm-feed-row[data-new] > .wm-event,
+  .wm-feed-row[data-new]::after,
+  .wm-addrs {
+    animation: none;
+  }
+}
+
+@keyframes pop-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96) translateY(-4px);
+  }
+}

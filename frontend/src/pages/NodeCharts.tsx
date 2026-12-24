@@ -5,7 +5,8 @@ import { fmtBits, fmtBytes, fmtCompact, fmtPercent, fmtSince } from '../lib/form
 import type { NodeAttack, NodeLive, NodeMetrics, NodeView } from '../lib/types'
 import { Button, Notice, Segmented } from '../ui/core'
 import { Modal } from '../ui/overlay'
-import { ChartGroup, LineChart, LiveClock, type Series, fmtSpan, fmtStretch } from '../ui/chart'
+import type { Part } from '../lib/period'
+import { ChartGroup, LineChart, LiveClock, SpentChart, type Series, fmtSpan, fmtStretch } from '../ui/chart'
 import { PROC_NAME } from './NodeSystem'
 
 export type Range = 'minute' | 'hour' | 'day' | 'week' | 'month'
@@ -13,20 +14,22 @@ export type Range = 'minute' | 'hour' | 'day' | 'week' | 'month'
 export interface Zoom {
   from: number
   to: number
+  /** Days of the calendar, not a part of the period. */
+  days?: boolean
 }
 
 export const RANGE_SPAN: Record<Range, number> = { minute: 60e3, hour: 3600e3, day: 86400e3, week: 7 * 86400e3, month: 30 * 86400e3 }
 export const RANGE_OPTIONS: { value: Range; label: string }[] = [
   { value: 'minute', label: '1 мин' },
   { value: 'hour', label: 'Час' },
-  { value: 'day', label: 'Сутки' },
-  { value: 'week', label: 'Неделя' },
-  { value: 'month', label: 'Месяц' },
+  { value: 'day', label: '24 часа' },
+  { value: 'week', label: '7 дней' },
+  { value: 'month', label: '30 дней' },
 ]
 type Sheet = 'cpu' | 'mem' | 'disk' | 'net' | 'conn'
 
 const pct = (v: number) => `${v < 10 && v > 0 ? v.toFixed(1) : Math.round(v)}%`
-const bitsAxis = (v: number) => fmtBits(v).replace(/ ?(бит|Кбит|Мбит|Гбит)\/с/, (_, u: string) => ({ бит: '', Кбит: 'K', Мбит: 'M', Гбит: 'G' })[u] ?? '')
+export const bitsAxis = (v: number) => fmtBits(v).replace(/ ?(бит|Кбит|Мбит|Гбит)\/с/, (_, u: string) => ({ бит: '', Кбит: 'K', Мбит: 'M', Гбит: 'G' })[u] ?? '')
 const byteRate = (v: number) => `${fmtBytes(Math.round(v))}/с`
 const byteAxis = (v: number) => fmtBytes(Math.round(v)).replace(/ (Б|КБ|МБ|ГБ|ТБ)$/, (_, u: string) => ({ Б: '', КБ: 'K', МБ: 'M', ГБ: 'G', ТБ: 'T' })[u] ?? '')
 const perSec = (v: number) => `${fmtCompact(v)}/с`
@@ -122,7 +125,8 @@ export function ZoomBar({ zoom, step, onZoom }: { zoom: Zoom; step: number; onZo
       <span className="zoombar-text">
         <b>{fmtStretch(zoom.from, zoom.to)}</b>
         <small>
-          {fmtSpan(span)}, точка — {fmtSpan(step * 1000)}
+          {fmtSpan(span)}
+          {step >= 60 && `, точка — ${fmtSpan(step * 1000)}`}
         </small>
       </span>
       <Button
@@ -163,6 +167,13 @@ export function cpuLine(n: NodeView): string {
   return [i.cpuModel, count].filter(Boolean).join(' · ')
 }
 
+/** What went through a node: bytes in all and by hours or days. */
+export interface Spent {
+  rx: number
+  tx: number
+  parts: Part[]
+}
+
 /** The charts of a node: a grid where each chart opens its details. */
 export function NodeCharts({
   node,
@@ -175,6 +186,7 @@ export function NodeCharts({
   clock,
   live,
   attacks,
+  spent,
 }: {
   node: NodeView
   samples: NodeMetrics[]
@@ -187,6 +199,8 @@ export function NodeCharts({
   /** How the samples of every second are doing (range "minute"). */
   live?: 'wait' | 'on' | 'old' | 'lost'
   attacks?: NodeAttack[]
+  /** Traffic by hours and days over the same time. */
+  spent?: Spent
 }) {
   const c = useCtx(node, samples, step, range, zoom, clock)
   const pickStretch = useMemo(() => (from: number, to: number) => onZoom({ from, to }), [onZoom])
@@ -253,6 +267,16 @@ export function NodeCharts({
           onOpen={() => setOpen('net')}
           {...common}
         />
+        {spent && (
+          <SpentChart
+            title="Потрачено трафика"
+            value={fmtBytes(spent.rx + spent.tx)}
+            sub={`входящий ${fmtBytes(spent.rx)}, исходящий ${fmtBytes(spent.tx)}`}
+            names={['Входящий', 'Исходящий']}
+            parts={spent.parts}
+            onPick={(p) => onZoom({ from: p.from, to: p.to })}
+          />
+        )}
         {hasIO ? (
           <LineChart
             title="Диск"
@@ -346,6 +370,50 @@ export function NodeCharts({
         {open === 'net' && <NetSheet c={c} />}
         {open === 'conn' && <ConnSheet c={c} />}
       </Modal>
+    </ChartGroup>
+  )
+}
+
+/** The four that say most, for places where a node is not the only thing. */
+export function FewCharts({ node, samples, step, range, attacks }: { node: NodeView; samples: NodeMetrics[]; step: number; range: Range; attacks?: NodeAttack[] }) {
+  const { cur, pick, common } = useCtx(node, samples, step, range, null)
+  const marks = useMemo(
+    () => attacks?.map((a) => ({ from: new Date(a.start).getTime(), to: a.end ? new Date(a.end).getTime() : Date.now() + 60e3 })),
+    [attacks],
+  )
+  if (samples.length === 0) return <p className="muted">За этот период данных нет.</p>
+  return (
+    <ChartGroup marks={marks}>
+      <div className="chart-grid-2">
+        <LineChart
+          title="Трафик"
+          value={cur ? `↓ ${fmtBits(cur.rxBps)}  ↑ ${fmtBits(cur.txBps)}` : undefined}
+          series={[
+            { name: 'Входящий', values: pick((s) => s.rxBps) },
+            { name: 'Исходящий', values: pick((s) => s.txBps) },
+          ]}
+          format={fmtBits}
+          axisFormat={bitsAxis}
+          {...common}
+        />
+        <LineChart title="CPU" value={cur ? pct(cur.cpu) : undefined} series={[{ name: 'CPU', values: pick((s) => s.cpu) }]} format={pct} max={100} {...common} />
+        <LineChart
+          title="Соединения TCP"
+          value={cur ? fmtCompact(cur.tcpEstab) : undefined}
+          series={[{ name: 'Соединения', values: pick((s) => s.tcpEstab) }]}
+          format={fmtCompact}
+          integer
+          {...common}
+        />
+        <LineChart
+          title="Память"
+          value={cur ? fmtPercent(cur.memUsed, cur.memTotal) : undefined}
+          series={[{ name: 'Память', values: pick((s) => (s.memTotal ? (s.memUsed / s.memTotal) * 100 : null)) }]}
+          format={pct}
+          max={100}
+          {...common}
+        />
+      </div>
     </ChartGroup>
   )
 }

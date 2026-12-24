@@ -3,7 +3,7 @@ import { ApiError, api, errorText } from '../lib/api'
 import { count, fmtNum } from '../lib/format'
 import { useAsync, useDebounced } from '../lib/hooks'
 import type { ASEntry, CatalogKind, CatalogList, CatalogPreview } from '../lib/types'
-import { Button, Loading, Notice, SearchBox } from '../ui/core'
+import { Button, Loading, Notice, SearchBox, Tabs } from '../ui/core'
 import { Modal } from '../ui/overlay'
 
 const LISTS: [string, string, string] = ['список', 'списка', 'списков']
@@ -77,24 +77,21 @@ export function CatalogDialog({ open, onClose, onAdd, existing }: { open: boolea
       }
     >
       <div className="stack">
-        <div className="tabs catalog-tabs" role="tablist">
-          {TABS.map((t) => (
-            <button
-              key={t.kind}
-              type="button"
-              role="tab"
-              aria-selected={tab === t.kind}
-              onClick={() => {
-                setTab(t.kind)
-                setQ('')
-                setShown(null)
-              }}
-            >
-              {t.label}
-              {t.kind !== 'asn' && list.data && <span className="tab-count">{fmtNum(t.kind === 'site' ? list.data.sites.length : list.data.ips.length)}</span>}
-            </button>
-          ))}
-        </div>
+        <Tabs
+          className="catalog-tabs"
+          label="Вид списков"
+          value={tab}
+          onChange={(k) => {
+            setTab(k)
+            setQ('')
+            setShown(null)
+          }}
+          items={TABS.map((t) => ({
+            value: t.kind,
+            label: t.label,
+            extra: t.kind !== 'asn' && list.data && <span className="tab-count">{fmtNum(t.kind === 'site' ? list.data.sites.length : list.data.ips.length)}</span>,
+          }))}
+        />
         <p className="small muted">{TABS.find((t) => t.kind === tab)!.hint}</p>
         {kinds.size > 1 && (
           <Notice>Выбраны и сайты, и IP-сети. Для MRS их лучше держать в разных наборах: один файл MRS хранит что-то одно.</Notice>

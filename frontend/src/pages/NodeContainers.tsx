@@ -72,7 +72,9 @@ export function Containers({ node, jobs }: { node: NodeView; jobs: NodeJobs }) {
         </div>
       </div>
       {!list ? (
-        res.error ? (
+        res.error && !node.info.remnanode && /не установлен или не запущен/.test(res.error.message) ? (
+          <div className="panel-body small muted">Docker на этом сервере не установлен или не запущен.</div>
+        ) : res.error ? (
           <div className="panel-body">
             <Notice tone="warn">{res.error.message}</Notice>
           </div>
@@ -173,7 +175,8 @@ function LiveLog({ node, name, running }: { node: string; name: string; running:
             <option value="1000">1000 строк</option>
             <option value="2000">2000 строк</option>
           </Select>
-          {running && <Switch checked={follow} onChange={setFollow} label="Следить" />}
+          {/* Stays for a stopped container too: the box would change its height. */}
+          <Switch checked={follow && running} disabled={!running} onChange={setFollow} label="Следить" />
         </>
       }
     />
@@ -237,8 +240,11 @@ function LogView({ name, lines, error, tail, tools }: { name: string; lines?: Co
         </span>
       </div>
       {error && <Notice tone="warn">{error}</Notice>}
-      {!lines ? (
-        !error && <Loading>Читаю лог…</Loading>
+      {!lines && error ? null : !lines ? (
+        // As big as the log: nothing under it moves while another one loads.
+        <div className="cont-lines">
+          <Loading>Читаю лог…</Loading>
+        </div>
       ) : (
         <div className="cont-lines-box">
           <div

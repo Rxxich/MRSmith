@@ -450,8 +450,8 @@ function readColors() {
     sea: v('--map-sea', '#0f1317'),
     land: v('--map-land', '#232b32'),
     border: v('--map-border', '#313b44'),
-    chalk: v('--chalk', '#e8e3d6'),
-    ash: v('--ash', '#8c959d'),
+    chalk: v('--map-chalk', '#e8e3d6'),
+    ash: v('--map-ash', '#8c959d'),
     font: v('--ui', 'system-ui, sans-serif'),
   }
 }

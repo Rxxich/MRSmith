@@ -99,10 +99,10 @@ func TestRuFilter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rep.Conns != 9 || rep.Users != 2 || len(rep.TopUsers) != 2 || rep.TopUsers[0].User != "1" || rep.TopUsers[0].Conns != 5 || rep.TopUsers[0].Ru != 5 || rep.TopUsers[1].Ru != 0 {
+	if rep.Conns != 9 || rep.Users != 2 || len(rep.Clients) != 2 || rep.Clients[0].User != "1" || rep.Clients[0].Conns != 5 || rep.Clients[0].Ru != 5 || rep.Clients[1].Ru != 0 {
 		t.Fatalf("report: %+v", rep)
 	}
-	if rep, _ = s.QueryXray(q("", false).XrayQuery); rep.Conns != 25 || rep.TopUsers[0].Ru != 5 {
+	if rep, _ = s.QueryXray(q("", false).XrayQuery); rep.Conns != 25 || rep.Clients[0].Ru != 5 {
 		t.Fatalf("report without the filter: %+v", rep)
 	}
 }

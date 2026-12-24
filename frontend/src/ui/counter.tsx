@@ -222,6 +222,9 @@ function roll(el: HTMLElement, cols: Col[]): () => void {
   return () => cancelAnimationFrame(raf)
 }
 
+/** The page lies under an open drawer: nobody watches its numbers. */
+const covered = (el: HTMLElement) => document.documentElement.classList.contains('is-covered') && !el.closest('.drawer, dialog, [popover]')
+
 const reduced = () => typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches
 
 /**
@@ -247,7 +250,7 @@ export function Roll({ text, className = '' }: { text: string; className?: strin
       digit: Number(col.dataset.d),
       from: Number(col.dataset.d),
     }))
-    if (before === null || before === text || reduced()) {
+    if (before === null || before === text || reduced() || covered(el)) {
       cols.forEach((c) => rest(c, c.digit))
       cancel.current = () => {}
       return

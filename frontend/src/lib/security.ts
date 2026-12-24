@@ -12,11 +12,11 @@ export function scenarioText(s: string) {
   return s.replace(/^crowdsecurity\//, '')
 }
 
-/** Block lists of remnanode-tools by id. */
+/** Block lists of remnanode-tools by id; cyberok is gone since 1.2.0, its old hits are not. */
 const LIST_NAMES: Record<string, string> = {
   gov: 'Госсети РФ',
   skipa: 'СКИПА',
-  cyberok: 'СКИПА CyberOK',
+  cyberok: 'СКИПА',
   antiscan: 'Сканеры',
   spamhaus: 'Spamhaus DROP',
   firehol: 'FireHOL Level 1',
@@ -25,7 +25,7 @@ const LIST_NAMES: Record<string, string> = {
 }
 
 /** The lists remnanode-tools treats as the important group. */
-export const KEY_LISTS = new Set(['gov', 'skipa', 'cyberok'])
+export const KEY_LISTS = new Set(['gov', 'skipa'])
 
 export function listName(id: string) {
   return LIST_NAMES[id] || id

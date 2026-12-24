@@ -1,13 +1,19 @@
-import { type ReactNode, useCallback, useState } from 'react'
-import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import {
   IconActivityHeartbeat,
+  IconBrandDocker,
   IconCertificate,
   IconChartLine,
+  IconChevronDown,
+  IconChevronRight,
+  IconChevronUp,
   IconClockUp,
+  IconCopy,
   IconCpu,
   IconDatabase,
   IconDeviceDesktop,
+  IconDots,
   IconDownload,
   IconHistory,
   IconLink,
@@ -17,98 +23,95 @@ import {
   IconPlugConnected,
   IconServer2,
   IconShieldCheck,
-  IconStack2,
   IconTrash,
+  IconViewportNarrow,
+  IconViewportWide,
   IconWorld,
+  IconX,
 } from '@tabler/icons-react'
 import { useMe } from '../app/auth'
 import { api, errorText } from '../lib/api'
-import { dateTime, fmtBytes, fmtCompact, fmtSince, publicBase, relTime } from '../lib/format'
-import { useAsync, useInterval, useNow, useTitle } from '../lib/hooks'
-import type { CertsPage, NodeHistory, NodeView } from '../lib/types'
-import { Button, CopyField, Field, Input, Loading, Notice, Segmented, Select } from '../ui/core'
+import { type AttentionItem, attention, nodeList } from '../lib/attention'
+import { dateTime, fmtBytes, fmtCompact, fmtSince, relTime } from '../lib/format'
+import { useAsync, useInterval } from '../lib/hooks'
+import { JOB_NAMES, type NodeTab, jobTitle } from '../lib/jobs'
+import { useKeys } from '../lib/live'
+import type { CertsPage, FleetHistory, NodeHistory, NodeView } from '../lib/types'
+import { Button, Field, Input, Loading, Notice, Segmented, Select, type TabItem, Tabs } from '../ui/core'
+import { Drawer } from '../ui/drawer'
+import { Menu } from '../ui/menu'
 import { Modal, useOverlay } from '../ui/overlay'
+import { AgentUpdate, MODE_LABEL } from './NodeAgent'
 import { AttackBanner, AttackList, useAttacks } from './NodeAttacks'
 import { CheckPanel } from './NodeCheck'
 import { Containers } from './NodeContainers'
 import { CrowdSecCard } from './NodeCrowdSec'
-import { JobCard, type JobGroup, type NodeJobs, ProtectCard, RemnanodePanel, covers, jobGroup, jobTitle, useNodeJobs } from './NodeRemnanode'
+import { JobCard, type NodeJobs, ProtectCard, RemnanodePanel, covers, useNodeJobs } from './NodeRemnanode'
 import { PackagesPanel } from './NodePackages'
 import { SystemPanel } from './NodeSystem'
-import { NodeCharts, RANGE_OPTIONS, type Range, type Zoom, ZoomBar, cpuLine, useLive } from './NodeCharts'
+import { stretch, toParts } from '../lib/period'
+import { CalendarButton } from '../ui/period'
+import { NodeCharts, RANGE_OPTIONS, type Range, type Spent, type Zoom, ZoomBar, cpuLine, useLive } from './NodeCharts'
+import { issueTab, words } from './issues'
 
-const MODE_LABEL = { manage: 'управление', observe: 'только наблюдение' }
-
-type Tab = 'charts' | 'remnanode' | 'protect' | 'server' | 'check' | 'certs'
-const TABS: { id: Tab; label: string; icon: ReactNode }[] = [
+const TABS: { id: NodeTab; label: string; icon: ReactNode }[] = [
   { id: 'charts', label: 'Мониторинг', icon: <IconChartLine size={16} /> },
-  { id: 'remnanode', label: 'Remnanode', icon: <IconStack2 size={16} /> },
+  { id: 'docker', label: 'Docker', icon: <IconBrandDocker size={16} /> },
   { id: 'protect', label: 'Защита', icon: <IconShieldCheck size={16} /> },
   { id: 'server', label: 'Сервер', icon: <IconServer2 size={16} /> },
+  { id: 'updates', label: 'Обновления', icon: <IconPackage size={16} /> },
   { id: 'check', label: 'Проверка', icon: <IconActivityHeartbeat size={16} /> },
   { id: 'certs', label: 'Сертификаты', icon: <IconCertificate size={16} /> },
 ]
-/** The tab that shows a job of each block. */
-const JOB_TAB: Record<JobGroup, Tab | undefined> = { remnanode: 'remnanode', protect: 'protect', system: 'server', check: 'check', packages: 'charts', agent: undefined }
+const WIDE_KEY = 'mrsmith.node.wide'
 
-export function NodeDetail() {
-  const { id = '' } = useParams()
-  const node = useAsync(() => api.get<NodeView>(`nodes/${id}`), [id])
-  useTitle(node.data?.name || 'Нода')
-  if (node.error) {
-    return (
-      <div className="stack">
-        <div className="crumbs">
-          <Link to="/infra/nodes">Ноды</Link>
-        </div>
-        <Notice tone="error">{node.error.message}</Notice>
-      </div>
-    )
+function readWide() {
+  try {
+    return localStorage.getItem(WIDE_KEY) === '1'
+  } catch {
+    return false
   }
-  if (!node.data) return <Loading />
-  return <NodePage node={node.data} reload={node.reload} setNode={node.setData} />
 }
 
-function NodePage({ node: n, reload, setNode }: { node: NodeView; reload: () => Promise<void>; setNode: (v: NodeView) => void }) {
-  const nav = useNavigate()
-  const me = useMe()
+/** One server, sliding over the list of them: everything about it and everything to do with it. */
+export function NodeDrawer({
+  id,
+  node,
+  ready,
+  order,
+  issues,
+  onClose,
+  onGo,
+}: {
+  id?: string
+  node?: NodeView
+  /** The list is here: a node that is not in it does not exist. */
+  ready: boolean
+  /** The servers as the list shows them, to go through. */
+  order: NodeView[]
+  issues?: AttentionItem[]
+  onClose: () => void
+  onGo: (id: string) => void
+}) {
   const { toast, confirm } = useOverlay()
-  useNow()
-  const [params, setParams] = useSearchParams()
-  const asked = params.get('tab')
-  const tab: Tab = TABS.some((t) => t.id === asked) ? (asked as Tab) : 'charts'
-  const setTab = (t: Tab) => setParams(t === 'charts' ? {} : { tab: t }, { replace: true })
-  const [range, setRangeOnly] = useState<Range>('hour')
-  const [zoom, setZoom] = useState<Zoom | null>(null)
-  const setRange = (r: Range) => {
-    setZoom(null)
-    setRangeOnly(r)
-  }
-  const live = useLive(n.id, tab === 'charts' && range === 'minute' && n.online)
-  // The minute lives on its own; its charts still open from the last hour.
-  const query = zoom ? `?from=${Math.round(zoom.from)}&to=${Math.round(zoom.to)}` : range === 'hour' || range === 'minute' ? '' : `?range=${range}`
-  const hist = useAsync(() => api.get<NodeHistory>(`nodes/${n.id}/metrics${query}`), [n.id, query])
-  const near = range === 'hour' || range === 'minute'
-  useInterval(() => void reload(), near ? 10_000 : 60_000)
-  useInterval(() => void hist.reload(), near ? 10_000 : 60_000, tab === 'charts' && range !== 'minute' && (!zoom || zoom.to > Date.now() - 60_000))
-  const attacks = useAttacks(n, tab === 'charts')
-  const changed = useCallback(() => void reload(), [reload])
-  const jobs = useNodeJobs(n, changed)
+  const [wide, setWide] = useState(readWide)
   const [renaming, setRenaming] = useState(false)
   const [history, setHistory] = useState(false)
-  const [agentDialog, setAgentDialog] = useState(false)
-
-  const outdated = !!n.info.agent && !!me?.version && n.info.agent !== me.version
-  const agentJob = jobs.shown('agent')
-  const running = jobs.busy ? jobs.last : undefined
-  const runningTab = running ? JOB_TAB[jobGroup(running.kind)] : undefined
-
-  const showPackages = () => {
-    setTab('charts')
-    window.setTimeout(() => document.getElementById('packages')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60)
+  const at = order.findIndex((n) => n.id === id)
+  const prev = at > 0 ? order[at - 1] : undefined
+  const next = at >= 0 ? order[at + 1] : undefined
+  const keys = useMemo<Record<string, () => void>>(() => ({ KeyK: () => prev && onGo(prev.id), KeyJ: () => next && onGo(next.id) }), [prev, next, onGo])
+  useKeys(keys, !!id)
+  const toggleWide = () => {
+    try {
+      localStorage.setItem(WIDE_KEY, wide ? '' : '1')
+    } catch {
+      /* private window: for this visit only */
+    }
+    setWide(!wide)
   }
 
-  const remove = async () => {
+  const remove = async (n: NodeView) => {
     const ok = await confirm({
       title: `Удалить ноду «${n.name}»?`,
       body: (
@@ -130,66 +133,223 @@ function NodePage({ node: n, reload, setNode }: { node: NodeView; reload: () => 
     try {
       await api.del(`nodes/${n.id}`)
       toast(`Нода «${n.name}» удалена`)
-      nav('/infra/nodes')
+      onClose()
+      void nodeList.reload()
+      void attention.reload()
     } catch (e) {
       toast(errorText(e), 'error')
     }
   }
 
   return (
-    <div className="stack node-page">
-      <div className="node-hero">
-        <div className="crumbs">
-          <Link to="/infra/nodes">Ноды</Link>
-        </div>
-        <div className="node-hero-top">
-          <h1 className="node-title">
-            {n.name}
-          </h1>
-          <div className="row-flex">
-            <Button icon={<IconHistory size={16} />} onClick={() => setHistory(true)}>
-              История заданий
-            </Button>
-            <Button icon={<IconPencil size={16} />} onClick={() => setRenaming(true)}>
-              Переименовать
-            </Button>
-            <Button variant="ghost" iconOnly icon={<IconTrash size={16} />} title="Удалить ноду" aria-label="Удалить ноду" onClick={remove} />
-          </div>
-        </div>
-        <InfoBar node={n} outdated={outdated} onAgent={() => setAgentDialog(true)} onPackages={showPackages} />
-      </div>
-
-      {outdated && !agentJob && (
-        <Notice tone="warn">
-          <div className="node-agent-old">
-            <span>
-              Агент версии <b>{n.info.agent}</b>, панель — <b>{me?.version}</b>. Обновление занимает несколько секунд и не трогает Remnanode и клиентов.
-            </span>
-            <Button size="sm" variant="primary" icon={<IconDownload size={15} />} onClick={() => setAgentDialog(true)}>
-              Обновить агента
-            </Button>
-          </div>
-        </Notice>
+    <Drawer
+      open={!!id}
+      onClose={onClose}
+      id={id || ''}
+      label={node?.name || 'Нода'}
+      wide={wide}
+      bar={
+        <>
+          <Button size="sm" variant="ghost" iconOnly icon={<IconX size={18} />} title="Закрыть (Esc)" aria-label="Закрыть" onClick={onClose} />
+          <Button
+            size="sm"
+            variant="ghost"
+            iconOnly
+            icon={<IconChevronUp size={18} />}
+            title={prev ? `${prev.name} (K)` : 'Это первая'}
+            aria-label="Предыдущая нода"
+            disabled={!prev}
+            onClick={() => prev && onGo(prev.id)}
+          />
+          <Button
+            size="sm"
+            variant="ghost"
+            iconOnly
+            icon={<IconChevronDown size={18} />}
+            title={next ? `${next.name} (J)` : 'Это последняя'}
+            aria-label="Следующая нода"
+            disabled={!next}
+            onClick={() => next && onGo(next.id)}
+          />
+          {order.length > 1 && node && (
+            <Select className="select drawer-pick" value={node.id} onChange={(e) => onGo(e.target.value)} aria-label="Нода">
+              {order.map((n) => (
+                <option key={n.id} value={n.id}>
+                  {n.name}
+                </option>
+              ))}
+            </Select>
+          )}
+          <span className="grow" />
+          <Button
+            className="drawer-wide"
+            size="sm"
+            variant="ghost"
+            iconOnly
+            icon={wide ? <IconViewportNarrow size={18} /> : <IconViewportWide size={18} />}
+            title={wide ? 'Сузить' : 'На всю ширину'}
+            aria-label={wide ? 'Сузить' : 'На всю ширину'}
+            onClick={toggleWide}
+          />
+          {node && (
+            <Menu
+              size="sm"
+              variant="ghost"
+              label="Ещё"
+              icon={<IconDots size={18} />}
+              items={[
+                { label: 'История заданий', icon: <IconHistory size={17} />, onClick: () => setHistory(true) },
+                { label: 'Переименовать', icon: <IconPencil size={17} />, onClick: () => setRenaming(true) },
+                !!node.ip && {
+                  label: 'Скопировать IP',
+                  icon: <IconCopy size={17} />,
+                  note: node.info.addrs?.[0] || node.ip,
+                  onClick: () =>
+                    void navigator.clipboard
+                      .writeText(node.info.addrs?.[0] || node.ip || '')
+                      .then(() => toast('IP скопирован'))
+                      .catch(() => toast('Браузер не дал скопировать', 'error')),
+                },
+                'line',
+                { label: 'Удалить ноду', icon: <IconTrash size={17} />, danger: true, onClick: () => void remove(node) },
+              ]}
+            />
+          )}
+        </>
+      }
+    >
+      {node ? (
+        <NodePage
+          key={node.id}
+          node={node}
+          issues={issues}
+          history={history}
+          onHistory={setHistory}
+          rename={<Rename node={renaming ? node : null} onClose={() => setRenaming(false)} onDone={() => void nodeList.reload()} />}
+        />
+      ) : ready ? (
+        <Notice tone="error">Такой ноды нет: возможно, её удалили.</Notice>
+      ) : (
+        <Loading />
       )}
+    </Drawer>
+  )
+}
+
+function NodePage({
+  node: n,
+  issues,
+  history,
+  onHistory,
+  rename,
+}: {
+  node: NodeView
+  issues?: AttentionItem[]
+  history: boolean
+  onHistory: (v: boolean) => void
+  rename: ReactNode
+}) {
+  const me = useMe()
+  const navigate = useNavigate()
+  const [params, setParams] = useSearchParams()
+  const asked = params.get('tab') === 'remnanode' ? 'docker' : params.get('tab') // links made before 1.2.0
+  const tab: NodeTab = TABS.some((t) => t.id === asked) ? (asked as NodeTab) : 'charts'
+  const setTab = (t: NodeTab) => setParams(t === 'charts' ? {} : { tab: t }, { replace: true })
+  const [range, setRangeOnly] = useState<Range>('hour')
+  const [zoom, setZoom] = useState<Zoom | null>(null)
+  const setRange = (r: Range) => {
+    setZoom(null)
+    setRangeOnly(r)
+  }
+  const live = useLive(n.id, tab === 'charts' && range === 'minute' && n.online)
+  // The minute lives on its own; its charts still open from the last hour.
+  const query = zoom ? `?from=${Math.round(zoom.from)}&to=${Math.round(zoom.to)}` : range === 'hour' || range === 'minute' ? '' : `?range=${range}`
+  const hist = useAsync(() => api.get<NodeHistory>(`nodes/${n.id}/metrics${query}`), [n.id, query])
+  const near = range === 'hour' || range === 'minute'
+  const spentKey = zoom ? `${zoom.from}-${zoom.to}` : range
+  const spent = useAsync(async (): Promise<(Spent & { since?: string }) | undefined> => {
+    if (range === 'minute' && !zoom) return undefined
+    const at = zoom || stretch(range === 'minute' ? 'hour' : range)
+    const f = await api.get<FleetHistory>(`nodes/fleet?node=${n.id}&from=${Math.round(at.from)}&to=${Math.round(at.to)}`)
+    const sum = f.nodes[n.id]
+    return { rx: sum?.rx || 0, tx: sum?.tx || 0, since: f.since, parts: toParts(f.points, f.step, at, (p) => [p.rxSum, p.txSum]) }
+  }, [n.id, spentKey])
+  const fresh = tab === 'charts' && range !== 'minute' && (!zoom || zoom.to > Date.now() - 60_000)
+  useInterval(() => void hist.reload(), near ? 10_000 : 60_000, fresh)
+  useInterval(() => void spent.reload(), 60_000, fresh)
+  const attacks = useAttacks(n, tab === 'charts')
+  const changed = useCallback(() => {
+    void nodeList.reload()
+    void attention.reload()
+  }, [])
+  const jobs = useNodeJobs(n, changed)
+  const [agentDialog, setAgentDialog] = useState(false)
+
+  const outdated = !!n.info.agent && !!me?.version && n.info.agent !== me.version
+  const agentJob = jobs.shown('agent')
+  const running = jobs.busy ? jobs.last : undefined
+  const runningTab = running && running.kind !== 'agent' ? JOB_NAMES[running.kind]?.tab : undefined
+  const pk = n.info.packages
+  const hasRemnanode = !!n.info.remnanode?.installed || !!jobs.shown('remnanode')
+  // The attack has a banner, the lost link its words by the name.
+  const todo = (issues || []).filter((x) => x.kind !== 'attack' && x.kind !== 'offline' && !(x.kind === 'agent' && agentJob))
+
+  // Another tab starts from its beginning; the tabs themselves stay where they are.
+  const [seenTab, setSeenTab] = useState(tab)
+  useEffect(() => {
+    if (seenTab === tab) return
+    setSeenTab(tab)
+    const bar = document.querySelector<HTMLElement>('.drawer .node-tabs')
+    const box = bar?.closest('.drawer-scroll')
+    if (bar && box && box.scrollTop > bar.offsetTop) box.scrollTo(0, bar.offsetTop)
+  }, [tab, seenTab])
+
+  const items = TABS.map<TabItem<NodeTab>>((t) => ({
+    value: t.id,
+    label: t.label,
+    icon: t.icon,
+    extra:
+      runningTab === t.id && running ? (
+        <span className="tab-busy" title={`Идёт: ${jobTitle(running)}`} />
+      ) : t.id === 'updates' && pk?.total ? (
+        <span className={pk.security ? 'tab-count is-bad' : 'tab-count'}>{pk.total}</span>
+      ) : undefined,
+  }))
+
+  return (
+    <div className="node-page">
+      <div className="node-hero">
+        <h1>{n.name}</h1>
+        <InfoBar node={n} outdated={outdated} onAgent={() => setAgentDialog(true)} />
+      </div>
       <AttackBanner node={n} />
       {agentJob && <JobCard job={agentJob} onHide={() => jobs.hide(agentJob.id)} />}
+      {todo.length > 0 && (
+        <div className="node-issues">
+          {todo.map((x) => {
+            const w = words(x)
+            const title = w.title.replace(`${n.name}: `, '')
+            return (
+              <button
+                key={x.id}
+                type="button"
+                className={`node-issue issue-${x.level}`}
+                title={w.line}
+                onClick={() =>
+                  x.kind === 'agent' ? setAgentDialog(true) : x.kind === 'clientban' ? navigate(`/infra/security?tab=bans&clients=1&node=${n.id}`) : setTab(issueTab(x.kind))
+                }
+              >
+                {w.icon}
+                <span className="truncate">{title[0].toUpperCase() + title.slice(1)}</span>
+                <IconChevronRight size={15} aria-hidden />
+              </button>
+            )
+          })}
+        </div>
+      )}
 
       <div className="node-tabs">
-        <div className="tabs" role="tablist">
-          {TABS.map((t) => (
-            <button key={t.id} type="button" role="tab" aria-selected={tab === t.id} onClick={() => setTab(t.id)}>
-              {t.icon}
-              {t.label}
-              {runningTab === t.id && running && <span className="tab-busy" title={`Идёт: ${jobTitle(running)}`} />}
-            </button>
-          ))}
-        </div>
-        {tab === 'charts' && (
-          <div className="node-period">
-            {zoom && <ZoomBar zoom={zoom} step={hist.data?.step ?? 10} onZoom={setZoom} />}
-            <Segmented label="Период" value={range} onChange={setRange} options={RANGE_OPTIONS} />
-          </div>
-        )}
+        <Tabs value={tab} items={items} onChange={setTab} label="Разделы ноды" />
       </div>
 
       {running && runningTab && runningTab !== tab && (
@@ -200,46 +360,67 @@ function NodePage({ node: n, reload, setNode }: { node: NodeView; reload: () => 
       )}
 
       <div className="tab-pane" key={tab}>
-        {tab === 'charts' &&
-          (range === 'minute' && !n.online ? (
-            <Notice>Нода не на связи: смотреть по секундам нечего. Прошлое — в «Час» и дальше.</Notice>
-          ) : range === 'minute' ? (
-            <NodeCharts
-              node={n}
-              samples={live.samples}
-              step={5}
-              range={range}
-              onRange={setRange}
-              zoom={null}
-              onZoom={setZoom}
-              clock={live.clock}
-              live={live.state}
-              attacks={attacks}
-            />
-          ) : hist.error ? (
-            <Notice tone="error">{hist.error.message}</Notice>
-          ) : hist.data ? (
-            <NodeCharts node={n} samples={hist.data.samples} step={hist.data.step} range={range} onRange={setRange} zoom={zoom} onZoom={setZoom} attacks={attacks} />
-          ) : (
-            <Loading />
-          ))}
-        {tab === 'charts' && attacks.length > 0 && (
-          <div className="atk-list">
-            <AttackList
-              attacks={attacks}
-              onShow={(from, to) => {
-                if (range === 'minute') setRangeOnly('hour')
-                setZoom({ from, to })
-                window.scrollTo({ top: 0, behavior: 'smooth' })
-              }}
-            />
-          </div>
+        {tab === 'charts' && (
+          <>
+            <div className="node-period">
+              <div className="period">
+                <Segmented<Range | ''> label="Период" value={zoom?.days ? '' : range} onChange={(r) => r && setRange(r)} options={RANGE_OPTIONS} />
+                <CalendarButton
+                  since={spent.data?.since ? new Date(spent.data.since).getTime() : undefined}
+                  onPick={(d) => {
+                    if (range === 'minute') setRangeOnly('hour')
+                    setZoom({ from: d.from, to: Math.min(d.to, Date.now()), days: true })
+                  }}
+                />
+              </div>
+              {zoom ? (
+                <ZoomBar zoom={zoom} step={hist.data?.step ?? 10} onZoom={setZoom} />
+              ) : (
+                <span className="muted small node-period-hint">Потяните по графику, чтобы приблизить отрезок</span>
+              )}
+            </div>
+            {range === 'minute' && !n.online ? (
+              <Notice>Нода не на связи: смотреть по секундам нечего. Прошлое — в «Час» и дальше.</Notice>
+            ) : range === 'minute' ? (
+              <NodeCharts
+                node={n}
+                samples={live.samples}
+                step={5}
+                range={range}
+                onRange={setRange}
+                zoom={null}
+                onZoom={setZoom}
+                clock={live.clock}
+                live={live.state}
+                attacks={attacks}
+              />
+            ) : hist.error ? (
+              <Notice tone="error">{hist.error.message}</Notice>
+            ) : hist.data ? (
+              <NodeCharts node={n} samples={hist.data.samples} step={hist.data.step} range={range} onRange={setRange} zoom={zoom} onZoom={setZoom} attacks={attacks} spent={spent.data} />
+            ) : (
+              <Loading />
+            )}
+            {attacks.length > 0 && (
+              <div className="atk-list">
+                <AttackList
+                  attacks={attacks}
+                  onShow={(from, to) => {
+                    if (range === 'minute') setRangeOnly('hour')
+                    setZoom({ from, to })
+                    document.querySelector('.drawer-scroll')?.scrollTo({ top: 0, behavior: 'smooth' })
+                  }}
+                />
+              </div>
+            )}
+          </>
         )}
-        {tab === 'charts' && <PackagesPanel node={n} jobs={jobs} />}
-        {tab === 'remnanode' && (
+        {tab === 'docker' && (
           <div className="stack">
-            <RemnanodePanel node={n} jobs={jobs} />
+            {/* Remnanode leads where it runs; elsewhere it is one more thing to install. */}
+            {hasRemnanode && <RemnanodePanel node={n} jobs={jobs} />}
             <Containers node={n} jobs={jobs} />
+            {!hasRemnanode && <RemnanodePanel node={n} jobs={jobs} />}
           </div>
         )}
         {tab === 'protect' && (
@@ -254,6 +435,12 @@ function NodePage({ node: n, reload, setNode }: { node: NodeView; reload: () => 
             <ServerFacts node={n} outdated={outdated} onAgent={() => setAgentDialog(true)} />
           </div>
         )}
+        {tab === 'updates' &&
+          (pk ? (
+            <PackagesPanel node={n} jobs={jobs} />
+          ) : (
+            <Notice>Агент этой ноды не присылает обновления пакетов{outdated ? ': обновите его' : ''}.</Notice>
+          ))}
         {tab === 'check' && (
           <div className="stack">
             <CheckPanel node={n} jobs={jobs} />
@@ -261,23 +448,22 @@ function NodePage({ node: n, reload, setNode }: { node: NodeView; reload: () => 
         )}
         {tab === 'certs' && (
           <div className="stack">
-            <NodeDomain node={n} onDone={setNode} />
+            <NodeDomain node={n} onDone={changed} />
             <NodeCerts node={n} />
           </div>
         )}
       </div>
 
       {jobs.modal}
-      <JobHistory open={history} onClose={() => setHistory(false)} jobs={jobs} />
+      <JobHistory open={history} onClose={() => onHistory(false)} jobs={jobs} />
       <AgentUpdate open={agentDialog} onClose={() => setAgentDialog(false)} node={n} jobs={jobs} />
-      <Rename node={renaming ? n : null} onClose={() => setRenaming(false)} onDone={setNode} />
+      {rename}
     </div>
   )
 }
 
 /** The node at a glance, under its name. */
-function InfoBar({ node: n, outdated, onAgent, onPackages }: { node: NodeView; outdated: boolean; onAgent: () => void; onPackages: () => void }) {
-  const pk = n.info.packages
+function InfoBar({ node: n, outdated, onAgent }: { node: NodeView; outdated: boolean; onAgent: () => void }) {
   const items: { icon: ReactNode; text: ReactNode; title: string }[] = []
   const addr = n.info.addrs?.[0] || n.ip
   items.push({
@@ -296,9 +482,8 @@ function InfoBar({ node: n, outdated, onAgent, onPackages }: { node: NodeView; o
     <div className="node-info">
       <span className={n.online ? 'node-live node-live-on' : 'node-live'} title={n.online ? 'агент на связи' : 'агент не выходит на связь'}>
         <i aria-hidden />
-        {n.online ? 'Online' : 'Offline'}
+        {n.online ? 'на связи' : `нет связи ${relTime(n.lastSeen)}`}
       </span>
-      {!n.online && <span className="node-info-off">нет связи {relTime(n.lastSeen)}</span>}
       {items.map((it) => (
         <span key={it.title} title={it.title}>
           {it.icon}
@@ -315,80 +500,7 @@ function InfoBar({ node: n, outdated, onAgent, onPackages }: { node: NodeView; o
         агент {n.info.agent || '—'}
         {outdated ? <span className="node-info-badge">обновить</span> : <IconDownload size={14} />}
       </button>
-      {!!pk?.total && (
-        <button type="button" className="node-info-agent" onClick={onPackages} title="Обновления пакетов на сервере">
-          <IconPackage size={15} />
-          обновления: {pk.total}
-          {!!pk.security && <span className="node-info-badge node-info-red">безопасность: {pk.security}</span>}
-        </button>
-      )}
     </div>
-  )
-}
-
-/** Updating the agent: a job when the panel may, the command otherwise. */
-function AgentUpdate({ open, onClose, node: n, jobs }: { open: boolean; onClose: () => void; node: NodeView; jobs: NodeJobs }) {
-  const me = useMe()
-  const [busy, setBusy] = useState(false)
-  const manage = n.info.mode === 'manage'
-  const cmd = `curl -fsSL ${publicBase(me)}/agent/install.sh | sh`
-  const same = !!me?.version && n.info.agent === me.version
-  const start = async () => {
-    setBusy(true)
-    const ok = await jobs.start({ kind: 'agent' })
-    setBusy(false)
-    if (ok) onClose()
-  }
-  return (
-    <Modal
-      open={open}
-      onClose={onClose}
-      title="Агент MRSmith"
-      footer={
-        <>
-          <Button variant="ghost" onClick={onClose}>
-            Закрыть
-          </Button>
-          {manage && (
-            <Button
-              variant={same ? undefined : 'primary'}
-              icon={<IconDownload size={16} />}
-              busy={busy}
-              disabled={!n.online || jobs.busy}
-              onClick={start}
-            >
-              {same ? 'Поставить заново' : 'Обновить агента'}
-            </Button>
-          )}
-        </>
-      }
-    >
-      <div className="stack">
-        <dl className="facts facts-left">
-          <dt>На ноде</dt>
-          <dd className="mono">{n.info.agent || '—'}</dd>
-          <dt>В панели</dt>
-          <dd className="mono">{me?.version || '—'}</dd>
-          <dt>Права</dt>
-          <dd>{MODE_LABEL[n.info.mode] || n.info.mode}</dd>
-        </dl>
-        {manage ? (
-          <p className="small muted">
-            Агент скачает сборку из панели, сверит SHA-256, проверит, что она запускается, заменит себя и перезапустится. Связь пропадёт секунд на
-            десять; Remnanode, nginx и клиенты не затрагиваются.
-            {same && ' Версии совпадают: кнопка просто поставит сборку панели заново.'}
-          </p>
-        ) : (
-          <p className="small muted">Агент поставлен в режиме «только наблюдать»: панель не меняет программы на ноде, обновите его командой.</p>
-        )}
-        {manage && !n.online && <Notice>Нода не на связи: обновить можно, когда агент подключится.</Notice>}
-        <div className="stack-s">
-          <span className="small muted">{manage ? 'Если агент старый и не знает этого задания, выполните на сервере:' : 'Выполните на сервере:'}</span>
-          <CopyField value={cmd} />
-          <span className="small muted">Код подключения не нужен: нода останется той же, права не изменятся.</span>
-        </div>
-      </div>
-    </Modal>
   )
 }
 
@@ -476,7 +588,7 @@ function ServerFacts({ node: n, outdated, onAgent }: { node: NodeView; outdated:
   )
 }
 
-function Rename({ node, onClose, onDone }: { node: NodeView | null; onClose: () => void; onDone: (v: NodeView) => void }) {
+function Rename({ node, onClose, onDone }: { node: NodeView | null; onClose: () => void; onDone: () => void }) {
   const { toast } = useOverlay()
   const [name, setName] = useState('')
   const [busy, setBusy] = useState(false)
@@ -490,7 +602,8 @@ function Rename({ node, onClose, onDone }: { node: NodeView | null; onClose: () 
     if (!node) return
     setBusy(true)
     try {
-      onDone(await api.patch<NodeView>(`nodes/${node.id}`, { name }))
+      await api.patch<NodeView>(`nodes/${node.id}`, { name })
+      onDone()
       toast('Сохранено')
       onClose()
     } catch (e) {
@@ -530,7 +643,7 @@ function Rename({ node, onClose, onDone }: { node: NodeView | null; onClose: () 
 }
 
 /** A name for the node: the panel makes the A record through a DNS access. */
-function NodeDomain({ node: n, onDone }: { node: NodeView; onDone: (v: NodeView) => void }) {
+function NodeDomain({ node: n, onDone }: { node: NodeView; onDone: () => void }) {
   const { toast, confirm } = useOverlay()
   const page = useAsync(() => api.get<CertsPage>('certs'), [n.id])
   const [open, setOpen] = useState(false)
@@ -549,7 +662,8 @@ function NodeDomain({ node: n, onDone }: { node: NodeView; onDone: (v: NodeView)
   const save = async () => {
     setBusy(true)
     try {
-      onDone(await api.put<NodeView>(`nodes/${n.id}/domain`, { domain, account }))
+      await api.put<NodeView>(`nodes/${n.id}/domain`, { domain, account })
+      onDone()
       toast(`${domain} → ${ip}`)
       setOpen(false)
     } catch (e) {
@@ -567,7 +681,8 @@ function NodeDomain({ node: n, onDone }: { node: NodeView; onDone: (v: NodeView)
     })
     if (!ok) return
     try {
-      onDone(await api.put<NodeView>(`nodes/${n.id}/domain`, { domain: '' }))
+      await api.put<NodeView>(`nodes/${n.id}/domain`, { domain: '' })
+      onDone()
       toast('Запись удалена')
     } catch (e) {
       toast(errorText(e), 'error')

@@ -10,7 +10,7 @@ import {
   useRef,
   useState,
 } from 'react'
-import { IconAlertTriangle, IconCheck, IconChevronLeft, IconChevronRight, IconCopy, IconInfoCircle, IconLoader2, IconSearch, IconX } from '@tabler/icons-react'
+import { IconAlertTriangle, IconCheck, IconCopy, IconInfoCircle, IconLoader2, IconSearch, IconX } from '@tabler/icons-react'
 import type { Behavior, Status } from '../lib/types'
 
 type Variant = 'primary' | 'secondary' | 'ghost' | 'danger'
@@ -150,37 +150,48 @@ interface SegmentedProps<T extends string> {
   label: string
 }
 
-export function Segmented<T extends string>({ value, options, onChange, label }: SegmentedProps<T>) {
-  // A thumb under the chosen button slides to the next choice.
+/**
+ * Measures the chosen button of a row and hands its place to CSS, where one
+ * mark (a pill, an underline) slides to it.
+ */
+function useMark(on: string, value: string, count: number) {
   const box = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     const el = box.current
     if (!el) return
     const place = () => {
-      const on = el.querySelector<HTMLElement>('button[aria-pressed="true"]')
-      // Not laid out yet (a dialog still closed, a hidden tab): no thumb,
+      const b = el.querySelector<HTMLElement>(on)
+      // Not laid out yet (a dialog still closed, a hidden tab): no mark,
       // the button shows its own background until it can be measured.
-      if (!on || !on.offsetWidth) {
+      if (!b || !b.offsetWidth) {
         el.style.removeProperty('--thumb-w')
+        el.style.removeProperty('--thumb-n')
         return
       }
-      // The first time it is measured the thumb appears in place; it only
+      // The first time it is measured the mark appears in place; it only
       // slides from one choice to another.
       if (!el.style.getPropertyValue('--thumb-w')) {
         el.style.setProperty('--thumb-t', '0s')
         requestAnimationFrame(() => requestAnimationFrame(() => el.style.removeProperty('--thumb-t')))
       }
-      el.style.setProperty('--thumb-x', `${on.offsetLeft}px`)
-      el.style.setProperty('--thumb-y', `${on.offsetTop}px`)
-      el.style.setProperty('--thumb-w', `${on.offsetWidth}px`)
-      el.style.setProperty('--thumb-h', `${on.offsetHeight}px`)
+      el.style.setProperty('--thumb-x', `${b.offsetLeft}px`)
+      el.style.setProperty('--thumb-y', `${b.offsetTop}px`)
+      el.style.setProperty('--thumb-w', `${b.offsetWidth}px`)
+      el.style.setProperty('--thumb-n', `${b.offsetWidth}`)
+      el.style.setProperty('--thumb-h', `${b.offsetHeight}px`)
     }
     place()
     if (typeof ResizeObserver === 'undefined') return
     const ro = new ResizeObserver(place)
     ro.observe(el)
+    el.querySelectorAll('button').forEach((x) => ro.observe(x))
     return () => ro.disconnect()
-  }, [value, options.length])
+  }, [on, value, count])
+  return box
+}
+
+export function Segmented<T extends string>({ value, options, onChange, label }: SegmentedProps<T>) {
+  const box = useMark('button[aria-pressed="true"]', value, options.length)
   return (
     <div className="segmented" role="group" aria-label={label} ref={box}>
       {options.map((o) => (
@@ -193,39 +204,48 @@ export function Segmented<T extends string>({ value, options, onChange, label }:
   )
 }
 
-/** Pages of a long list: back, «стр. N из M», forward, with the rows shown. */
-export function Pager({ page, size, total, onPage }: { page: number; size: number; total: number; onPage: (p: number) => void }) {
-  const pages = Math.max(1, Math.ceil(total / size))
-  if (pages <= 1) return null
-  const from = page * size + 1
-  const to = Math.min(total, (page + 1) * size)
+export interface TabItem<T extends string> {
+  value: T
+  label: ReactNode
+  icon?: ReactNode
+  /** Shown after the name: a count, a mark. */
+  extra?: ReactNode
+  title?: string
+}
+
+/** Tabs with one underline that slides between them. Arrows move, as the pattern asks. */
+export function Tabs<T extends string>({ value, items, onChange, label, className }: { value: T; items: TabItem<T>[]; onChange: (v: T) => void; label?: string; className?: string }) {
+  const box = useMark('button[aria-selected="true"]', value, items.length)
+  // On a narrow screen the chosen tab must not stay past the edge.
+  useLayoutEffect(() => {
+    const el = box.current
+    const b = el?.querySelector<HTMLElement>('button[aria-selected="true"]')
+    if (!el || !b || el.scrollWidth <= el.clientWidth) return
+    el.scrollTo({ left: b.offsetLeft - (el.clientWidth - b.offsetWidth) / 2, behavior: 'smooth' })
+  }, [box, value])
   return (
-    <nav className="pager" aria-label="Страницы">
-      <span className="small muted tnum">
-        {from}–{to} из {total.toLocaleString('ru-RU')}
-      </span>
-      <span className="pager-nav">
-        <Button size="sm" variant="ghost" iconOnly aria-label="В начало" disabled={page === 0} onClick={() => onPage(0)}>
-          «
-        </Button>
-        <Button size="sm" variant="ghost" iconOnly icon={<IconChevronLeft size={16} />} aria-label="Назад" disabled={page === 0} onClick={() => onPage(page - 1)} />
-        <span className="small tnum pager-at">
-          {page + 1} / {pages}
-        </span>
-        <Button
-          size="sm"
-          variant="ghost"
-          iconOnly
-          icon={<IconChevronRight size={16} />}
-          aria-label="Вперёд"
-          disabled={page >= pages - 1}
-          onClick={() => onPage(page + 1)}
-        />
-        <Button size="sm" variant="ghost" iconOnly aria-label="В конец" disabled={page >= pages - 1} onClick={() => onPage(pages - 1)}>
-          »
-        </Button>
-      </span>
-    </nav>
+    <div
+      className={className ? `tabs ${className}` : 'tabs'}
+      role="tablist"
+      aria-label={label}
+      ref={box}
+      onKeyDown={(e) => {
+        const step = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0
+        if (!step) return
+        e.preventDefault()
+        const i = (items.findIndex((x) => x.value === value) + step + items.length) % items.length
+        onChange(items[i].value)
+        ;(e.currentTarget.children[i] as HTMLElement | undefined)?.focus()
+      }}
+    >
+      {items.map((x) => (
+        <button key={x.value} type="button" role="tab" aria-selected={x.value === value} tabIndex={x.value === value ? 0 : -1} title={x.title} onClick={() => onChange(x.value)}>
+          {x.icon}
+          {x.label}
+          {x.extra}
+        </button>
+      ))}
+    </div>
   )
 }
 
@@ -271,7 +291,7 @@ export function Empty({ icon, title, children, action }: { icon: ReactNode; titl
   )
 }
 
-async function copyText(text: string) {
+export async function copyText(text: string) {
   try {
     await navigator.clipboard.writeText(text)
   } catch {
@@ -321,7 +341,7 @@ export function CopyButton({ text, label = 'Скопировать', size = 'sm'
       onClick={copy}
       aria-label={done ? 'Скопировано' : label}
       title={done ? 'Скопировано' : label}
-      icon={done ? <IconCheck size={15} color="var(--patina)" /> : <IconCopy size={15} />}
+      icon={done ? <IconCheck size={15} color="var(--ok)" /> : <IconCopy size={15} />}
     />
   )
 }
@@ -356,4 +376,19 @@ export function RuleText({ rule }: { rule: string }) {
     )
   }
   return <>{rule}</>
+}
+
+/** Slides in from below while the page holds changes that are not saved. */
+export function SaveBar({ show, busy, onSave, onReset, children = 'Есть несохранённые изменения' }: { show: boolean; busy: boolean; onSave: () => void; onReset: () => void; children?: ReactNode }) {
+  return (
+    <div className={show ? 'save-bar is-in' : 'save-bar'} role="region" aria-label="Сохранение" inert={!show}>
+      <span>{children}</span>
+      <Button variant="ghost" size="sm" disabled={busy} onClick={onReset}>
+        Отменить
+      </Button>
+      <Button variant="primary" size="sm" busy={busy} onClick={onSave}>
+        Сохранить
+      </Button>
+    </div>
+  )
 }
