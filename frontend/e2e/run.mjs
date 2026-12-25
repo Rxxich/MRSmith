@@ -257,6 +257,74 @@ async function run() {
     if (back?.slug !== lost.slug) throw new Error(`Sets now: ${(await sets()).map((s) => s.name)}`)
   })
 
+  const addNode = async (other) => {
+    await page.click('button', 'Добавить ноду')
+    const command = await page.until('the command', `document.querySelector('dialog[open] .node-command code')?.innerText`)
+    return startNode(base, /-s -- '?([\w-]+)/.exec(command)[1], (await api('auth/me')).version, other)
+  }
+  const askDelete = async (name) => {
+    await side('Ноды')
+    await page.click('row', name)
+    await page.click('.drawer button', 'Ещё')
+    await page.click('item', 'Удалить ноду')
+    await page.until('the question', `document.querySelector('dialog[open]')?.innerText.includes('Удалить полностью')`)
+  }
+
+  await step('A deleted server is remembered: it comes back by a button, or when it joins again', async () => {
+    const was = node.id
+    await askDelete('Испытание')
+    await page.click('dialog[open] button', 'Удалить, данные оставить')
+    await page.until('the list of deleted ones', `!document.querySelector('.drawer') && document.querySelector('.nodes-kept')?.innerText.includes('Испытание')`)
+    await page.click('.nodes-kept button', 'Вернуть')
+    await page.until('the row', `!document.querySelector('.nodes-kept') && __see.find('row', 'Испытание')`)
+    await node.sync()
+
+    // The system is installed anew: the same machine, another name, no old agent.
+    await askDelete('Испытание')
+    await page.click('dialog[open] button', 'Удалить, данные оставить')
+    await page.until('the list of deleted ones', `!document.querySelector('.drawer') && document.querySelector('.nodes-kept')`)
+    node.stop()
+    node = await addNode({ hostname: 'debian' })
+    await page.text('занял место ноды', 15_000)
+    if (node.id !== was) throw new Error('It became another node')
+    await page.click('dialog[open] button', 'Готово')
+    await page.until('the row', `!document.querySelector('.nodes-kept') && __see.find('row', 'Испытание')`)
+  })
+
+  await step('A server deleted for good leaves nothing', async () => {
+    const second = await addNode({ hostname: 'test-2', cpus: 8, addrs: ['203.0.113.8'] })
+    await page.text('подключилась', 15_000)
+    await page.click('dialog[open] button', 'Готово')
+    await askDelete('test-2')
+    second.stop()
+    await page.click('dialog[open] .choice', 'Удалить полностью')
+    await page.click('dialog[open] button', 'Удалить полностью')
+    await page.until('the row to go', `!document.querySelector('.drawer') && !__see.find('row', 'test-2')`)
+    const { nodes, kept } = await api('nodes')
+    if (nodes.length !== 1 || kept.length) throw new Error(`Left: ${JSON.stringify([nodes.map((n) => n.name), kept])}`)
+  })
+
+  await step('Xray errors are cleared, the order of the lists stays after a reload', async () => {
+    const at = new Date(Math.floor(Date.now() / 300_000) * 300_000 - 300_000).toISOString()
+    await node.sync({
+      xrayErrors: [{ at: new Date().toISOString(), level: 'error', text: 'a made-up failure' }],
+      xray: [{ from: at, conns: [{ user: '101', ip: '198.51.100.9', n: 3 }], dests: [{ user: '101', host: 'example.com', n: 3 }] }],
+    })
+    await page.go(`${base}/infra/xray?tab=errors`)
+    await page.text('a made-up failure')
+    await page.click('button', 'Очистить')
+    await page.click('dialog[open] button', 'Очистить')
+    await page.until('the line to go', `!document.querySelector('main').innerText.includes('a made-up failure')`)
+    for (const p of ['/infra/xray', '/infra/xray?tab=users']) {
+      const order = `[...document.querySelectorAll('main select')].find((s) => [...s.options].some((o) => o.value === 'name'))`
+      await page.go(base + p)
+      await page.until('the order', order)
+      await page.get(`(() => { const s = ${order}; Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(s, 'name'); s.dispatchEvent(new Event('change', { bubbles: true })) })()`)
+      await page.go(base + p)
+      await page.until('the order chosen before', `${order}?.value === 'name'`)
+    }
+  })
+
   await step('The search finds a server and a page', async () => {
     await page.key('k', 75, { code: 'KeyK', modifiers: 2 })
     await page.until('the search', `document.activeElement?.closest('dialog, .finder')`)

@@ -471,7 +471,10 @@
   inset: 0;
   border-radius: 50%;
   background: var(--live);
-  animation: live-ring 2.4s ease-out infinite;
+  opacity: 0;
+  /* once per report of the agent: a ring that never stops keeps the video
+     card busy at every frame of the display */
+  animation: live-ring 1.6s ease-out;
 }
 
 @keyframes live-ring {
@@ -659,6 +662,53 @@
   font-size: 12.5px;
   padding: 6px 0;
   color: var(--ink);
+}
+
+.nodes-kept > p {
+  margin: 0 0 10px;
+  max-width: 75ch;
+}
+
+.nodes-kept ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.nodes-kept li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 22px;
+  padding: 12px 14px;
+}
+
+.nodes-kept li + li {
+  border-top: 1px solid var(--line);
+}
+
+.kept-name {
+  flex: 1 1 180px;
+  min-width: 0;
+}
+
+.kept-name b {
+  display: block;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.kept-name small {
+  color: var(--ink-3);
+}
+
+.kept-when {
+  flex: 3 1 260px;
+}
+
+.kept-acts {
+  display: flex;
+  gap: 6px;
 }
 
 .node-wait,

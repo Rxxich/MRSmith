@@ -14,7 +14,7 @@ import {
 } from '@tabler/icons-react'
 import { useMe } from '../app/auth'
 import { api, errorText } from '../lib/api'
-import { dateTime, fmtSince, publicBase, relTime } from '../lib/format'
+import { count, dateTime, fmtBytes, fmtSince, publicBase, relTime } from '../lib/format'
 import { useAsync, useInterval } from '../lib/hooks'
 import { type JobGroup, jobGroup, jobTitle } from '../lib/jobs'
 import type { InstallOptions, InstallSpec, JobKind, JobStep, NodeJob, NodeView } from '../lib/types'
@@ -226,6 +226,22 @@ export function RemnanodePanel({ node, jobs }: { node: NodeView; jobs: NodeJobs 
               <>
                 <dt>Домен</dt>
                 <dd className="mono">{rn.domain}</dd>
+              </>
+            )}
+            {!!node.info.xray?.logBytes && (
+              <>
+                <dt>Логи Xray</dt>
+                <dd>
+                  {fmtBytes(node.info.xray.logBytes)} на диске
+                  {node.info.xray.rotate ? (
+                    <span className="muted" title={node.info.xray.rotate}>
+                      {' · '}
+                      {node.info.xray.logDays ? `старые сжаты, хранятся до ${count(node.info.xray.logDays, ['дня', 'дней', 'дней'])}` : 'старые убирает logrotate'}
+                    </span>
+                  ) : (
+                    <span className="pt-warn"> · logrotate не настроен, логи растут без предела</span>
+                  )}
+                </dd>
               </>
             )}
             <dt>Каталог</dt>

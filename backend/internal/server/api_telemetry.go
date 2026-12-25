@@ -1,6 +1,7 @@
 package server
 
 import (
+	"fmt"
 	"hash/fnv"
 	"io"
 	"net/http"
@@ -57,11 +58,11 @@ func (s *Server) xrayQuery(r *http.Request) (telemetry.XrayQuery, error) {
 	}
 	q := r.URL.Query()
 	now := time.Now().UTC()
-	list, _ := ruDomains(prefs.Load(s.db))
+	p := prefs.Load(s.db)
 	return telemetry.XrayQuery{
 		Node: node, From: now.Add(-span(r, 24*time.Hour)), To: now,
 		User: truncate(q.Get("user"), 100), IP: truncate(q.Get("ip"), 60), Host: truncate(q.Get("host"), 200),
-		Ru: s.ruWhy(list), OnlyRu: q.Get("ru") == "1", OnlyBlocked: q.Get("block") == "1", Version: s.ruVersion(list),
+		Ru: s.ruWhy(p), OnlyRu: q.Get("ru") == "1", OnlyBlocked: q.Get("block") == "1", Version: s.ruVersion(p),
 	}, nil
 }
 
@@ -128,8 +129,13 @@ func ruDomains(p prefs.Prefs) (list []string, own bool) {
 // ruWhy tells why a destination is Russian: the list of domains for a name,
 // the owner or the place for an address. It remembers the answers of one
 // request.
-func (s *Server) ruWhy(list []string) func(host string) string {
+func (s *Server) ruWhy(p prefs.Prefs) func(host string) string {
+	list, _ := ruDomains(p)
 	names := telemetry.NewDomains(list)
+	skip := make(map[uint]bool, len(p.RuSkip))
+	for _, n := range p.RuSkip {
+		skip[n.ASN] = true
+	}
 	memo := map[string]string{}
 	owners := s.ipinfo != nil && s.ipinfo.Ready()
 	return func(host string) string {
@@ -141,6 +147,7 @@ func (s *Server) ruWhy(list []string) func(host string) string {
 			why = names.Why(host)
 		} else if owners && !a.IsPrivate() && !a.IsLoopback() {
 			switch in := s.ipinfo.Lookup(host); {
+			case skip[in.ASN]:
 			case in.ASN != 0 && s.ipinfo.RussianAS(in.ASN):
 				why = telemetry.RuAS
 			case in.Country == "RU":
@@ -153,10 +160,14 @@ func (s *Server) ruWhy(list []string) func(host string) string {
 }
 
 // ruVersion changes when the answers of ruWhy may.
-func (s *Server) ruVersion(list []string) string {
+func (s *Server) ruVersion(p prefs.Prefs) string {
 	h := fnv.New64a()
+	list, _ := ruDomains(p)
 	for _, d := range list {
 		_, _ = io.WriteString(h, d+"\n")
+	}
+	for _, n := range p.RuSkip {
+		_, _ = fmt.Fprintf(h, "AS%d\n", n.ASN)
 	}
 	version := strconv.FormatUint(h.Sum64(), 16)
 	if s.ipinfo != nil {
@@ -195,7 +206,7 @@ func (s *Server) russianNow() (*ruWatch, error) {
 		return out, nil
 	}
 	now := time.Now().UTC()
-	rep, err := s.tm.Russian(telemetry.RuQuery{From: now.Add(-24 * time.Hour), To: now, Seen: p.RuSeen, Why: s.ruWhy(list), Version: s.ruVersion(list)})
+	rep, err := s.tm.Russian(telemetry.RuQuery{From: now.Add(-24 * time.Hour), To: now, Seen: p.RuSeen, Why: s.ruWhy(p), Version: s.ruVersion(p)})
 	if err != nil {
 		return nil, err
 	}
@@ -213,18 +224,33 @@ func (s *Server) writeRussian(w http.ResponseWriter, skipped []string) error {
 	return nil
 }
 
+// networksText is the list of networks as ParseNetworks reads it.
+func networksText(list []prefs.Network) string {
+	var b strings.Builder
+	for _, n := range list {
+		fmt.Fprintf(&b, "AS%d", n.ASN)
+		if n.Name != "" {
+			b.WriteString(" # " + n.Name)
+		}
+		b.WriteByte('\n')
+	}
+	return strings.TrimSuffix(b.String(), "\n")
+}
+
 // handleRussianList returns the list of domains as text to edit.
 func (s *Server) handleRussianList(w http.ResponseWriter, r *http.Request) error {
 	if err := s.telemetryOn(); err != nil {
 		return err
 	}
-	list, own := ruDomains(prefs.Load(s.db))
-	writeJSON(w, http.StatusOK, map[string]any{"text": strings.Join(list, "\n"), "own": own})
+	p := prefs.Load(s.db)
+	list, own := ruDomains(p)
+	writeJSON(w, http.StatusOK, map[string]any{"text": strings.Join(list, "\n"), "own": own, "skip": networksText(p.RuSkip)})
 	return nil
 }
 
 // handleRussianSet marks the news as seen, turns the warning on or off, or
-// saves the list of domains (an empty text brings the default one back).
+// saves the list of domains (an empty text brings the default one back) and
+// the networks left out: the whole list, or one more.
 func (s *Server) handleRussianSet(w http.ResponseWriter, r *http.Request) error {
 	if err := s.telemetryOn(); err != nil {
 		return err
@@ -233,6 +259,8 @@ func (s *Server) handleRussianSet(w http.ResponseWriter, r *http.Request) error 
 		On   *bool   `json:"on"`
 		Seen bool    `json:"seen"`
 		List *string `json:"list"`
+		Skip *string `json:"skip"`
+		Add  string  `json:"add"`
 	}
 	if err := decodeJSON(w, r, &in, 256<<10); err != nil {
 		return err
@@ -250,7 +278,28 @@ func (s *Server) handleRussianSet(w http.ResponseWriter, r *http.Request) error 
 			list = nil
 		}
 	}
+	var nets []prefs.Network
+	if text := in.Add; text != "" || in.Skip != nil {
+		if in.Skip != nil {
+			text = *in.Skip
+		} else {
+			text = networksText(prefs.Load(s.db).RuSkip) + "\n" + text
+		}
+		got, bad := telemetry.ParseNetworks(text)
+		if len(got) > telemetry.MaxRuNetworks {
+			return apperr.Bad("слишком много сетей: %d, а можно %d", len(got), telemetry.MaxRuNetworks)
+		}
+		if len(bad) > 0 {
+			return apperr.Bad("это не номер сети: %s. Нужен номер AS, например AS13238", truncate(strings.Join(bad, ", "), 100))
+		}
+		for _, n := range got {
+			nets = append(nets, prefs.Network{ASN: n.ASN, Name: n.Name})
+		}
+	}
 	if _, err := prefs.Update(s.db, func(p *prefs.Prefs) {
+		if in.Skip != nil || in.Add != "" {
+			p.RuSkip = nets
+		}
 		if in.On != nil {
 			p.RuOff = !*in.On
 		}
@@ -345,6 +394,22 @@ func (s *Server) handleXrayErrors(w http.ResponseWriter, r *http.Request) error 
 	return nil
 }
 
+// handleClearXrayErrors drops the stored error lines, of one node or of all.
+func (s *Server) handleClearXrayErrors(w http.ResponseWriter, r *http.Request) error {
+	if err := s.telemetryOn(); err != nil {
+		return err
+	}
+	node, err := queryNode(r)
+	if err != nil {
+		return err
+	}
+	if err := s.tm.ClearXrayErrors(node); err != nil {
+		return err
+	}
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
 func (s *Server) handleDecisions(w http.ResponseWriter, r *http.Request) error {
 	if err := s.telemetryOn(); err != nil {
 		return err
@@ -354,7 +419,7 @@ func (s *Server) handleDecisions(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	off, n := pageOf(r)
-	q := telemetry.DecisionQuery{Node: node, Text: truncate(r.URL.Query().Get("q"), 100), Limit: n, Offset: off, OnlyClients: r.URL.Query().Get("clients") == "1"}
+	q := telemetry.DecisionQuery{Node: node, Text: truncate(r.URL.Query().Get("q"), 100), Limit: n, Offset: off, OnlyClients: r.URL.Query().Get("clients") == "1", Without: s.keptNodes()}
 	if r.URL.Query().Get("range") != "" && r.URL.Query().Get("range") != "active" {
 		q.Since = time.Now().Add(-span(r, 24*time.Hour))
 	}

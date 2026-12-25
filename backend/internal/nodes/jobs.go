@@ -433,14 +433,14 @@ func cleanJobState(st nodeproto.JobState) nodeproto.JobState {
 	return st
 }
 
-// forgetJobs drops the jobs of a deleted node.
-func (s *Service) forgetJobs(node string) {
+// dropJobs drops the jobs of a node: all, or those which says.
+func (s *Service) dropJobs(node string, which func(Job) bool) {
 	all, err := store.List[Job](s.db, store.NodeJobs, "")
 	if err != nil {
 		return
 	}
 	for _, j := range all {
-		if j.Node == node {
+		if j.Node == node && (which == nil || which(j)) {
 			_ = s.db.Delete(store.NodeJobs, j.ID)
 		}
 	}

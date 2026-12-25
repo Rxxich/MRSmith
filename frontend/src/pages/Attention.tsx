@@ -668,6 +668,15 @@ function PlainIssue({ it, tools }: { it: AttentionItem; tools: ReactNode }) {
       why = `Без свежей копии после поломки сервера панель придётся настраивать заново.${it.next ? ` Следующая попытка ${relTime(it.next)}.` : ''}`
       actions = link('/settings?tab=backup', 'Открыть резервные копии')
       break
+    case 'backupsend':
+      why = `Файл ${it.name} лежит в папке backup на сервере, но если сервер сломается, пропадёт и он. Первый час панель пробует отправить его раз в 5–10 минут, потом раз в 6 часов.${it.next ? ` Следующая попытка ${relTime(it.next)}.` : ''}`
+      actions = (
+        <>
+          {again('backups/send', 'Отправить сейчас', 'Отправляю')}
+          {link('/settings?tab=backup', 'Открыть резервные копии', false)}
+        </>
+      )
+      break
     case 'paneldisk':
       why = 'Пока места мало, логи Xray, баны и срабатывания с нод не записываются. Ноды и их защита работают как обычно. Освободите место на сервере панели, например удалите старые бэкапы.'
       actions = link('/settings?tab=backup', 'Открыть резервные копии')

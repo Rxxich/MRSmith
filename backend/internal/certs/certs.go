@@ -531,6 +531,58 @@ func (s *Service) Files(id string) (chain, key []byte, name string, err error) {
 	return []byte(c.Issued.Chain), k, c.Name, nil
 }
 
+// Place is where a certificate goes on a node.
+type Place struct{ Cert, Target string }
+
+// PlacesOn lists the certificates a node is to have.
+func (s *Service) PlacesOn(node string) ([]Place, error) {
+	certs, err := s.load()
+	if err != nil {
+		return nil, err
+	}
+	var out []Place
+	for _, c := range certs {
+		for _, d := range c.Deploy {
+			if d.Node == node {
+				out = append(out, Place{Cert: c.ID, Target: d.Target})
+			}
+		}
+	}
+	return out, nil
+}
+
+// NodeReturned gives a node that is back its certificates again. fresh: the
+// server is new inside, so what was put there before is gone.
+func (s *Service) NodeReturned(node string, places []Place, fresh bool) error {
+	certs, err := s.load()
+	if err != nil {
+		return err
+	}
+	for _, c := range certs {
+		var add []Deploy
+		for _, p := range places {
+			if p.Cert == c.ID && !slices.ContainsFunc(c.Deploy, func(d Deploy) bool { return d.Node == node && d.Target == p.Target }) {
+				add = append(add, Deploy{Node: node, Target: p.Target})
+			}
+		}
+		if len(add) == 0 && !(fresh && slices.ContainsFunc(c.Deploy, func(d Deploy) bool { return d.Node == node })) {
+			continue
+		}
+		if _, err := store.Modify(s.db, store.Certs, c.ID, func(c *Cert) error {
+			for i, d := range c.Deploy {
+				if fresh && d.Node == node {
+					c.Deploy[i] = Deploy{Node: node, Target: d.Target}
+				}
+			}
+			c.Deploy = append(c.Deploy, add...)
+			return nil
+		}); err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+	}
+	return nil
+}
+
 // ForgetNode drops the deployments to a deleted node.
 func (s *Service) ForgetNode(node string) error {
 	certs, err := s.load()

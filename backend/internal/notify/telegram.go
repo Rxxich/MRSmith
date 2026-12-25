@@ -15,6 +15,8 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -137,12 +139,9 @@ func (t *Telegram) sendOne(ctx context.Context, chat int64, html string) error {
 		if reply.OK {
 			return nil
 		}
-		if reply.ErrorCode == http.StatusTooManyRequests && attempt < 2 {
-			wait := time.Duration(min(max(reply.Parameters.RetryAfter, 1), 60)) * time.Second
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(wait):
+		if wait := reply.wait(); wait > 0 && attempt < 2 {
+			if err := pause(ctx, min(wait, maxPause)); err != nil {
+				return err
 			}
 			continue
 		}
@@ -150,18 +149,61 @@ func (t *Telegram) sendOne(ctx context.Context, chat int64, html string) error {
 	}
 }
 
+// maxPause is how long a request waits for Telegram's limit to pass.
+const maxPause = time.Minute
+
+func pause(ctx context.Context, d time.Duration) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(d):
+		return nil
+	}
+}
+
+var retryText = regexp.MustCompile(`(?i)retry after (\d+)`)
+
+// wait is how long Telegram asks to hold on; 0: the answer is final. For
+// files the limit may come as a plain 400 with the time only in the text.
+func (r *apiReply) wait() time.Duration {
+	s := r.Parameters.RetryAfter
+	if m := retryText.FindStringSubmatch(r.Description); s <= 0 && m != nil {
+		s, _ = strconv.Atoi(m[1])
+	}
+	if s <= 0 && r.ErrorCode == http.StatusTooManyRequests {
+		s = 1
+	}
+	return time.Duration(min(max(s, 0), 24*3600)) * time.Second
+}
+
+// Busy is a refusal that ends by itself.
+type Busy struct {
+	After time.Duration
+	err   error
+}
+
+func (b *Busy) Error() string { return b.err.Error() }
+
+// RetryAfter is when to come again.
+func (b *Busy) RetryAfter() time.Duration { return b.After }
+
 // MaxFile is the largest file a bot may send.
 const MaxFile = 50 << 20
 
-// SendFile delivers a file with an HTML caption to every admin now.
-func (t *Telegram) SendFile(ctx context.Context, path, name, caption string) error {
+// SendFile delivers a file with an HTML caption now: to every admin, or only
+// to those of them in chats. left are the ones who did not get it.
+func (t *Telegram) SendFile(ctx context.Context, path, name, caption string, chats []int64) (left []int64, err error) {
 	var errs []error
 	for _, chat := range t.chats {
+		if chats != nil && !slices.Contains(chats, chat) {
+			continue
+		}
 		if err := t.sendFileOne(ctx, chat, path, name, caption); err != nil {
+			left = append(left, chat)
 			errs = append(errs, fmt.Errorf("получатель %d: %w", chat, err))
 		}
 	}
-	return errors.Join(errs...)
+	return left, errors.Join(errs...)
 }
 
 func (t *Telegram) sendFileOne(ctx context.Context, chat int64, path, name, caption string) error {
@@ -173,14 +215,15 @@ func (t *Telegram) sendFileOne(ctx context.Context, chat int64, path, name, capt
 		if reply.OK {
 			return nil
 		}
-		if reply.ErrorCode == http.StatusTooManyRequests && attempt < 2 {
-			wait := time.Duration(min(max(reply.Parameters.RetryAfter, 1), 60)) * time.Second
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(wait):
+		wait := reply.wait()
+		if wait > 0 && wait <= maxPause && attempt < 2 {
+			if err := pause(ctx, wait); err != nil {
+				return err
 			}
 			continue
+		}
+		if wait > 0 {
+			return &Busy{After: wait, err: explain(reply)}
 		}
 		return explain(reply)
 	}
@@ -270,6 +313,8 @@ func (t *Telegram) scrub(err error) error {
 func explain(r *apiReply) error {
 	d := r.Description
 	switch {
+	case r.wait() > 0:
+		return fmt.Errorf("слишком много сообщений подряд, Telegram просит подождать %d с", int(r.wait().Seconds()))
 	case r.ErrorCode == http.StatusUnauthorized:
 		return errors.New("Telegram не принял TELEGRAM_TOKEN — проверьте токен у @BotFather")
 	case strings.Contains(d, "chat not found"):

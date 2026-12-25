@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { IconDownload, IconPencil, IconRefresh, IconTrash } from '@tabler/icons-react'
 import { api, errorText, saveBlob } from '../lib/api'
+import { nameOf } from '../lib/attention'
 import { dateTime, relTime } from '../lib/format'
 import { useAsync, useInterval, useNow, useTitle } from '../lib/hooks'
 import type { Cert, CertsPage, NodeList } from '../lib/types'
@@ -38,7 +39,7 @@ export function CertDetail() {
   }
   if (!cert.data) return <Loading />
   const c = cert.data
-  const nodeName = (nid: string) => nodes.data?.nodes.find((n) => n.id === nid)?.name || 'нода удалена'
+  const nodeName = (nid: string) => nameOf(nodes.data, nid)
   const targetTitle = (nid: string, t: string) => nodes.data?.nodes.find((n) => n.id === nid)?.info.targets?.find((x) => x.name === t)?.title || t
   const account = page.data?.accounts.find((a) => a.id === c.account)
 

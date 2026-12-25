@@ -436,13 +436,12 @@ export interface BackupRestoreResult {
 }
 
 export interface BackupJob {
-  op: 'create' | 'restore'
+  op: 'create' | 'restore' | 'send'
   kind?: BackupKind
   name?: string
   startedAt: string
   finishedAt?: string
   error?: string
-  warning?: string
   restore?: BackupRestoreResult
 }
 
@@ -461,6 +460,8 @@ export interface BackupStatus {
   lastAutoAt?: string
   nextAutoAt?: string
   lastError?: string
+  /** The last archive Telegram has not taken; without nextAt there are no more tries. */
+  unsent?: { file: string; error: string; tries: number; nextAt?: string }
   job: BackupJob | null
   last: BackupJob | null
   files: BackupFile[]
@@ -649,7 +650,8 @@ export interface NodeInfo {
   agent: string
   mode: NodeMode
   targets?: NodeTarget[]
-  xray?: { accessLog?: string; errorLog?: string; note?: string }
+  /** logBytes and rotate (the logrotate file) come from agents since 1.2.1. */
+  xray?: { accessLog?: string; errorLog?: string; note?: string; logBytes?: number; rotate?: string; logDays?: number }
   crowdsec?: CrowdSecStatus
   /** The nftables guard of remnanode-tools, when the agent found it. */
   guard?: GuardStatus
@@ -1093,6 +1095,8 @@ export interface NodeView {
   id: string
   name: string
   createdAt: string
+  /** When an agent last took this node. */
+  joinedAt: string
   lastSeen?: string
   ip?: string
   online: boolean
@@ -1110,14 +1114,26 @@ export interface NodeView {
   spark?: { cpu: number[]; mem: number[]; net: number[] }
 }
 
+/** A deleted node the panel still remembers. */
+export interface KeptNode {
+  id: string
+  name: string
+  ip?: string
+  deletedAt: string
+  until: string
+}
+
 export interface NodeList {
   nodes: NodeView[]
+  kept: KeptNode[]
   agent: { builds: string[]; version: string }
 }
 
 export interface NodeCode {
   code: string
   expiresAt: string
+  /** The panel's clock when the code was made. */
+  now: string
   command: string
   panel: string
 }

@@ -37,7 +37,7 @@ import { useAsync, useInterval } from '../lib/hooks'
 import { JOB_NAMES, type NodeTab, jobTitle } from '../lib/jobs'
 import { useKeys } from '../lib/live'
 import type { CertsPage, FleetHistory, NodeHistory, NodeView } from '../lib/types'
-import { Button, Field, Input, Loading, Notice, Segmented, Select, type TabItem, Tabs } from '../ui/core'
+import { Button, CopyButton, Field, Input, Loading, Notice, Segmented, Select, type TabItem, Tabs } from '../ui/core'
 import { Drawer } from '../ui/drawer'
 import { Menu } from '../ui/menu'
 import { Modal, useOverlay } from '../ui/overlay'
@@ -93,9 +93,10 @@ export function NodeDrawer({
   onClose: () => void
   onGo: (id: string) => void
 }) {
-  const { toast, confirm } = useOverlay()
+  const { toast } = useOverlay()
   const [wide, setWide] = useState(readWide)
   const [renaming, setRenaming] = useState(false)
+  const [deleting, setDeleting] = useState(false)
   const [history, setHistory] = useState(false)
   const at = order.findIndex((n) => n.id === id)
   const prev = at > 0 ? order[at - 1] : undefined
@@ -109,36 +110,6 @@ export function NodeDrawer({
       /* private window: for this visit only */
     }
     setWide(!wide)
-  }
-
-  const remove = async (n: NodeView) => {
-    const ok = await confirm({
-      title: `Удалить ноду «${n.name}»?`,
-      body: (
-        <div className="stack-s">
-          <span>Панель забудет ноду и перестанет принимать её агента. Сам сервер не трогается.</span>
-          <span>
-            Чтобы убрать агента с сервера, выполните там:
-            <br />
-            <span className="mono">
-              systemctl disable --now mrsmith-agent; rm -rf /usr/local/bin/mrsmith-agent /etc/mrsmith-agent /etc/systemd/system/mrsmith-agent.service
-            </span>
-          </span>
-        </div>
-      ),
-      confirm: 'Удалить',
-      danger: true,
-    })
-    if (!ok) return
-    try {
-      await api.del(`nodes/${n.id}`)
-      toast(`Нода «${n.name}» удалена`)
-      onClose()
-      void nodeList.reload()
-      void attention.reload()
-    } catch (e) {
-      toast(errorText(e), 'error')
-    }
   }
 
   return (
@@ -211,7 +182,7 @@ export function NodeDrawer({
                       .catch(() => toast('Браузер не дал скопировать', 'error')),
                 },
                 'line',
-                { label: 'Удалить ноду', icon: <IconTrash size={17} />, danger: true, onClick: () => void remove(node) },
+                { label: 'Удалить ноду', icon: <IconTrash size={17} />, danger: true, onClick: () => setDeleting(true) },
               ]}
             />
           )}
@@ -225,7 +196,12 @@ export function NodeDrawer({
           issues={issues}
           history={history}
           onHistory={setHistory}
-          rename={<Rename node={renaming ? node : null} onClose={() => setRenaming(false)} onDone={() => void nodeList.reload()} />}
+          dialogs={
+            <>
+              <Rename node={renaming ? node : null} onClose={() => setRenaming(false)} onDone={() => void nodeList.reload()} />
+              <DeleteNode node={node} open={deleting} onClose={() => setDeleting(false)} onDone={onClose} />
+            </>
+          }
         />
       ) : ready ? (
         <Notice tone="error">Такой ноды нет: возможно, её удалили.</Notice>
@@ -241,13 +217,13 @@ function NodePage({
   issues,
   history,
   onHistory,
-  rename,
+  dialogs,
 }: {
   node: NodeView
   issues?: AttentionItem[]
   history: boolean
   onHistory: (v: boolean) => void
-  rename: ReactNode
+  dialogs: ReactNode
 }) {
   const me = useMe()
   const navigate = useNavigate()
@@ -473,7 +449,7 @@ function NodePage({
       {jobs.modal}
       <JobHistory open={history} onClose={() => onHistory(false)} jobs={jobs} />
       <AgentUpdate open={agentDialog} onClose={() => setAgentDialog(false)} node={n} jobs={jobs} />
-      {rename}
+      {dialogs}
     </div>
   )
 }
@@ -497,7 +473,8 @@ function InfoBar({ node: n, outdated, onAgent }: { node: NodeView; outdated: boo
   return (
     <div className="node-info">
       <span className={n.online ? 'node-live node-live-on' : 'node-live'} title={n.online ? 'агент на связи' : n.waiting ? 'панель только что запустилась' : 'агент не выходит на связь'}>
-        <i aria-hidden />
+        {/* made anew with each report: its ring goes out once */}
+        <i key={n.lastSeen} aria-hidden />
         {n.online ? 'на связи' : n.waiting ? 'ждём ответа' : `нет связи ${relTime(n.lastSeen)}`}
       </span>
       {items.map((it) => (
@@ -601,6 +578,76 @@ function ServerFacts({ node: n, outdated, onAgent }: { node: NodeView; outdated:
         </div>
       </section>
     </div>
+  )
+}
+
+const AGENT_OFF = 'systemctl disable --now mrsmith-agent; rm -rf /usr/local/bin/mrsmith-agent /etc/mrsmith-agent /etc/systemd/system/mrsmith-agent.service'
+
+/** Two ways to delete: the data stays for some days, or goes at once. */
+function DeleteNode({ node: n, open, onClose, onDone }: { node: NodeView; open: boolean; onClose: () => void; onDone: () => void }) {
+  const { toast } = useOverlay()
+  const [keep, setKeep] = useState(true)
+  const [busy, setBusy] = useState(false)
+  const remove = async () => {
+    setBusy(true)
+    try {
+      await api.del(`nodes/${n.id}${keep ? '?keep=1' : ''}`)
+      toast(keep ? `Нода «${n.name}» удалена, данные хранятся 3 дня` : `Нода «${n.name}» и её данные удалены`)
+      onClose()
+      onDone()
+      void nodeList.reload()
+      void attention.reload()
+    } catch (e) {
+      toast(errorText(e), 'error')
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      title={`Удалить ноду «${n.name}»?`}
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>
+            Отмена
+          </Button>
+          <Button variant="danger" icon={<IconTrash size={16} />} busy={busy} onClick={remove}>
+            {keep ? 'Удалить, данные оставить' : 'Удалить полностью'}
+          </Button>
+        </>
+      }
+    >
+      <div className="stack">
+        <div className="choices" role="radiogroup" aria-label="Что сделать с данными ноды">
+          <label className="choice">
+            <input type="radio" name="node-delete" checked={keep} onChange={() => setKeep(true)} />
+            <span>
+              <b>Сохранить данные на 3 дня</b>
+              <small>
+                Ноду можно вернуть кнопкой. Если переустановите систему и подключите сервер снова, он займёт прежнее место с графиками, логами и
+                сертификатами.
+              </small>
+            </span>
+          </label>
+          <label className="choice">
+            <input type="radio" name="node-delete" checked={!keep} onChange={() => setKeep(false)} />
+            <span>
+              <b>Удалить полностью</b>
+              <small>Графики, логи Xray, история атак и банов, назначенные сертификаты стираются сразу. Вернуть их нельзя.</small>
+            </span>
+          </label>
+        </div>
+        <div className="stack-s">
+          <p className="small muted">Панель перестанет принимать агента, сам сервер не меняется. Чтобы убрать агента с сервера, выполните там:</p>
+          <div className="copy node-command">
+            <code>{AGENT_OFF}</code>
+            <CopyButton text={AGENT_OFF} label="Скопировать команду" />
+          </div>
+        </div>
+      </div>
+    </Modal>
   )
 }
 

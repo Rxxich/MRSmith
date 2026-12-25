@@ -18,8 +18,8 @@ export function useRussian() {
   return res.data
 }
 
-/** Marks the news as seen, turns the warning on or off, or saves the list of domains. */
-export async function setRussian(patch: { on?: boolean; seen?: boolean; list?: string }) {
+/** Marks the news as seen, turns the warning on or off, or saves the list of domains and the networks left out (add: one more). */
+export async function setRussian(patch: { on?: boolean; seen?: boolean; list?: string; skip?: string; add?: string }) {
   const v = await api.put<RuWatch>('xray/russian', patch)
   window.dispatchEvent(new CustomEvent(CHANGED, { detail: v }))
   return v

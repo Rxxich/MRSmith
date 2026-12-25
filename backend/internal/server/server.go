@@ -106,6 +106,9 @@ func New(d Deps) (*Server, error) {
 	if s.tg != nil {
 		s.tell = s.tg.Enqueue
 	}
+	if s.nodes != nil {
+		s.nodes.OnReturn = s.nodeReturned
+	}
 	var err error
 	if s.spa, err = newSPA(d.UI, d.Config.PanelPath); err != nil {
 		return nil, err
@@ -264,6 +267,8 @@ func (s *Server) routes() {
 	a.HandleFunc("POST /api/backups", s.authed(s.handleCreateBackup))
 	a.HandleFunc("POST /api/backups/restore", s.authed(s.handleRestoreBackup))
 	a.HandleFunc("POST /api/backups/dismiss", s.authed(s.handleDismissBackup))
+	a.HandleFunc("POST /api/backups/send", s.authed(s.handleSendBackup))
+	a.HandleFunc("DELETE /api/backups/send", s.authed(s.handleDropUnsent))
 	a.HandleFunc("POST /api/backups/upload", s.authed(s.handleUploadBackup))
 	a.HandleFunc("GET /api/backups/files/{name}", s.authed(s.handleDownloadBackup))
 	a.HandleFunc("DELETE /api/backups/files/{name}", s.authed(s.handleDeleteBackup))
@@ -320,6 +325,8 @@ func (s *Server) routes() {
 	a.HandleFunc("POST /api/nodes/codes", s.authed(s.handleNodeCode))
 	a.HandleFunc("GET /api/nodes/settings", s.authed(s.handleNodeSettings))
 	a.HandleFunc("PUT /api/nodes/settings", s.authed(s.handleSetNodeSettings))
+	a.HandleFunc("POST /api/nodes/kept/{id}/restore", s.authed(s.handleRestoreNode))
+	a.HandleFunc("DELETE /api/nodes/kept/{id}", s.authed(s.handleEraseNode))
 	a.HandleFunc("GET /api/nodes/{id}", s.authed(s.handleNode))
 	a.HandleFunc("PATCH /api/nodes/{id}", s.authed(s.handleRenameNode))
 	a.HandleFunc("DELETE /api/nodes/{id}", s.authed(s.handleDeleteNode))
@@ -359,6 +366,7 @@ func (s *Server) routes() {
 	a.HandleFunc("GET /api/xray/clients", s.authed(s.handleXrayClients))
 	a.HandleFunc("GET /api/xray/rejects", s.authed(s.handleXrayRejects))
 	a.HandleFunc("GET /api/xray/errors", s.authed(s.handleXrayErrors))
+	a.HandleFunc("DELETE /api/xray/errors", s.authed(s.handleClearXrayErrors))
 	a.HandleFunc("GET /api/xray/russian", s.authed(s.handleRussian))
 	a.HandleFunc("PUT /api/xray/russian", s.authed(s.handleRussianSet))
 	a.HandleFunc("GET /api/xray/russian/list", s.authed(s.handleRussianList))

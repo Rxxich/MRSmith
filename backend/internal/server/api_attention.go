@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"mrsmith/internal/apperr"
+	"mrsmith/internal/backup"
 	"mrsmith/internal/guard"
 	"mrsmith/internal/mirror"
 	"mrsmith/internal/nodeproto"
@@ -589,6 +590,13 @@ func (s *Server) fileAttention(now time.Time, add func(attentionItem), st *atten
 		}
 		if b.LastError != "" {
 			add(attentionItem{Kind: "backup", Level: levelWarn, Error: b.LastError, Next: b.NextAutoAt})
+		}
+		if u := b.Unsent; u != nil && !u.NextAt.IsZero() {
+			level := levelInfo // the next tries usually get it through
+			if u.Tries >= backup.FastTries {
+				level = levelWarn
+			}
+			add(attentionItem{Kind: "backupsend", Level: level, Name: u.File, Error: u.Error, Next: u.NextAt, N: u.Tries})
 		}
 	}
 	evs, err := s.rs.Events("", 60)

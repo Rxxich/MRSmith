@@ -37,6 +37,8 @@ func main() {
 		err = run(os.Args[2:])
 	case "status":
 		err = status(os.Args[2:])
+	case "known": // for the installer
+		err = known(os.Args[2:])
 	case "authorize-key": // the agent calls it itself, see agent/sshkey.go
 		var out string
 		if out, err = agent.AuthorizeKeyCommand(os.Args[2:]); out != "" {
@@ -73,7 +75,9 @@ func enroll(args []string) error {
 	col := &agent.Collector{Mode: *mode}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	res, err := agent.NewClient(base, "").Enroll(ctx, *code, col.Info())
+	info := col.Info()
+	info.Addrs = agent.PublicAddrs() // by them the panel knows a server again
+	res, err := agent.NewClient(base, "").Enroll(ctx, *code, info)
 	if err != nil {
 		return err
 	}
@@ -81,7 +85,29 @@ func enroll(args []string) error {
 	if err := cfg.Save(*conf); err != nil {
 		return err
 	}
-	fmt.Println("Нода подключена к", base)
+	if res.Name != "" {
+		fmt.Printf("Сервер занял место ноды «%s» на %s\n", res.Name, base)
+	} else {
+		fmt.Println("Нода подключена к", base)
+	}
+	return nil
+}
+
+// known fails only when the panel says that it does not know this agent: the
+// node was deleted there. No answer is not a no.
+func known(args []string) error {
+	fs := flag.NewFlagSet("known", flag.ExitOnError)
+	conf := fs.String("config", agent.DefaultConfig, "файл настроек")
+	_ = fs.Parse(args)
+	cfg, err := agent.LoadConfig(*conf)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if _, err := agent.NewClient(cfg.Panel, cfg.Token).Cert(ctx, ""); agent.Refused(err) {
+		return err
+	}
 	return nil
 }
 

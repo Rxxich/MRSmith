@@ -27,6 +27,13 @@ export interface Series {
 // ---- charts that belong together ------------------------------------------------
 
 /**
+ * How often sliding charts are drawn. The line goes 10-15 pixels a second, so
+ * this is already less than half a pixel a step: more frames look the same
+ * and only heat the computer.
+ */
+const SLIDE_EVERY = 1000 / 30
+
+/**
  * The right edge of charts that run by themselves. The samples of a node
  * come once a second and not quite evenly; the edge trails them by a little
  * more than that, so the line flows instead of stepping.
@@ -36,7 +43,7 @@ export class LiveClock {
   private want = 0
   private at = 0
   private known = false
-  private raf = 0
+  private running = false
   private subs = new Set<(right: number) => void>()
   readonly still = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false
   constructor() {
@@ -61,13 +68,20 @@ export class LiveClock {
   }
   onFrame(fn: (right: number) => void) {
     this.subs.add(fn)
-    if (!this.raf && !this.still) {
-      const loop = () => {
+    if (!this.running && !this.still) {
+      this.running = true
+      const draw = () => {
+        if (!this.subs.size) {
+          this.running = false
+          return
+        }
+        const began = performance.now()
         const r = this.right()
         this.subs.forEach((f) => f(r))
-        this.raf = this.subs.size ? requestAnimationFrame(loop) : 0
+        // the wait for the frame itself is a part of the pause
+        window.setTimeout(() => requestAnimationFrame(draw), Math.max(0, SLIDE_EVERY - 6 - (performance.now() - began)))
       }
-      this.raf = requestAnimationFrame(loop)
+      requestAnimationFrame(draw)
     }
     return () => void this.subs.delete(fn)
   }
@@ -77,6 +91,8 @@ interface Group {
   /** Dragging across a chart picks a stretch of time. */
   onZoom?: (from: number, to: number) => void
   clock?: LiveClock
+  /** Something covers the charts: they step with new samples, but do not slide. */
+  covered?: boolean
   /** Stretches to shade, such as attacks. */
   marks?: Mark[]
 }
@@ -89,8 +105,8 @@ export interface Mark {
 const GroupCtx = createContext<Group | null>(null)
 
 /** Charts inside share the picked stretch and the live clock. */
-export function ChartGroup({ onZoom, clock, marks, children }: Group & { children: ReactNode }) {
-  const v = useMemo(() => ({ onZoom, clock, marks }), [onZoom, clock, marks])
+export function ChartGroup({ onZoom, clock, covered, marks, children }: Group & { children: ReactNode }) {
+  const v = useMemo(() => ({ onZoom, clock, covered, marks }), [onZoom, clock, covered, marks])
   return <GroupCtx.Provider value={v}>{children}</GroupCtx.Provider>
 }
 
@@ -255,14 +271,21 @@ function merge(times: number[], series: Series[], step: number, span: number, wi
 function useWidth() {
   const box = useRef<HTMLDivElement>(null)
   const [width, setWidth] = useState(480)
+  // Scrolled out of sight there is nothing to slide.
+  const seen = useRef(true)
   useLayoutEffect(() => {
     const el = box.current
     if (!el) return
     const ro = new ResizeObserver(([e]) => setWidth(Math.max(200, Math.round(e.contentRect.width))))
+    const io = new IntersectionObserver((list) => void (seen.current = list[list.length - 1].isIntersecting))
     ro.observe(el)
-    return () => ro.disconnect()
+    io.observe(el)
+    return () => {
+      ro.disconnect()
+      io.disconnect()
+    }
   }, [])
-  return { box, width }
+  return { box, width, seen }
 }
 
 const cleanId = (id: string) => 'c' + id.replace(/[^a-zA-Z0-9]/g, '')
@@ -346,7 +369,8 @@ export function LineChart({
   // The moment under the pointer.
   const [at, setAt] = useState<number | null>(null)
   const clock = group?.clock
-  const { box, width } = useWidth()
+  const covered = group?.covered
+  const { box, width, seen } = useWidth()
   // The groups that slide while the clock runs; the clips around them stand still.
   const moving = useRef<(SVGGElement | null)[]>([])
   const tip = useRef<HTMLDivElement>(null)
@@ -450,10 +474,8 @@ export function LineChart({
   useLayoutEffect(() => {
     const move = (right: number) => {
       shift.current = clock && !clock.still ? ((right - to) / span) * plotW : 0
-      for (const g of moving.current) {
-        if (shift.current) g?.setAttribute('transform', `translate(${(-shift.current).toFixed(2)} 0)`)
-        else g?.removeAttribute('transform')
-      }
+      // as a style: the picture of the line slides, nothing is laid out or drawn again
+      for (const g of moving.current) if (g) g.style.transform = shift.current ? `translateX(${(-shift.current).toFixed(2)}px)` : ''
       if (tip.current) tip.current.style.transform = shift.current ? `translateX(${(-shift.current).toFixed(1)}px)` : ''
     }
     if (!clock) {
@@ -461,9 +483,11 @@ export function LineChart({
       return
     }
     move(clock.right())
-    return clock.onFrame(move)
-  }, [clock, to, span, plotW, at === null])
+    if (covered) return
+    return clock.onFrame((right) => seen.current && move(right))
+  }, [clock, covered, to, span, plotW, at === null])
 
+  const slides = clock && !clock.still && !covered ? 'chart-slides' : undefined
   const timeAt = (px: number) => from + ((px + shift.current - PAD.left) / plotW) * span
   const local = (e: PointerEvent<SVGRectElement>) => {
     const r = e.currentTarget.getBoundingClientRect()
@@ -596,12 +620,6 @@ export function LineChart({
       >
         <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`}>
           <defs>
-            <clipPath id={`${uid}p`}>
-              <rect x={PAD.left} y={PAD.top - 4} width={plotW} height={plotH + 5} />
-            </clipPath>
-            <clipPath id={`${uid}x`}>
-              <rect x={PAD.left - 14} y={base} width={plotW + 24} height={PAD.bottom} />
-            </clipPath>
             {raw.map((_, i) => (
               <linearGradient key={i} id={`${uid}g${i}`} x1="0" x2="0" y1={PAD.top} y2={base} gradientUnits="userSpaceOnUse">
                 <stop offset="0" stopColor={colors[i]} stopOpacity={stacked ? 0.6 : 0.34} />
@@ -617,17 +635,18 @@ export function LineChart({
               </text>
             </g>
           ))}
-          <g clipPath={`url(#${uid}x)`}>
-            <g ref={(el) => void (moving.current[0] = el)}>
+          {/* an inner svg cuts what slides past its edge, and costs less than a clip path */}
+          <svg x={PAD.left - 14} y={base} width={plotW + 24} height={PAD.bottom} viewBox={`${PAD.left - 14} ${base} ${plotW + 24} ${PAD.bottom}`}>
+            <g ref={(el) => void (moving.current[0] = el)} className={slides}>
               {xTicks.map(({ t, text }) => (
                 <text key={t} x={x(t)} y={height - 7} textAnchor={side(x(t))} className="chart-axis">
                   {text}
                 </text>
               ))}
             </g>
-          </g>
-          <g clipPath={`url(#${uid}p)`}>
-            <g ref={(el) => void (moving.current[1] = el)}>
+          </svg>
+          <svg x={PAD.left} y={PAD.top - 4} width={plotW} height={plotH + 5} viewBox={`${PAD.left} ${PAD.top - 4} ${plotW} ${plotH + 5}`}>
+            <g ref={(el) => void (moving.current[1] = el)} className={slides}>
               {group?.marks
                 ?.filter((m) => m.to > from && m.from < to)
                 .map((m) => (
@@ -635,7 +654,7 @@ export function LineChart({
                 ))}
               {drawn}
             </g>
-          </g>
+          </svg>
           <g ref={(el) => void (moving.current[2] = el)}>
             {hover !== null && (
               <>

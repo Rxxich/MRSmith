@@ -77,7 +77,7 @@ func (o *outbound) look(ctx context.Context) time.Duration {
 	now := o.now().UTC()
 	if o.skip == nil || now.Sub(o.skipAt) > 10*time.Minute {
 		skip := map[netip.Addr]bool{}
-		for _, a := range publicAddrs() {
+		for _, a := range PublicAddrs() {
 			if ip, err := netip.ParseAddr(a); err == nil {
 				skip[ip] = true
 			}

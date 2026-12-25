@@ -6,6 +6,7 @@ import (
 	"math"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -59,6 +60,44 @@ func ParseDomains(text string) (list, skipped []string) {
 				seen[name] = true
 				list = append(list, name)
 			}
+		}
+	}
+	return list, skipped
+}
+
+// MaxRuNetworks bounds the list of networks left out.
+const MaxRuNetworks = 500
+
+// Network is an autonomous system with the comment of its line.
+type Network struct {
+	ASN  uint
+	Name string
+}
+
+// ParseNetworks reads numbers of autonomous systems: "AS13238 # Yandex", one
+// or several a line.
+func ParseNetworks(text string) (list []Network, skipped []string) {
+	seen := map[uint]bool{}
+	for line := range strings.Lines(text) {
+		line, note, _ := strings.Cut(line, "#")
+		words := strings.FieldsFunc(line, func(r rune) bool { return strings.ContainsRune(" \t\r\n,;", r) })
+		for _, f := range words {
+			n, err := strconv.ParseUint(strings.TrimPrefix(strings.ToUpper(f), "AS"), 10, 32)
+			if err != nil || n == 0 {
+				skipped = append(skipped, f)
+				continue
+			}
+			if seen[uint(n)] {
+				continue
+			}
+			seen[uint(n)] = true
+			w := Network{ASN: uint(n)}
+			if len(words) == 1 {
+				if name := []rune(strings.TrimSpace(note)); len(name) > 0 {
+					w.Name = string(name[:min(len(name), 80)])
+				}
+			}
+			list = append(list, w)
 		}
 	}
 	return list, skipped

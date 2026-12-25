@@ -2,7 +2,7 @@ import { Fragment, useState } from 'react'
 import { IconChevronDown, IconFilter } from '@tabler/icons-react'
 import { api } from '../lib/api'
 import { count, dateTime, fmtNum, relTime } from '../lib/format'
-import { useAsync, useDebounced, useInterval } from '../lib/hooks'
+import { useAsync, useDebounced, useInterval, useKept } from '../lib/hooks'
 import type { Paged, XrayUserRow } from '../lib/types'
 import { Button, CopyButton, Loading, Notice, SearchBox, Select } from '../ui/core'
 import { OwnerLine, useIPInfo } from '../ui/ipinfo'
@@ -10,6 +10,9 @@ import { Pager, usePages } from '../ui/pager'
 
 const ADDRS: [string, string, string] = ['адрес', 'адреса', 'адресов']
 const PLACES: [string, string, string] = ['место', 'места', 'мест']
+
+const SORTS = ['conns', 'ips', 'hosts', 'last', 'name'] as const
+type Sort = (typeof SORTS)[number]
 
 interface Props {
   /** The query string of the page's filters. */
@@ -23,7 +26,7 @@ interface Props {
 /** Who connected: a client a row, all of its addresses inside. */
 export function Clients({ filter, empty, nodeName, onUser, onIP }: Props) {
   const [text, setText] = useState('')
-  const [sort, setSort] = useState('conns')
+  const [sort, setSort] = useKept('sort.clients', SORTS, 'conns')
   const q = useDebounced(text.trim(), 300)
   const list = `${filter}&sort=${sort}${q ? `&q=${encodeURIComponent(q)}` : ''}`
   const at = usePages('clients', list)
@@ -46,7 +49,7 @@ export function Clients({ filter, empty, nodeName, onUser, onIP }: Props) {
       </div>
       <div className="dest-tools">
         <SearchBox value={text} onChange={setText} placeholder="ID клиента или начало его адреса" />
-        <Select value={sort} onChange={(e) => setSort(e.target.value)} aria-label="Порядок">
+        <Select value={sort} onChange={(e) => setSort(e.target.value as Sort)} aria-label="Порядок">
           <option value="conns">По подключениям</option>
           <option value="ips">По числу адресов</option>
           <option value="hosts">По числу мест</option>

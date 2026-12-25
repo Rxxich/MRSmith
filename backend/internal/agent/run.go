@@ -71,6 +71,11 @@ type Agent struct {
 	restart  bool
 	// docker: nginx containers with certificates, looked up now and then.
 	docker *dockerCache
+	// logsTurned is when logrotate was last called for the Xray logs,
+	// logsKnown what was found out about them at logsSeen.
+	logsTurned time.Time
+	logsSeen   time.Time
+	logsKnown  nodeproto.XrayStatus
 }
 
 func New(cfg *Config, log *slog.Logger) *Agent {
@@ -140,7 +145,7 @@ func (a *Agent) gather(ctx context.Context) (req nodeproto.SyncRequest, pkgsGen 
 	info := a.col.Info()
 	info.Targets = a.targetInfo()
 	info.Xray = a.xrayStatus()
-	info.Addrs = publicAddrs()
+	info.Addrs = PublicAddrs()
 	csCtx, csCancel := context.WithTimeout(ctx, crowdSecTime)
 	a.cs.poll(csCtx)
 	a.cs.pollAlerts(csCtx)

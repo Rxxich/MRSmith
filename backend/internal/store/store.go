@@ -27,6 +27,8 @@ var (
 	// codes; Secrets hold encrypted settings. None of them go into backups.
 	Nodes     = []byte("nodes")
 	NodeCodes = []byte("node_codes")
+	// NodesKept are deleted nodes that are remembered for a few days.
+	NodesKept = []byte("nodes_kept")
 	Secrets   = []byte("secrets")
 	// DNSAccounts hold DNS API credentials (sealed); Certs the certificates
 	// with their keys (sealed). Not in backups either.
@@ -35,7 +37,7 @@ var (
 	// NodeJobs are installs, restarts and updates sent to node agents (the
 	// SECRET_KEY in an install is sealed). Not in backups.
 	NodeJobs  = []byte("node_jobs")
-	allTables = [][]byte{Users, Sessions, Rulesets, Buckets, Objects, Events, Meta, Access, Mirrors, Nodes, NodeCodes, Secrets, DNSAccounts, Certs, NodeJobs}
+	allTables = [][]byte{Users, Sessions, Rulesets, Buckets, Objects, Events, Meta, Access, Mirrors, Nodes, NodeCodes, NodesKept, Secrets, DNSAccounts, Certs, NodeJobs}
 )
 
 // Counter tracks how often a published file was fetched.

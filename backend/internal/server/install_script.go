@@ -42,7 +42,6 @@ esac
 CONF=/etc/mrsmith-agent/agent.yaml
 if [ -f "$CONF" ] && [ "$FORCE" = 0 ]; then
     ENROLL=0
-    echo "Агент уже подключён к панели: обновляю программу, подключение остаётся прежним."
 else
     [ -n "$CODE" ] || die "укажите код подключения из панели"
     ENROLL=1
@@ -59,6 +58,15 @@ got=$(sha256sum "$TMP/mrsmith-agent" | cut -c1-64)
 [ "$want" = "$got" ] || die "контрольная сумма не сошлась: файл повреждён по дороге"
 chmod 755 "$TMP/mrsmith-agent"
 VERSION=$("$TMP/mrsmith-agent" version) || die "агент не запускается на этом сервере"
+
+if [ "$ENROLL" = 0 ]; then
+    if [ -n "$CODE" ] && ! "$TMP/mrsmith-agent" known >/dev/null 2>&1; then
+        echo "Агент здесь уже был, но в панели его ноды больше нет: подключаю заново."
+        ENROLL=1
+    else
+        echo "Агент уже подключён к панели: обновляю программу, подключение остаётся прежним."
+    fi
+fi
 
 if [ "$ENROLL" = 1 ]; then
     echo "→ Подключаю ноду к панели (режим: $MODE)"

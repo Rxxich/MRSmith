@@ -150,6 +150,8 @@ func one(s State) string {
 			return "<b>На диске панели</b> снова есть место."
 		}
 		return fmt.Sprintf("<b>На диске панели мало места</b>, свободно %s МБ. Логи Xray, баны и срабатывания с нод не записываются.", num(s.N))
+	case "backupsend":
+		return "<b>Бэкап</b> есть на сервере, но не уходит в Telegram. Панель продолжает пробовать." + why
 	case "backup":
 		if s.Fixed {
 			return "<b>Бэкапы</b> снова создаются."

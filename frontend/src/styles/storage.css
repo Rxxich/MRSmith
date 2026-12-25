@@ -407,6 +407,8 @@
 }
 
 .mirror-pick {
+  /* below the floated legend: a grid would squeeze in beside it */
+  clear: both;
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;

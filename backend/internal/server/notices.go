@@ -46,6 +46,9 @@ var noticeRules = map[string]noticeRule{
 	"packages":   {prefs.TellPackages, 0, 24 * time.Hour, false},
 	"mirror":     {prefs.TellErrors, 0, 0, true},
 	"backup":     {prefs.TellBackup, 0, 0, true},
+	// Told once the quick tries of the first hour are over: writing to
+	// Telegram that Telegram does not answer is of no use before.
+	"backupsend": {prefs.TellBackup, 70 * time.Minute, 0, false},
 	"paneldisk":  {prefs.TellSpace, 0, 10 * time.Minute, true},
 }
 
@@ -260,7 +263,7 @@ func (s *Server) lookForNotices(now time.Time) (noticeInput, error) {
 	}
 	in.gone = func(kind, ref string) bool {
 		switch kind {
-		case "russian", "backup", "clientlist", "paneldisk":
+		case "russian", "backup", "backupsend", "clientlist", "paneldisk":
 			return false
 		case "mirror":
 			return !mirrors[ref]

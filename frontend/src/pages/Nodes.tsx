@@ -1,18 +1,18 @@
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { IconArrowDown, IconArrowUp, IconChevronDown, IconCircleCheck, IconPlus, IconSearchOff, IconServer2, IconTerminal2 } from '@tabler/icons-react'
+import { IconArrowBackUp, IconArrowDown, IconArrowUp, IconChevronDown, IconCircleCheck, IconPlus, IconSearchOff, IconServer2, IconTerminal2 } from '@tabler/icons-react'
 import { api, errorText } from '../lib/api'
 import { type AttentionItem, attention, nodeList } from '../lib/attention'
 import { norm } from '../lib/find'
-import { count, fmtBits, fmtBytes, fmtCompact, relTime } from '../lib/format'
+import { count, dateTime, fmtBits, fmtBytes, fmtCompact, relTime } from '../lib/format'
 import { useAsync, useInterval, useNow, useTitle } from '../lib/hooks'
-import type { FleetHistory, FleetNode, NodeCode, NodeList, NodeView } from '../lib/types'
+import type { FleetHistory, FleetNode, KeptNode, NodeCode, NodeList, NodeView } from '../lib/types'
 import { type Days, PRESETS, type Period, type Preset, isPast, midnight, overText, stretch, toParts } from '../lib/period'
 import { ChartGroup, LineChart, SpentChart, Sparkline, levelOf } from '../ui/chart'
-import { Button, CopyButton, Empty, Loading, Notice, SearchBox, Segmented } from '../ui/core'
+import { Button, CopyButton, Empty, Field, Loading, Notice, SearchBox, Segmented, Select } from '../ui/core'
 import { Roll } from '../ui/counter'
 import { useListMotion } from '../ui/motion'
-import { Modal } from '../ui/overlay'
+import { Modal, useOverlay } from '../ui/overlay'
 import { CalendarButton } from '../ui/period'
 import { bitsAxis } from './NodeCharts'
 import { NodeDrawer } from './NodeDetail'
@@ -217,9 +217,72 @@ export function Nodes() {
           )}
         </>
       )}
-      <AddNode open={adding} onClose={endAdding} known={nodes} onJoined={() => void nodeList.reload()} />
+      {!!data?.kept.length && <KeptNodes list={data.kept} />}
+      <AddNode open={adding} onClose={endAdding} known={nodes} kept={data?.kept} onJoined={() => void nodeList.reload()} />
       <NodeDrawer id={id} node={cur} ready={!!data} order={order} issues={id ? byNode.get(id) : undefined} onClose={close} onGo={go} />
     </div>
+  )
+}
+
+/** Deleted servers whose data the panel still has. */
+function KeptNodes({ list }: { list: KeptNode[] }) {
+  const { toast, confirm } = useOverlay()
+  const [busy, setBusy] = useState('')
+  const act = async (n: KeptNode, done: string, run: () => Promise<unknown>) => {
+    setBusy(n.id)
+    try {
+      await run()
+      toast(done)
+      void attention.reload()
+    } catch (e) {
+      toast(errorText(e), 'error')
+    } finally {
+      setBusy('')
+      void nodeList.reload()
+    }
+  }
+  const erase = async (n: KeptNode) => {
+    const ok = await confirm({
+      title: `Стереть данные ноды «${n.name}»?`,
+      body: 'Графики, логи Xray, история атак и банов удалятся сразу. Вернуть их нельзя.',
+      confirm: 'Стереть',
+      danger: true,
+    })
+    if (ok) void act(n, `Данные ноды «${n.name}» стёрты`, () => api.del(`nodes/kept/${n.id}`))
+  }
+  return (
+    <section className="nodes-kept" aria-label="Удалённые ноды">
+      <div className="nodes-bar">
+        <h2>Удалённые ноды</h2>
+      </div>
+      <p className="small muted">Подключите такой сервер снова, и он займёт прежнее место сам. Если агент на нём ещё работает, хватит кнопки «Вернуть»: он выйдет на связь в течение 10 минут.</p>
+      <ul>
+        {list.map((n) => (
+          <li key={n.id}>
+            <span className="kept-name">
+              <b>{n.name}</b>
+              {n.ip && <small className="mono">{n.ip}</small>}
+            </span>
+            <span className="small muted kept-when">
+              удалена {relTime(n.deletedAt)}, данные хранятся до {dateTime(n.until)}
+            </span>
+            <span className="kept-acts">
+              <Button
+                size="sm"
+                icon={<IconArrowBackUp size={16} />}
+                busy={busy === n.id}
+                onClick={() => void act(n, `Нода «${n.name}» возвращена`, () => api.post(`nodes/kept/${n.id}/restore`))}
+              >
+                Вернуть
+              </Button>
+              <Button size="sm" variant="ghost" disabled={busy === n.id} onClick={() => void erase(n)}>
+                Стереть
+              </Button>
+            </span>
+          </li>
+        ))}
+      </ul>
+    </section>
   )
 }
 
@@ -409,24 +472,37 @@ function Gauge({ label, value, sub, warn = 70, hour }: { label: string; value?: 
 }
 
 /** Makes a one-time code, shows the command and waits for the node. */
-function AddNode({ open, onClose, known, onJoined }: { open: boolean; onClose: () => void; known: NodeView[]; onJoined: () => void }) {
+function AddNode({ open, onClose, known, kept = [], onJoined }: { open: boolean; onClose: () => void; known: NodeView[]; kept?: KeptNode[]; onJoined: () => void }) {
   const [code, setCode] = useState<NodeCode | null>(null)
   const [error, setError] = useState('')
   const [mode, setMode] = useState<'manage' | 'observe'>('manage')
   const [joined, setJoined] = useState<NodeView | null>(null)
-  const before = useRef<Set<string>>(new Set())
+  // Whose place the server takes: '' the panel finds out itself, 'new', or the ID of a node.
+  const [place, setPlace] = useState('')
+  // The nodes there were, and since when one that joins counts (by the panel's clock).
+  const before = useRef<{ ids: Set<string>; since: number }>({ ids: new Set(), since: 0 })
+  const off = known.filter((n) => !n.online && !n.waiting)
 
-  useEffect(() => {
-    if (!open) return
-    setCode(null)
+  const makeCode = async (to: string) => {
+    setPlace(to)
     setError('')
+    try {
+      const c = await api.post<NodeCode>('nodes/codes', to === 'new' ? { fresh: true } : to ? { node: to } : {})
+      before.current.since ||= new Date(c.now).getTime()
+      setCode(c)
+    } catch (e) {
+      setCode(null)
+      setError(errorText(e))
+    }
+  }
+  useEffect(() => {
+    // Forgotten when it closes: the next one must not begin with a code that was used.
+    setCode(null)
     setJoined(null)
-    before.current = new Set(known.map((n) => n.id))
-    api
-      .post<NodeCode>('nodes/codes')
-      .then(setCode)
-      .catch((e) => setError(errorText(e)))
-    // known is read once, when the dialog opens
+    if (!open) return
+    before.current = { ids: new Set([...known, ...kept].map((n) => n.id)), since: 0 }
+    void makeCode('')
+    // what is known is read once, when the dialog opens
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
 
@@ -434,7 +510,7 @@ function AddNode({ open, onClose, known, onJoined }: { open: boolean; onClose: (
     async () => {
       try {
         const l = await api.get<NodeList>('nodes')
-        const fresh = l.nodes.find((n) => !before.current.has(n.id))
+        const fresh = l.nodes.find((n) => !before.current.ids.has(n.id) || new Date(n.joinedAt).getTime() >= before.current.since)
         if (fresh) {
           setJoined(fresh)
           onJoined()
@@ -481,6 +557,35 @@ function AddNode({ open, onClose, known, onJoined }: { open: boolean; onClose: (
                 ? 'Агент присылает состояние сервера и делает то, что вы нажмёте в панели: обновления, защита, сертификаты, Remnanode. Произвольные команды он не выполняет.'
                 : 'Агент только присылает состояние сервера. Расширить права из панели нельзя: для этого агента подключают заново.'}
             </p>
+            {(off.length > 0 || kept.length > 0) && !joined && (
+              <Field
+                label="Какой это сервер"
+                hint={
+                  place === ''
+                    ? 'Если железо и IP совпадут с нодой, которая не отвечает или удалена, сервер займёт её место: имя, графики и логи останутся.'
+                    : place === 'new'
+                      ? 'Нода появится с чистой историей, даже если сервер похож на прежний.'
+                      : 'Сервер займёт место этой ноды, даже если у него другие железо и IP. Имя, графики и логи останутся.'
+                }
+              >
+                {(fid) => (
+                  <Select id={fid} value={place} onChange={(e) => void makeCode(e.target.value)}>
+                    <option value="">Определить автоматически</option>
+                    <option value="new">Новый сервер</option>
+                    {off.map((n) => (
+                      <option key={n.id} value={n.id}>
+                        Вместо «{n.name}» (не отвечает)
+                      </option>
+                    ))}
+                    {kept.map((n) => (
+                      <option key={n.id} value={n.id}>
+                        Вместо «{n.name}» (удалена)
+                      </option>
+                    ))}
+                  </Select>
+                )}
+              </Field>
+            )}
             <span className="field-label">Выполните на сервере от root</span>
             <div className="copy node-command">
               <code>{command}</code>
@@ -493,9 +598,15 @@ function AddNode({ open, onClose, known, onJoined }: { open: boolean; onClose: (
             {joined ? (
               <div className="node-joined" role="status">
                 <IconCircleCheck size={18} color="var(--ok)" aria-hidden />
-                <span>
-                  Нода <Link to={`/infra/nodes/${joined.id}`}>{joined.name}</Link> подключилась. Переименовать её можно на её странице.
-                </span>
+                {before.current.ids.has(joined.id) ? (
+                  <span>
+                    Сервер занял место ноды <Link to={`/infra/nodes/${joined.id}`}>{joined.name}</Link>: её графики, логи и настройки в панели на месте.
+                  </span>
+                ) : (
+                  <span>
+                    Нода <Link to={`/infra/nodes/${joined.id}`}>{joined.name}</Link> подключилась. Переименовать её можно на её странице.
+                  </span>
+                )}
               </div>
             ) : (
               <div className="node-wait small muted">

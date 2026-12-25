@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState }
 import { Link, useSearchParams } from 'react-router-dom'
 import { IconChevronDown, IconChevronUp, IconInfoCircle, IconMenu2, IconPlayerPause, IconPlayerPlay } from '@tabler/icons-react'
 import { api } from '../lib/api'
+import { nameOf } from '../lib/attention'
 import { count, fmtClock, fmtNum } from '../lib/format'
 import { useAsync, useInterval, useNow, useTitle } from '../lib/hooks'
 import { MAP_KINDS, kindCount, layerColors } from '../lib/security'
@@ -282,7 +283,7 @@ export default function AttackMap() {
   const events = useMemo(() => trickled.events.filter((e) => !hidden.has(e.kind)), [trickled.events, hidden])
   const fresh = trickled.fresh
   const nodes = useMemo(() => d?.nodes || [], [d])
-  const nodeName = (id: string) => nodes.find((n) => n.id === id)?.name || allNodes.data?.nodes.find((n) => n.id === id)?.name || 'нода удалена'
+  const nodeName = (id: string) => nodes.find((n) => n.id === id)?.name || nameOf(allNodes.data, id)
   const nodesText = (p: MapPoint) => {
     const list = pointNodes(p)
     return list.length > 1 ? `${nodeName(list[0].name)} и ещё ${count(list.length - 1, ['нода', 'ноды', 'нод'])}` : nodeName(list[0].name)

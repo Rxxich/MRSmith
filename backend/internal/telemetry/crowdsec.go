@@ -3,6 +3,7 @@ package telemetry
 import (
 	"cmp"
 	"encoding/json"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -107,6 +108,8 @@ type DecisionQuery struct {
 	Offset int
 	// OnlyClients keeps the bans of addresses clients came from.
 	OnlyClients bool
+	// Without leaves out nodes: those deleted but still remembered.
+	Without []string
 }
 
 type Count struct {
@@ -151,7 +154,7 @@ func (s *Store) Decisions(q DecisionQuery) (*DecisionReport, error) {
 		return cmp.Or(first(&a)-first(&b), b.Seen.Compare(a.Seen), cmp.Compare(a.Node, b.Node), cmp.Compare(a.Value, b.Value), cmp.Compare(a.ID, b.ID))
 	})
 	add := func(d Decision) {
-		if q.Node != "" && d.Node != q.Node {
+		if q.Node != "" && d.Node != q.Node || slices.Contains(q.Without, d.Node) {
 			return
 		}
 		active := d.Ended.IsZero() && d.Until.After(now)

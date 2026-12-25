@@ -124,8 +124,8 @@ func (c *Collector) Info() nodeproto.Info {
 // cgnat is the shared address space of carrier NAT (100.64.0.0/10).
 var cgnat = netip.MustParsePrefix("100.64.0.0/10")
 
-// publicAddrs lists the public addresses on this server's interfaces.
-func publicAddrs() []string {
+// PublicAddrs lists the public addresses on this server's interfaces.
+func PublicAddrs() []string {
 	addrs, err := net.InterfaceAddrs()
 	if err != nil {
 		return nil

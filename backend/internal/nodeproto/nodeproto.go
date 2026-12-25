@@ -178,6 +178,8 @@ type EnrollRequest struct {
 type EnrollResponse struct {
 	NodeID string `json:"nodeId"`
 	Token  string `json:"token"`
+	// Name of the node the server is back on; "": it is a new one.
+	Name string `json:"name,omitempty"`
 }
 
 type SyncRequest struct {
@@ -388,6 +390,12 @@ type XrayStatus struct {
 	AccessLog string `json:"accessLog,omitempty"`
 	ErrorLog  string `json:"errorLog,omitempty"`
 	Note      string `json:"note,omitempty"`
+	// LogBytes is what the logs take on the disk, the old ones included.
+	LogBytes int64 `json:"logBytes,omitempty"`
+	// Rotate is the logrotate file that turns them over; "": none was found.
+	Rotate string `json:"rotate,omitempty"`
+	// LogDays is how long they are kept, where the agent set that up.
+	LogDays int `json:"logDays,omitempty"`
 }
 
 type SyncResponse struct {

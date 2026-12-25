@@ -344,6 +344,7 @@ func serve() error {
 
 	go mgr.Run(ctx)
 	go srv.RunNotices(ctx)
+	go srv.RunKept(ctx)
 	go func() {
 		t := time.NewTicker(time.Hour)
 		defer t.Stop()

@@ -1,11 +1,13 @@
 package server
 
 import (
+	"context"
 	"net/http"
 	"strconv"
 	"time"
 
 	"mrsmith/internal/apperr"
+	"mrsmith/internal/certs"
 	"mrsmith/internal/nodeproto"
 	"mrsmith/internal/nodes"
 )
@@ -41,17 +43,29 @@ func (s *Server) handleNodes(w http.ResponseWriter, r *http.Request) error {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"nodes": list,
+		"kept":  s.nodes.Kept(),
 		"agent": agentStatus{Builds: s.agentFS.available(), Version: s.version},
 	})
 	return nil
 }
 
 // handleNodeCode makes a one-time code and the command to run on the node.
+// By default the panel finds out itself whether it knows the server; the
+// body may name the node whose place it takes, or say that it is a new one.
 func (s *Server) handleNodeCode(w http.ResponseWriter, r *http.Request) error {
 	if err := s.nodesOn(); err != nil {
 		return err
 	}
-	code, exp, err := s.nodes.CreateCode()
+	var in struct {
+		Node  string `json:"node"`
+		Fresh bool   `json:"fresh"`
+	}
+	if r.ContentLength != 0 {
+		if err := decodeJSON(w, r, &in, 4<<10); err != nil {
+			return err
+		}
+	}
+	code, exp, err := s.nodes.CreateCodeFor(in.Node, in.Fresh)
 	if err != nil {
 		return err
 	}
@@ -60,6 +74,7 @@ func (s *Server) handleNodeCode(w http.ResponseWriter, r *http.Request) error {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"code":      code,
 		"expiresAt": exp.UTC().Format(time.RFC3339),
+		"now":       time.Now().UTC().Format(time.RFC3339Nano),
 		"command":   cmd,
 		"panel":     base,
 	})
@@ -96,9 +111,18 @@ func (s *Server) handleRenameNode(w http.ResponseWriter, r *http.Request) error 
 	return nil
 }
 
+// handleDeleteNode forgets a node, or with ?keep=1 puts it aside for some
+// days with everything known about it.
 func (s *Server) handleDeleteNode(w http.ResponseWriter, r *http.Request) error {
 	if err := s.nodesOn(); err != nil {
 		return err
+	}
+	if r.URL.Query().Get("keep") == "1" {
+		if err := s.shelveNode(r.PathValue("id")); err != nil {
+			return err
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return nil
 	}
 	if err := s.nodes.Delete(r.PathValue("id")); err != nil {
 		return err
@@ -115,6 +139,114 @@ func (s *Server) handleDeleteNode(w http.ResponseWriter, r *http.Request) error 
 	}
 	w.WriteHeader(http.StatusNoContent)
 	return nil
+}
+
+func (s *Server) shelveNode(id string) error {
+	var certs []nodes.Placed
+	if s.certs != nil {
+		places, err := s.certs.PlacesOn(id)
+		if err != nil {
+			return err
+		}
+		for _, p := range places {
+			certs = append(certs, nodes.Placed(p))
+		}
+	}
+	if err := s.nodes.Shelve(id, certs); err != nil {
+		return err
+	}
+	if s.certs != nil {
+		return s.certs.ForgetNode(id)
+	}
+	return nil
+}
+
+// nodeReturned puts together again what is kept outside of the node service.
+func (s *Server) nodeReturned(r nodes.Return) {
+	if s.certs != nil {
+		var places []certs.Place
+		for _, p := range r.Certs {
+			places = append(places, certs.Place(p))
+		}
+		if err := s.certs.NodeReturned(r.Node, places, r.Fresh); err != nil {
+			s.log.Warn("сертификаты вернувшейся ноды не назначены", "node", r.Node, "err", err)
+		}
+	}
+	if s.tm != nil && r.Fresh {
+		// Its bans went with the old system; the log of them stays.
+		err := s.tm.SetDecisions(r.Node, nil)
+		if err == nil {
+			err = s.tm.SetGuard(r.Node, &nodeproto.GuardReport{Full: true})
+		}
+		if err != nil {
+			s.log.Warn("прежние баны вернувшейся ноды не закрыты", "node", r.Node, "err", err)
+		}
+	}
+}
+
+// keptNodes are the deleted nodes that are still remembered.
+func (s *Server) keptNodes() []string {
+	if s.nodes == nil {
+		return nil
+	}
+	var out []string
+	for _, k := range s.nodes.Kept() {
+		out = append(out, k.ID)
+	}
+	return out
+}
+
+func (s *Server) handleRestoreNode(w http.ResponseWriter, r *http.Request) error {
+	if err := s.nodesOn(); err != nil {
+		return err
+	}
+	if err := s.nodes.Restore(r.PathValue("id")); err != nil {
+		return err
+	}
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
+func (s *Server) handleEraseNode(w http.ResponseWriter, r *http.Request) error {
+	if err := s.nodesOn(); err != nil {
+		return err
+	}
+	if err := s.eraseNode(r.PathValue("id")); err != nil {
+		return err
+	}
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
+func (s *Server) eraseNode(id string) error {
+	if err := s.nodes.Erase(id); err != nil {
+		return err
+	}
+	if s.tm != nil {
+		return s.tm.ForgetNode(id)
+	}
+	return nil
+}
+
+// RunKept erases deleted nodes when their time is over, until ctx ends.
+func (s *Server) RunKept(ctx context.Context) {
+	if s.nodes == nil {
+		return
+	}
+	t := time.NewTicker(10 * time.Minute)
+	defer t.Stop()
+	for {
+		for _, id := range s.nodes.Expired() {
+			if err := s.eraseNode(id); err != nil {
+				s.log.Warn("данные удалённой ноды не стёрты", "node", id, "err", err)
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
 }
 
 func (s *Server) handleNodeAttacks(w http.ResponseWriter, r *http.Request) error {

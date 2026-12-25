@@ -153,9 +153,13 @@
   text-decoration: none;
 }
 
+/* never cut: an address with a part missing is of no use */
 .dest-ip b {
   padding: 0 4px;
   margin: 0 -4px;
+  overflow: visible;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .dest-ip a:hover,
@@ -474,6 +478,32 @@
   }
   .dest-detail {
     padding-left: 18px;
+  }
+}
+
+/* Beside the menu the list may be narrow in a wide window too: the bars of
+   activity go first, the name keeps its room. */
+.dest-list {
+  container: dests / inline-size;
+}
+
+@container dests (max-width: 900px) {
+  .dest-row {
+    grid-template-columns: minmax(180px, 1fr) minmax(90px, 160px) 60px 100px;
+    gap: 14px;
+  }
+  .dest-row > :nth-child(4) {
+    display: none;
+  }
+}
+
+@container dests (max-width: 560px) {
+  .dest-row {
+    grid-template-columns: minmax(0, 1fr) 96px;
+    gap: 12px;
+  }
+  .dest-row > :nth-child(n + 3) {
+    display: none;
   }
 }
 

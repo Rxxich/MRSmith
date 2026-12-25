@@ -1,14 +1,16 @@
 import { useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { IconAlertTriangle, IconBan, IconFileAlert, IconShieldX, IconUsers, IconWorldSearch } from '@tabler/icons-react'
-import { api } from '../lib/api'
+import { IconAlertTriangle, IconBan, IconEraser, IconFileAlert, IconShieldX, IconUsers, IconWorldSearch } from '@tabler/icons-react'
+import { api, errorText } from '../lib/api'
+import { nameOf } from '../lib/attention'
 import { dateTime, fmtCompact, fmtNum, relTime } from '../lib/format'
 import { useAsync, useDebounced, useInterval, useTitle } from '../lib/hooks'
 import type { LogLine, NodeList, Paged, XrayIPRow, XrayReport } from '../lib/types'
-import { Loading, Notice, SearchBox, Segmented, Select, Tabs } from '../ui/core'
+import { Button, Loading, Notice, SearchBox, Segmented, Select, Tabs } from '../ui/core'
 import { LineChart } from '../ui/chart'
 import { OwnerLine, useIPInfo } from '../ui/ipinfo'
 import { Roll } from '../ui/counter'
+import { useOverlay } from '../ui/overlay'
 import { Pager, usePages } from '../ui/pager'
 import { Clients } from './XrayClients'
 import { Dests, type DestKind } from './XrayDests'
@@ -57,7 +59,7 @@ export function XrayLogs() {
     errs.poll()
   }, 60_000)
 
-  const nodeName = (id: string) => nodes.data?.nodes.find((n) => n.id === id)?.name || '—'
+  const nodeName = (id: string) => nameOf(nodes.data, id, '—')
   // A node without a link reads nothing now, whatever it said last.
   const withLogs = (nodes.data?.nodes || []).filter((n) => n.online && n.info.xray?.accessLog)
   const without = (nodes.data?.nodes || []).filter((n) => n.online && !n.info.xray?.accessLog)
@@ -239,7 +241,7 @@ export function XrayLogs() {
           />
         )}
         {tab === 'rejects' && <Rejects filter={qs} nodeName={nodeName} />}
-        {tab === 'errors' && <Errors node={node} nodeName={nodeName} />}
+        {tab === 'errors' && <Errors node={node} nodeName={nodeName} onCleared={() => void errs.reload()} />}
         {rep.data && <p className="small muted">Сводки хранятся {rep.data.keepDays} дней (MRSMITH_TELEMETRY_DAYS).</p>}
       </div>
     </div>
@@ -248,7 +250,8 @@ export function XrayLogs() {
 
 type Level = '' | 'error' | 'warning'
 
-function Errors({ node, nodeName }: { node: string; nodeName: (id: string) => string }) {
+function Errors({ node, nodeName, onCleared }: { node: string; nodeName: (id: string) => string; onCleared: () => void }) {
+  const { toast, confirm } = useOverlay()
   const [text, setText] = useState('')
   const [level, setLevel] = useState<Level>('')
   const q = useDebounced(text.trim(), 300)
@@ -258,6 +261,23 @@ function Errors({ node, nodeName }: { node: string; nodeName: (id: string) => st
   const res = useAsync(() => api.get<Paged<LogLine>>(`xray/errors?${qs}`), [qs])
   useInterval(() => res.poll(), 60_000)
   const r = res.data
+  const clear = async () => {
+    const ok = await confirm({
+      title: node ? `Очистить ошибки ноды «${nodeName(node)}»?` : 'Очистить ошибки всех нод?',
+      body: 'Панель забудет сохранённые строки, вернуть их нельзя. Файл error.log на сервере не меняется, новые ошибки появятся здесь как обычно.',
+      confirm: 'Очистить',
+      danger: true,
+    })
+    if (!ok) return
+    try {
+      await api.del(`xray/errors${node ? `?node=${node}` : ''}`)
+      toast('Ошибки Xray очищены')
+      void res.reload()
+      onCleared()
+    } catch (e) {
+      toast(errorText(e), 'error')
+    }
+  }
   return (
     <section className="panel">
       <div className="panel-head">
@@ -278,6 +298,9 @@ function Errors({ node, nodeName }: { node: string; nodeName: (id: string) => st
       </div>
       <div className="dest-tools">
         <SearchBox value={text} onChange={setText} placeholder="Слова из строки, адрес или порт" />
+        <Button variant="ghost" icon={<IconEraser size={16} />} disabled={!r || (r.total === 0 && !q && !level)} onClick={clear}>
+          Очистить
+        </Button>
       </div>
       {res.error && (
         <div className="panel-body">

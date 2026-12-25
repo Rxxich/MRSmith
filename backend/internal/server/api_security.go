@@ -422,6 +422,7 @@ func (s *Server) handleMap(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	without = append(without, s.keptNodes()...)
 	// By default the map shows what goes on now: a source quiet for the
 	// live window leaves it, so many nodes over days do not smear it. The map
 	// settings can show the whole period instead.

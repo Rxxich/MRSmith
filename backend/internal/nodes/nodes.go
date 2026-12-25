@@ -65,6 +65,8 @@ type Node struct {
 	Domain        string `json:"domain,omitempty"`
 	DomainAccount string `json:"domainAccount,omitempty"`
 	DomainIP      string `json:"domainIp,omitempty"`
+	// JoinedAt is when an agent last took this node, if not at CreatedAt.
+	JoinedAt time.Time `json:"joinedAt,omitzero"`
 }
 
 // View is what the admin UI gets.
@@ -72,6 +74,7 @@ type View struct {
 	ID        string    `json:"id"`
 	Name      string    `json:"name"`
 	CreatedAt time.Time `json:"createdAt"`
+	JoinedAt  time.Time `json:"joinedAt"`
 	LastSeen  time.Time `json:"lastSeen,omitzero"`
 	IP        string    `json:"ip,omitempty"`
 	Online    bool      `json:"online"`
@@ -99,6 +102,10 @@ type Spark struct {
 type enrollCode struct {
 	CreatedAt time.Time `json:"createdAt"`
 	ExpiresAt time.Time `json:"expiresAt"`
+	// Node: the server takes the place of this node. Fresh: it is a new one
+	// even if it looks like one the panel knows.
+	Node  string `json:"node,omitempty"`
+	Fresh bool   `json:"fresh,omitempty"`
 }
 
 // live is what the panel remembers between syncs.
@@ -134,6 +141,8 @@ type Service struct {
 	unban map[string]map[string]time.Time
 	// OnAttack hears of attacks that begin and end (nil: nobody).
 	OnAttack func(AttackNotice)
+	// OnReturn hears of nodes that are back (nil: nobody).
+	OnReturn func(Return)
 }
 
 func New(db *store.DB, box *secret.Box, log *slog.Logger) (*Service, error) {
@@ -182,6 +191,12 @@ func (s *Service) Reload() error {
 		}
 		s.live[n.ID] = l
 	}
+	// A restore may bring back one that was deleted.
+	for _, k := range s.keptAll() {
+		if stay[k.ID] {
+			_ = s.db.Delete(store.NodesKept, k.ID)
+		}
+	}
 	return nil
 }
 
@@ -194,7 +209,21 @@ func hashSecret(v string) string {
 
 // CreateCode returns a one-time code that lets one agent join. Expired
 // codes are dropped; beyond maxCodes the oldest ones go.
-func (s *Service) CreateCode() (string, time.Time, error) {
+func (s *Service) CreateCode() (string, time.Time, error) { return s.CreateCodeFor("", false) }
+
+// CreateCodeFor is CreateCode for a server that takes the place of a node,
+// or (fresh) is a new one for sure.
+func (s *Service) CreateCodeFor(node string, fresh bool) (string, time.Time, error) {
+	if node != "" {
+		var k kept
+		if n, err := s.get(node); err == nil {
+			if s.view(*n).Online {
+				return "", time.Time{}, apperr.Conflict("нода «" + n.Name + "» на связи, занять её место нельзя")
+			}
+		} else if !store.IsID(node) || s.db.Get(store.NodesKept, node, &k) != nil {
+			return "", time.Time{}, ErrNotFound
+		}
+	}
 	now := s.now()
 	type item struct {
 		key string
@@ -221,7 +250,7 @@ func (s *Service) CreateCode() (string, time.Time, error) {
 	}
 	code := store.RandomHex(16)
 	exp := now.Add(codeTTL)
-	if err := s.db.Put(store.NodeCodes, hashSecret(code), enrollCode{CreatedAt: now.UTC(), ExpiresAt: exp.UTC()}); err != nil {
+	if err := s.db.Put(store.NodeCodes, hashSecret(code), enrollCode{CreatedAt: now.UTC(), ExpiresAt: exp.UTC(), Node: node, Fresh: fresh}); err != nil {
 		return "", time.Time{}, err
 	}
 	return code, exp, nil
@@ -249,11 +278,19 @@ func (s *Service) Enroll(code string, info nodeproto.Info, ip string) (*nodeprot
 	if now.After(c.ExpiresAt) {
 		return nil, ErrBadCode
 	}
+	info = cleanInfo(info)
+	token := tokenPrefix + store.RandomHex(32)
+	if old, gone, err := s.place(c, info, ip); err != nil {
+		return nil, err
+	} else if old != nil {
+		if err := s.rejoin(old, gone, info, ip, token); err != nil {
+			return nil, err
+		}
+		return &nodeproto.EnrollResponse{NodeID: old.ID, Token: token, Name: old.Name}, nil
+	}
 	if s.db.Count(store.Nodes) >= maxNodes {
 		return nil, apperr.Bad("слишком много нод")
 	}
-	info = cleanInfo(info)
-	token := tokenPrefix + store.RandomHex(32)
 	n := Node{
 		ID: store.NewID(), Name: defaultName(info), TokenHash: hashSecret(token),
 		CreatedAt: now.UTC(), LastSeen: now.UTC(), LastIP: ip, Info: info,
@@ -354,6 +391,9 @@ func cleanInfo(in nodeproto.Info) nodeproto.Info {
 	if r := in.Remnanode; r != nil {
 		r.Base, r.Domain, r.Image, r.State = clip(r.Base, 40), clip(r.Domain, 253), clip(r.Image, 200), clip(r.State, 40)
 		r.Proxy, r.Core, r.Docker, r.Note = clip(r.Proxy, 40), clip(r.Core, 40), clip(r.Docker, 40), clip(r.Note, 300)
+	}
+	if x := in.Xray; x != nil {
+		x.Rotate, x.LogBytes, x.LogDays = clip(x.Rotate, 200), max(x.LogBytes, 0), max(x.LogDays, 0)
 	}
 	if g := in.Guard; g != nil {
 		g.Table, g.Note = clip(g.Table, 80), clip(g.Note, 300)
@@ -740,7 +780,10 @@ func Average(ms []nodeproto.Metrics) nodeproto.Metrics {
 // ---- admin -------------------------------------------------------------------
 
 func (s *Service) view(n Node) View {
-	v := View{ID: n.ID, Name: n.Name, CreatedAt: n.CreatedAt, LastSeen: n.LastSeen, IP: n.LastIP, Info: n.Info, Protect: n.Protect, Domain: n.Domain, DomainIP: n.DomainIP}
+	v := View{ID: n.ID, Name: n.Name, CreatedAt: n.CreatedAt, JoinedAt: n.CreatedAt, LastSeen: n.LastSeen, IP: n.LastIP, Info: n.Info, Protect: n.Protect, Domain: n.Domain, DomainIP: n.DomainIP}
+	if n.JoinedAt.After(n.CreatedAt) {
+		v.JoinedAt = n.JoinedAt
+	}
 	heard, now := false, s.now()
 	s.mu.Lock()
 	settling, before := s.settlingIn(now), s.before
@@ -1031,22 +1074,20 @@ func (s *Service) Delete(id string) error {
 	if err != nil {
 		return err
 	}
-	if err := s.db.Delete(store.Nodes, id); err != nil {
+	if err := s.drop(n); err != nil {
 		return err
 	}
-	s.mu.Lock()
-	delete(s.byHash, n.TokenHash)
-	if l := s.linkOf(id); l != nil {
-		l.wake()
-	}
-	delete(s.live, id)
-	s.mu.Unlock()
-	s.forgetJobs(id)
+	s.forget(id)
+	s.log.Info("node deleted", "node", id, "name", n.Name)
+	return nil
+}
+
+// forget drops what is stored about a node that is gone.
+func (s *Service) forget(id string) {
+	s.dropJobs(id, nil)
 	s.forgetHistory(id)
 	_ = s.db.Delete(store.Meta, attackKey(id))
 	_ = s.db.Delete(store.Meta, packagesKey(id))
-	s.log.Info("node deleted", "node", id, "name", n.Name)
-	return nil
 }
 
 // After returns the samples that came after the one taken at that moment;

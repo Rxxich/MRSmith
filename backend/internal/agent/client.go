@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -44,6 +45,12 @@ func NewClient(panel, token string) *Client {
 type StatusError struct {
 	Status int
 	Msg    string
+}
+
+// Refused: the panel does not know the agent's token.
+func Refused(err error) bool {
+	var e *StatusError
+	return errors.As(err, &e) && e.Status == http.StatusUnauthorized
 }
 
 func (e *StatusError) Error() string {

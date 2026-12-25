@@ -25,6 +25,8 @@ type Prefs struct {
 	RuSeen time.Time `json:"ruSeen,omitzero"`
 	// RuDomains is the admin's own list; nil: the one the panel comes with.
 	RuDomains []string `json:"ruDomains,omitempty"`
+	// RuSkip are networks whose addresses are not counted as Russian.
+	RuSkip []Network `json:"ruSkip,omitempty"`
 	// IPInfoOff turns off the IP databases (on by default); IPCities
 	// takes the city database instead of the country one, IPPrecise adds a
 	// second set of databases to it.
@@ -33,6 +35,12 @@ type Prefs struct {
 	IPPrecise bool `json:"ipPrecise,omitempty"`
 	// Map holds the settings of the map page.
 	Map MapSettings `json:"map"`
+}
+
+// Network is an autonomous system and what the admin calls it.
+type Network struct {
+	ASN  uint   `json:"asn"`
+	Name string `json:"name,omitempty"`
 }
 
 // MapSettings are kept so that the zero value is the default.

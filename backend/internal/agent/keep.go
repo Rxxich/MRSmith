@@ -32,6 +32,7 @@ func (a *Agent) keepLoop(ctx context.Context) {
 	}
 	a.keepName()
 	a.keepIPv6()
+	go a.logsLoop(ctx)
 	wait := keepAfter
 	for first := true; ; first = false {
 		select {

@@ -253,6 +253,10 @@ func (s *Service) OpenHistory(path string) error {
 		return err
 	}
 	now := s.now()
+	remembered := map[string]bool{}
+	for _, k := range s.keptAll() {
+		remembered[k.ID] = true
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.hist = db
@@ -263,20 +267,10 @@ func (s *Service) OpenHistory(path string) error {
 		for k, _ := c.First(); k != nil; {
 			id, _, ok := bytes.Cut(k, []byte("/"))
 			node := string(id)
-			if l := s.live[node]; !ok || l == nil {
+			if l := s.live[node]; ok && l != nil {
+				s.loadHistory(tx, node, l, now)
+			} else if !remembered[node] {
 				gone = append(gone, []byte(node))
-			} else {
-				for _, t := range levels {
-					// Older points stay on disk only.
-					end := histKey(node, t.key+1, time.Unix(0, 0))
-					for k, v := c.Seek(histKey(node, t.key, now.Add(-t.keep))); k != nil && bytes.Compare(k, end) < 0; k, v = c.Next() {
-						var m nodeproto.Metrics
-						if unpackPoint(v, &m) != nil {
-							continue
-						}
-						l.load(t.key, m)
-					}
-				}
 			}
 			k, _ = c.Seek([]byte(node + "0")) // the byte after "/": the next node
 		}
@@ -293,6 +287,22 @@ func (s *Service) OpenHistory(path string) error {
 		}
 		return nil
 	})
+}
+
+// loadHistory reads the points of a node that memory holds; older ones stay
+// on disk only.
+func (s *Service) loadHistory(tx *bolt.Tx, node string, l *live, now time.Time) {
+	c := tx.Bucket(histBucket).Cursor()
+	for _, t := range levels {
+		end := histKey(node, t.key+1, time.Unix(0, 0))
+		for k, v := c.Seek(histKey(node, t.key, now.Add(-t.keep))); k != nil && bytes.Compare(k, end) < 0; k, v = c.Next() {
+			var m nodeproto.Metrics
+			if unpackPoint(v, &m) != nil {
+				continue
+			}
+			l.load(t.key, m)
+		}
+	}
 }
 
 // rewrite puts the file in order and opens it again.

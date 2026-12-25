@@ -345,6 +345,9 @@ func (a *Agent) xrayStatus() *nodeproto.XrayStatus {
 	if exists(filepath.Join(rootDir, dir, "error.log")) {
 		st.ErrorLog = filepath.ToSlash(filepath.Join(dir, "error.log"))
 	}
+	if st.AccessLog != "" || st.ErrorLog != "" {
+		a.logsDisk(dir, st)
+	}
 	return st
 }
 

@@ -83,6 +83,30 @@ export function useNow(ms = 30_000) {
   useInterval(() => setTick((t) => t + 1), ms)
 }
 
+/** A choice from a list that is remembered in this browser. */
+export function useKept<T extends string>(name: string, choices: readonly T[], usual: T): [T, (v: T) => void] {
+  const key = `mrsmith.${name}`
+  const [value, setValue] = useState<T>(() => {
+    try {
+      const v = localStorage.getItem(key) as T
+      return choices.includes(v) ? v : usual
+    } catch {
+      return usual
+    }
+  })
+  return [
+    value,
+    (v) => {
+      setValue(v)
+      try {
+        localStorage.setItem(key, v)
+      } catch {
+        /* private window: for this visit only */
+      }
+    },
+  ]
+}
+
 export function useDebounced<T>(value: T, ms = 250): T {
   const [v, setV] = useState(value)
   useEffect(() => {

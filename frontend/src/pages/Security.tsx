@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { IconBan, IconLockOpen, IconListCheck, IconShieldCheck, IconUserExclamation, IconWorld } from '@tabler/icons-react'
 import { api } from '../lib/api'
+import { nameOf } from '../lib/attention'
 import { count, dateTime, fmtClock, fmtCompact, fmtNum, plural, relTime } from '../lib/format'
 import { useAsync, useDebounced, useInterval, useNow, useTitle } from '../lib/hooks'
 import { KEY_LISTS, counterName, decisionText, detailGroups, listName, scenarioText } from '../lib/security'
@@ -37,7 +38,7 @@ export function Security() {
   const node = params.get('node') || ''
   const nodes = useAsync(() => api.get<NodeList>('nodes'), [])
   const list = nodes.data?.nodes || []
-  const nodeName = (id: string) => list.find((n) => n.id === id)?.name || (nodes.data ? 'нода удалена' : '…')
+  const nodeName = (id: string) => nameOf(nodes.data, id, nodes.data ? undefined : '…')
   // A new tab keeps only the node: periods and filters differ per tab.
   const switchTab = (t: Tab) => {
     const next = new URLSearchParams()

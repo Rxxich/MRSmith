@@ -103,6 +103,12 @@ export const attention = shared(() => api.get<Attention>('attention'), 15_000)
 /** The servers, with their last hour: their figures come every 10 seconds while someone looks. */
 export const nodeList = shared(() => api.get<NodeList>('nodes?view=1'), 10_000)
 
+/** The name of a node, a deleted one too while it is remembered. */
+export const nameOf = (list: NodeList | undefined, id: string, or = 'нода удалена') => {
+  const kept = list?.kept.find((n) => n.id === id)
+  return list?.nodes.find((n) => n.id === id)?.name || (kept ? `${kept.name} (удалена)` : or)
+}
+
 /** What waits for a person: small things and what was put off do not count. */
 export const waiting = (a?: Attention) => (a?.items || []).filter((x) => !x.later && x.level !== 'info')
 

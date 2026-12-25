@@ -52,7 +52,7 @@ export function BackupsPanel() {
   const showLast =
     !!last &&
     last.kind !== 'auto' &&
-    (!!last.error || !!last.warning || last.op === 'restore' || watched.has(last.startedAt))
+    (!!last.error || last.op === 'restore' || watched.has(last.startedAt))
   const dismiss = async () => {
     try {
       status.setData(await api.post<BackupStatus>('backups/dismiss'))
@@ -63,7 +63,8 @@ export function BackupsPanel() {
   useInterval(() => status.poll(), 1500, !!running)
   // Pick up an automatic backup that is about to be made.
   const dueSoon = !!st?.settings.everyHours && !!st.nextAutoAt && new Date(st.nextAutoAt).getTime() - Date.now() < 90_000
-  useInterval(() => status.poll(), 20_000, dueSoon && !running)
+  const sendSoon = !!st?.unsent?.nextAt && new Date(st.unsent.nextAt).getTime() - Date.now() < 90_000
+  useInterval(() => status.poll(), 20_000, (dueSoon || sendSoon) && !running)
 
   const save = async (next: BackupSettings) => {
     setSaving(true)
@@ -225,6 +226,7 @@ export function BackupsPanel() {
               </div>
             </div>
             {st.lastError && <Notice tone="warn">{st.lastError}</Notice>}
+            {st.unsent && running?.op !== 'send' && <Unsent u={st.unsent} busy={!!running} onStatus={(v) => status.setData(v)} />}
             <p className="small muted">
               Архивы лежат в папке backup рядом с docker-compose.yml. Чтобы перенести панель на другой сервер, положите архив в такую же
               папку там или загрузите его кнопкой ниже, затем нажмите «Восстановить».
@@ -430,14 +432,48 @@ function Schedule({ st }: { st: BackupStatus }) {
   )
 }
 
+/** An archive that is on the server but has not reached Telegram. */
+function Unsent({ u, busy, onStatus }: { u: NonNullable<BackupStatus['unsent']>; busy: boolean; onStatus: (v: BackupStatus) => void }) {
+  const { toast } = useOverlay()
+  const act = async (go: () => Promise<BackupStatus>) => {
+    try {
+      onStatus(await go())
+    } catch (e) {
+      toast(errorText(e), 'error')
+    }
+  }
+  const soon = u.nextAt && new Date(u.nextAt).getTime() > Date.now() + 45_000 ? relTime(u.nextAt) : 'в течение минуты'
+  return (
+    <Notice tone="warn">
+      <div className="stack-s">
+        <span>
+          Бэкап {u.file} есть на сервере, но не ушёл в Telegram: {u.error.replace(/^Telegram: /, '')}.{u.nextAt && ` ${count(u.tries, ['попытка', 'попытки', 'попыток'])}, следующая ${soon}.`}
+        </span>
+        <div className="row-flex">
+          {u.nextAt && (
+            <Button size="sm" disabled={busy} onClick={() => act(() => api.post<BackupStatus>('backups/send'))}>
+              Отправить сейчас
+            </Button>
+          )}
+          <Button size="sm" variant="ghost" disabled={busy} onClick={() => act(() => api.del<BackupStatus>('backups/send'))}>
+            {u.nextAt ? 'Не отправлять' : 'Понятно'}
+          </Button>
+        </div>
+      </div>
+    </Notice>
+  )
+}
+
 function JobNotice({ job }: { job: BackupJob }) {
   return (
     <Notice>
-      {job.op === 'restore'
-        ? `Восстанавливаю из ${job.name}. Сначала панель сохраняет нынешние данные, затем заменяет их.`
-        : job.kind === 'auto'
-          ? 'Создаю автоматический бэкап…'
-          : 'Создаю бэкап…'}
+      {job.op === 'send'
+        ? `Отправляю ${job.name} в Telegram…`
+        : job.op === 'restore'
+          ? `Восстанавливаю из ${job.name}. Сначала панель сохраняет нынешние данные, затем заменяет их.`
+          : job.kind === 'auto'
+            ? 'Создаю автоматический бэкап…'
+            : 'Создаю бэкап…'}
     </Notice>
   )
 }
@@ -458,8 +494,8 @@ function LastNotice({ job, onHide }: { job: BackupJob; onHide: () => void }) {
   }
   if (job.op === 'create') {
     return (
-      <Notice tone={job.warning ? 'warn' : 'info'}>
-        {job.warning || `Бэкап ${job.name} создан.`} {hide}
+      <Notice>
+        Бэкап {job.name} создан. {hide}
       </Notice>
     )
   }

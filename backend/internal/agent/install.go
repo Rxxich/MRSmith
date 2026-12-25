@@ -657,19 +657,7 @@ func setupLogs(l layout, days int) (string, error) {
 	if err := os.MkdirAll(rooted(l.LogDir), 0o755); err != nil {
 		return "", err
 	}
-	conf := fmt.Sprintf(`%s/*.log {
-    daily
-    rotate %d
-    maxsize 500M
-    compress
-    delaycompress
-    missingok
-    notifempty
-    copytruncate
-    dateext
-}
-`, l.LogDir, days)
-	if err := putFile("/etc/logrotate.d/"+l.Base, []byte(conf), 0o644); err != nil {
+	if err := putFile("/etc/logrotate.d/"+l.Base, []byte(logrotateConf(l.LogDir, days)), 0o644); err != nil {
 		return "", err
 	}
 	return fmt.Sprintf("%s, хранить %d дн.", l.LogDir, days), nil

@@ -6,6 +6,7 @@
 package telemetry
 
 import (
+	"bytes"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -214,12 +215,40 @@ func (s *Store) XrayErrors(node, text, level string, off, limit int) (Page[Error
 	return PageOf(out, off, limit), err
 }
 
+// ClearXrayErrors drops the stored lines of a node ("": of all of them). New
+// ones come as before.
+func (s *Store) ClearXrayErrors(node string) error {
+	return s.db.Update(func(tx *bolt.Tx) error {
+		root := tx.Bucket(bXrayErr)
+		if node != "" {
+			if err := root.DeleteBucket([]byte(node)); err != nil && !errors.Is(err, bolt.ErrBucketNotFound) {
+				return err
+			}
+			return nil
+		}
+		var names [][]byte
+		_ = root.ForEachBucket(func(name []byte) error {
+			names = append(names, bytes.Clone(name))
+			return nil
+		})
+		for _, n := range names {
+			if err := root.DeleteBucket(n); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 // ForgetNode drops what a deleted node reported.
 func (s *Store) ForgetNode(node string) error {
 	s.gw.Lock()
 	defer s.gw.Unlock()
 	defer s.g.dropNode(node)
 	defer s.memo.clear()
+	if err := s.forgetXray(node); err != nil {
+		return err
+	}
 	return s.db.Update(func(tx *bolt.Tx) error {
 		if err := tx.Bucket(bXrayErr).DeleteBucket([]byte(node)); err != nil && !errors.Is(err, bolt.ErrBucketNotFound) {
 			return err
@@ -241,6 +270,44 @@ func (s *Store) ForgetNode(node string) error {
 		}
 		return forgetAlerts(tx, node)
 	})
+}
+
+// forgetXray drops the log windows of a node, a day at a time so that the
+// reports of others do not wait long.
+func (s *Store) forgetXray(node string) error {
+	var days [][]byte
+	if err := s.db.View(func(tx *bolt.Tx) error {
+		return tx.Bucket(bXray).ForEachBucket(func(name []byte) error {
+			days = append(days, append([]byte(nil), name...))
+			return nil
+		})
+	}); err != nil {
+		return err
+	}
+	for _, d := range days {
+		if err := s.db.Update(func(tx *bolt.Tx) error {
+			b := tx.Bucket(bXray).Bucket(d)
+			if b == nil {
+				return nil
+			}
+			var keys [][]byte
+			c := b.Cursor()
+			for k, _ := c.First(); k != nil; k, _ = c.Next() {
+				if _, n, ok := winKey(k); ok && n == node {
+					keys = append(keys, append([]byte(nil), k...))
+				}
+			}
+			for _, k := range keys {
+				if err := b.Delete(k); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Prune drops days older than the keep period.

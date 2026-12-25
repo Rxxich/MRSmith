@@ -75,6 +75,30 @@ func (s *Server) handleCreateBackup(w http.ResponseWriter, r *http.Request) erro
 	return nil
 }
 
+// handleSendBackup tries the archive Telegram has not taken once more,
+// handleDropUnsent gives up on it.
+func (s *Server) handleSendBackup(w http.ResponseWriter, r *http.Request) error {
+	if s.bk == nil {
+		return errNoBackups
+	}
+	if err := s.bk.Resend(); err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusAccepted, s.bk.Status())
+	return nil
+}
+
+func (s *Server) handleDropUnsent(w http.ResponseWriter, r *http.Request) error {
+	if s.bk == nil {
+		return errNoBackups
+	}
+	if err := s.bk.DropUnsent(); err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, s.bk.Status())
+	return nil
+}
+
 func (s *Server) handleDismissBackup(w http.ResponseWriter, r *http.Request) error {
 	if s.bk == nil {
 		return errNoBackups

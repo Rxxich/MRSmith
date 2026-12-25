@@ -165,6 +165,15 @@
   overflow: visible;
 }
 
+.chart-box svg svg {
+  overflow: hidden;
+}
+
+/* the groups that move with the clock */
+.chart-slides {
+  will-change: transform;
+}
+
 .chart-grid {
   stroke: var(--line);
   stroke-width: 1;
@@ -543,7 +552,7 @@
   height: 100%;
   border-radius: 3px;
   background: var(--series-1);
-  transition: width 0.4s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: transform 0.4s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .sheet-bar b {

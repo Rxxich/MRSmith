@@ -1,14 +1,19 @@
 import { Fragment, useEffect, useState } from 'react'
-import { IconChevronDown, IconFilter, IconWorld, IconNetwork, IconServer2 } from '@tabler/icons-react'
-import { api } from '../lib/api'
+import { IconChevronDown, IconFilter, IconFlagOff, IconWorld, IconNetwork, IconServer2 } from '@tabler/icons-react'
+import { api, errorText } from '../lib/api'
 import { count, dateTime, flagOf, fmtNum, relTime } from '../lib/format'
-import { useAsync, useDebounced, useInterval } from '../lib/hooks'
+import { useAsync, useDebounced, useInterval, useKept } from '../lib/hooks'
+import { setRussian } from '../lib/russian'
 import type { AddrInfo, DestDetail, DestPart, DestReport, DestRow } from '../lib/types'
 import { Button, CopyButton, Loading, Notice, SearchBox, Segmented, Select } from '../ui/core'
+import { useOverlay } from '../ui/overlay'
 import { Pager, usePages } from '../ui/pager'
 import { RuMark } from './XrayRussian'
 
 export type DestKind = 'site' | 'ip' | 'net'
+
+const SORTS = ['conns', 'users', 'last', 'name'] as const
+type Sort = (typeof SORTS)[number]
 
 const NAMES: [string, string, string] = ['поддомен', 'поддомена', 'поддоменов']
 const ADDRS: [string, string, string] = ['адрес', 'адреса', 'адресов']
@@ -67,7 +72,7 @@ export function Dests({
   onIP: (ip: string) => void
 }) {
   const [text, setText] = useState('')
-  const [sort, setSort] = useState('conns')
+  const [sort, setSort] = useKept('sort.dests', SORTS, 'conns')
   const [open, setOpen] = useState('')
   // the address looked up last stays marked: easy to find on the way back
   const [looked, setLooked] = useState('')
@@ -112,7 +117,7 @@ export function Dests({
           onChange={setText}
           placeholder={kind === 'site' ? 'Имя сайта или поддомена' : kind === 'ip' ? 'Адрес, владелец, AS или страна' : 'Владелец, AS или адрес'}
         />
-        <Select value={sort} onChange={(e) => setSort(e.target.value)} aria-label="Порядок">
+        <Select value={sort} onChange={(e) => setSort(e.target.value as Sort)} aria-label="Порядок">
           <option value="conns">По подключениям</option>
           <option value="users">По числу клиентов</option>
           <option value="last">Сначала новые</option>
@@ -183,7 +188,7 @@ export function Dests({
                     {relTime(d.last)}
                   </span>
                 </div>
-                {open === d.key && <Detail d={d} kind={kind} filter={filter} nodeName={nodeName} onUser={onUser} onHost={onHost} onIP={onIP} />}
+                {open === d.key && <Detail d={d} kind={kind} filter={filter} nodeName={nodeName} onUser={onUser} onHost={onHost} onIP={onIP} onSkip={() => void res.reload()} />}
               </Fragment>
             ))}
           </div>
@@ -213,6 +218,30 @@ function Address({ ip, looked, onLook }: { ip: string; looked: boolean; onLook: 
       </b>
       <CopyButton text={ip} label="Скопировать адрес" />
     </span>
+  )
+}
+
+/** A Russian address whose network the admin does not mind. */
+function SkipNet({ d, onDone }: { d: DestRow; onDone: () => void }) {
+  const { toast } = useOverlay()
+  const [busy, setBusy] = useState(false)
+  if (!d.asn || (d.ru !== 'as' && d.ru !== 'geo')) return null
+  const skip = async () => {
+    setBusy(true)
+    try {
+      await setRussian({ add: `AS${d.asn}${d.org ? ` # ${d.org.replaceAll('#', '')}` : ''}` })
+      toast(`AS${d.asn} больше не считается российской. Вернуть можно в настройках фильтра «Россия»`)
+      onDone()
+    } catch (e) {
+      toast(errorText(e), 'error')
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <Button size="sm" variant="ghost" busy={busy} icon={<IconFlagOff size={15} />} onClick={skip} title="Фильтр «Россия» перестанет срабатывать на адреса этой сети">
+      Не считать AS{d.asn} российской
+    </Button>
   )
 }
 
@@ -282,7 +311,9 @@ function Detail({
   onUser,
   onHost,
   onIP,
+  onSkip,
 }: {
+  onSkip: () => void
   d: DestRow
   kind: DestKind
   filter: string
@@ -332,13 +363,14 @@ function Detail({
           <Who title={count(d.users, USERS)} rows={x.userList} more={x.moreUsers} total={d.conns} onUser={onUser} onIP={onIP} />
         </div>
       )}
-      {kind !== 'net' && (
-        <div>
+      <div className="row-flex">
+        {kind !== 'net' && (
           <Button size="sm" variant="ghost" icon={<IconFilter size={15} />} onClick={() => onHost(d.key)}>
             Отфильтровать всю страницу
           </Button>
-        </div>
-      )}
+        )}
+        <SkipNet d={d} onDone={onSkip} />
+      </div>
     </div>
   )
 }

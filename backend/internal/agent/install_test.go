@@ -257,7 +257,7 @@ func TestInstallRemnanode(t *testing.T) {
 	if !strings.Contains(read(t, "opt/remnanode/nginx/privkey.key"), "PRIVATE KEY") || read(t, "var/lib/remnanode/xray") == "" {
 		t.Error("key or core missing")
 	}
-	if !strings.Contains(read(t, "etc/logrotate.d/remnanode"), "rotate 7") {
+	if !strings.Contains(read(t, "etc/logrotate.d/remnanode"), "maxage 7\n") {
 		t.Error("logrotate")
 	}
 	if read(t, "opt/remnanode/site/index.html") != "<h1>hi</h1>" || read(t, "opt/remnanode/site/robots.txt") == "" {

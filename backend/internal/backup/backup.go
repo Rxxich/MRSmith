@@ -32,7 +32,8 @@ import (
 
 // Telegram delivers archives to the admins.
 type Telegram interface {
-	SendFile(ctx context.Context, path, name, caption string) error
+	// SendFile sends to every admin, or only to chats; left did not get it.
+	SendFile(ctx context.Context, path, name, caption string, chats []int64) (left []int64, err error)
 	Send(ctx context.Context, html string) error
 }
 
@@ -77,17 +78,43 @@ type meta struct {
 	Auto []string `json:"auto,omitempty"`
 	// Lock is the password of the servers' part; nil: they are left out.
 	Lock *lock `json:"lock,omitempty"`
+	// Unsent is the last archive while it is on its way to Telegram.
+	Unsent *Unsent `json:"unsent,omitempty"`
+}
+
+// Unsent is an archive Telegram has not taken.
+type Unsent struct {
+	File  string `json:"file"`
+	Error string `json:"error,omitempty"` // "": the first try is not over
+	Tries int    `json:"tries"`
+	// NextAt is the next try; zero: there will be none, the file is too big.
+	NextAt time.Time `json:"nextAt,omitzero"`
+	// Chats are those still without it; nil is all.
+	Chats []int64 `json:"chats,omitempty"`
+}
+
+// FastTries is how many times the panel tries within the first hour. After
+// them it tries every six hours.
+const FastTries = 7
+
+func sendPause(tries int) time.Duration {
+	switch {
+	case tries <= 1:
+		return 5 * time.Minute
+	case tries < FastTries:
+		return 10 * time.Minute
+	}
+	return 6 * time.Hour
 }
 
 // Job is a running or finished operation on archives.
 type Job struct {
-	Op         string         `json:"op"` // create | restore
+	Op         string         `json:"op"` // create | restore | send
 	Kind       string         `json:"kind,omitempty"`
 	Name       string         `json:"name,omitempty"`
 	StartedAt  time.Time      `json:"startedAt"`
 	FinishedAt time.Time      `json:"finishedAt,omitzero"`
 	Error      string         `json:"error,omitempty"`
-	Warning    string         `json:"warning,omitempty"`
 	Restore    *RestoreResult `json:"restore,omitempty"`
 }
 
@@ -112,6 +139,7 @@ type Status struct {
 	LastAutoAt time.Time `json:"lastAutoAt,omitzero"`
 	NextAutoAt time.Time `json:"nextAutoAt,omitzero"`
 	LastError  string    `json:"lastError,omitempty"`
+	Unsent     *Unsent   `json:"unsent,omitempty"`
 	Job        *Job      `json:"job"`
 	Last       *Job      `json:"last"`
 	Files      []File    `json:"files"`
@@ -268,6 +296,9 @@ func (s *Service) SetSettings(in Settings, linkBase string) error {
 			m.LastError, m.LastTryAt = "", time.Time{}
 		}
 		m.Settings = in
+		if !in.Telegram {
+			m.Unsent = nil
+		}
 		if b := cleanBase(linkBase); b != "" {
 			m.LinkBase = b
 		}
@@ -304,6 +335,11 @@ func (s *Service) Status() Status {
 		st.Problem = err.Error()
 	} else {
 		st.Ready = true
+	}
+	if m.Unsent != nil && m.Unsent.Error != "" && s.tg != nil {
+		u := *m.Unsent
+		u.Chats = nil
+		st.Unsent = &u
 	}
 	if m.Lock != nil {
 		st.Locked = m.Lock.SetAt
@@ -404,12 +440,15 @@ func (s *Service) start(j *Job, fn func(out *Job) error) error {
 		if out.Name != "" {
 			j.Name = out.Name
 		}
-		j.Warning, j.Restore = out.Warning, out.Restore
+		j.Restore = out.Restore
 		j.FinishedAt = s.now().UTC()
 		if err != nil {
 			j.Error = err.Error()
 		}
-		s.last, s.job = j, nil
+		s.job = nil
+		if j.Op != "send" { // its outcome is in Unsent
+			s.last = j
+		}
 	}()
 	return nil
 }
@@ -463,13 +502,7 @@ func (s *Service) runCreate(j *Job, kind, linkBase string) error {
 	}
 	j.Name = name
 	if m := s.meta(); m.Telegram && s.tg != nil {
-		if werr := s.sendTelegram(name, man); werr != nil {
-			j.Warning = "Бэкап создан, но в Telegram не отправлен: " + werr.Error()
-			s.log.Warn("backup to telegram", "file", name, "err", werr)
-			if kind == KindAuto {
-				s.updateMeta(func(m *meta) { m.LastError = j.Warning })
-			}
-		}
+		s.deliver(Unsent{File: name}, man)
 	}
 	return nil
 }
@@ -559,7 +592,12 @@ func (s *Service) Delete(name string) error {
 	if err := os.Remove(p); err != nil {
 		return apperr.Bad("не удалось удалить файл: %v", err)
 	}
-	s.updateMeta(func(m *meta) { m.Auto = slices.DeleteFunc(m.Auto, func(n string) bool { return n == name }) })
+	s.updateMeta(func(m *meta) {
+		m.Auto = slices.DeleteFunc(m.Auto, func(n string) bool { return n == name })
+		if m.Unsent != nil && m.Unsent.File == name {
+			m.Unsent = nil
+		}
+	})
 	return nil
 }
 
@@ -618,6 +656,7 @@ func (s *Service) Save(name string, r io.Reader, limit int64) (*File, error) {
 
 // Run makes automatic archives on schedule until ctx ends.
 func (s *Service) Run(ctx context.Context) {
+	s.adoptUnsent()
 	t := time.NewTicker(time.Minute)
 	defer t.Stop()
 	for {
@@ -633,32 +672,120 @@ func (s *Service) Run(ctx context.Context) {
 func (s *Service) tick() {
 	m := s.meta()
 	now := s.now()
-	if m.EveryHours <= 0 || now.Before(nextAuto(m, now)) {
+	if m.EveryHours > 0 && !now.Before(nextAuto(m, now)) {
+		_ = s.start(&Job{Op: "create", Kind: KindAuto}, func(j *Job) error { return s.runCreate(j, KindAuto, "") })
 		return
 	}
-	_ = s.start(&Job{Op: "create", Kind: KindAuto}, func(j *Job) error { return s.runCreate(j, KindAuto, "") })
+	if u := m.Unsent; u != nil && !u.NextAt.IsZero() && !now.Before(u.NextAt) {
+		_ = s.Resend()
+	}
 }
 
 // ---- telegram --------------------------------------------------------------
 
-func (s *Service) sendTelegram(name string, man *Manifest) error {
+// sentLater is how 1.2.0 noted an automatic archive that was not sent.
+const sentLater = "Бэкап создан, но в Telegram не отправлен: "
+
+// adoptUnsent takes such an archive over, so that it still goes out.
+func (s *Service) adoptUnsent() {
+	m := s.meta()
+	why, ok := strings.CutPrefix(m.LastError, sentLater)
+	if !ok {
+		return
+	}
+	s.updateMeta(func(m *meta) {
+		m.LastError = ""
+		if n := len(m.Auto); n > 0 && m.Telegram && m.Unsent == nil {
+			m.Unsent = &Unsent{File: m.Auto[n-1], Error: why, Tries: 1, NextAt: s.now().UTC()}
+		}
+	})
+}
+
+// Resend tries the archive Telegram has not taken once more.
+func (s *Service) Resend() error {
+	m := s.meta()
+	if m.Unsent == nil {
+		return apperr.NotFound("неотправленных бэкапов нет")
+	}
+	if s.tg == nil {
+		return apperr.Bad("Telegram не настроен: задайте TELEGRAM_TOKEN и ADMIN_ID в .env и перезапустите панель")
+	}
+	u := *m.Unsent
+	p, err := s.path(u.File)
+	var man *Manifest
+	if err == nil {
+		man, err = readManifest(p)
+	}
+	if err != nil { // removed by hand: nothing to send
+		s.updateMeta(func(m *meta) { m.Unsent = nil })
+		return errNotFound
+	}
+	return s.start(&Job{Op: "send", Name: u.File}, func(*Job) error {
+		s.deliver(u, man)
+		return nil
+	})
+}
+
+// DropUnsent gives up on sending: the archive stays on the server only.
+func (s *Service) DropUnsent() error {
+	s.mu.Lock()
+	busy := s.job != nil
+	s.mu.Unlock()
+	if busy {
+		return errBusy
+	}
+	s.updateMeta(func(m *meta) { m.Unsent = nil })
+	return nil
+}
+
+// deliver sends an archive and notes when to try again. A newer archive
+// takes the place of an older one that did not go out.
+func (s *Service) deliver(u Unsent, man *Manifest) {
+	// Written down first: a restart in the middle must not lose it.
+	u.NextAt = s.now().Add(sendPause(1)).UTC()
+	s.updateMeta(func(m *meta) { c := u; m.Unsent = &c })
+	left, err := s.sendTelegram(u.File, man, u.Chats)
+	if err == nil {
+		s.updateMeta(func(m *meta) { m.Unsent = nil })
+		return
+	}
+	if s.bg.Err() != nil {
+		return
+	}
+	s.log.Warn("backup to telegram", "file", u.File, "err", err)
+	u.Tries++
+	u.Error, u.Chats, u.NextAt = err.Error(), left, time.Time{}
+	if !errors.Is(err, errTooBig) {
+		wait := sendPause(u.Tries)
+		var busy interface{ RetryAfter() time.Duration }
+		if errors.As(err, &busy) {
+			wait = max(wait, busy.RetryAfter())
+		}
+		u.NextAt = s.now().Add(wait).UTC()
+	}
+	s.updateMeta(func(m *meta) { m.Unsent = &u })
+}
+
+var errTooBig = errors.New("файл слишком большой")
+
+func (s *Service) sendTelegram(name string, man *Manifest, chats []int64) ([]int64, error) {
 	ctx, cancel := context.WithTimeout(s.bg, 20*time.Minute)
 	defer cancel()
 	p := filepath.Join(s.opt.Dir, name)
 	info, err := os.Stat(p)
 	if err != nil {
-		return err
+		return chats, err
 	}
 	what := summary(man)
 	if info.Size() > s.opt.TelegramMax {
 		msg := fmt.Sprintf("<b>Бэкап MRSmith</b>\n%s\n\nФайл %s весит %s, а Telegram принимает от ботов файлы до %s: он есть только в папке backup на сервере.",
 			html.EscapeString(what), html.EscapeString(name), sizeText(info.Size()), sizeText(s.opt.TelegramMax))
 		if err := s.tg.Send(ctx, msg); err != nil {
-			return err
+			return chats, err
 		}
-		return fmt.Errorf("файл больше %s, отправлено только сообщение", sizeText(s.opt.TelegramMax))
+		return nil, fmt.Errorf("%w: Telegram принимает от ботов до %s, отправлено только сообщение", errTooBig, sizeText(s.opt.TelegramMax))
 	}
-	return s.tg.SendFile(ctx, p, name, "<b>Бэкап MRSmith</b>\n"+html.EscapeString(what))
+	return s.tg.SendFile(ctx, p, name, "<b>Бэкап MRSmith</b>\n"+html.EscapeString(what), chats)
 }
 
 func summary(m *Manifest) string {

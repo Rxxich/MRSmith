@@ -102,6 +102,7 @@ function RuSettings({ open, onClose }: { open: boolean; onClose: () => void }) {
   const w = useRussian()
   const [on, setOn] = useState(true)
   const [text, setText] = useState<string>()
+  const [skip, setSkip] = useState('')
   const [own, setOwn] = useState(false)
   const [busy, setBusy] = useState(false)
   useEffect(() => {
@@ -109,9 +110,10 @@ function RuSettings({ open, onClose }: { open: boolean; onClose: () => void }) {
     setText(undefined)
     setOn(w?.on ?? true)
     api
-      .get<{ text: string; own: boolean }>('xray/russian/list')
+      .get<{ text: string; own: boolean; skip: string }>('xray/russian/list')
       .then((v) => {
         setText(v.text)
+        setSkip(v.skip)
         setOwn(v.own)
       })
       .catch((e) => toast(errorText(e), 'error'))
@@ -120,7 +122,7 @@ function RuSettings({ open, onClose }: { open: boolean; onClose: () => void }) {
   const save = async (list: string) => {
     setBusy(true)
     try {
-      const v = await setRussian({ on, list })
+      const v = await setRussian({ on, list, skip })
       const skipped = v.skipped || []
       toast(`Сохранено, ${count(v.domains, DOMAINS)}${skipped.length > 0 ? `. Пропущено: ${skipped.join(', ')}` : ''}`)
       onClose()
@@ -163,6 +165,9 @@ function RuSettings({ open, onClose }: { open: boolean; onClose: () => void }) {
           />
           <Field label="Домены" hint="По одному в строке, вместе с поддоменами. Можно вставить кусок конфига Xray: domain:ru. Строки geosite: пропускаются">
             {(id) => <Textarea id={id} className="textarea mono" rows={12} value={text} spellCheck={false} onChange={(e) => setText(e.target.value)} />}
+          </Field>
+          <Field label="Не считать российскими сети (AS)" hint="По одной в строке, после # можно подписать: AS13238 # Яндекс. Подключения к их IP-адресам не подсвечиваются и не попадают в предупреждения. На домены из списка выше это не влияет">
+            {(id) => <Textarea id={id} className="textarea mono" rows={4} value={skip} placeholder="AS13238 # Яндекс" spellCheck={false} onChange={(e) => setSkip(e.target.value)} />}
           </Field>
           {w && !w.owners ? (
             <Notice tone="warn">Подключения сразу по IP не распознаются: для этого включите сведения об IP-адресах в настройках.</Notice>

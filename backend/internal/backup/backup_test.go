@@ -4,6 +4,8 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -28,16 +30,23 @@ type fakeTG struct {
 	mu    sync.Mutex
 	files []string
 	texts []string
+	chats [][]int64 // whom each file was for
+	fail  error     // what the next files end with
+	left  []int64
 }
 
-func (f *fakeTG) SendFile(_ context.Context, path, name, caption string) error {
+func (f *fakeTG) SendFile(_ context.Context, path, name, caption string, chats []int64) ([]int64, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if _, err := os.Stat(path); err != nil {
-		return err
+		return chats, err
 	}
 	f.files = append(f.files, name+"|"+caption)
-	return nil
+	f.chats = append(f.chats, chats)
+	if f.fail != nil {
+		return f.left, f.fail
+	}
+	return nil, nil
 }
 
 func (f *fakeTG) Send(_ context.Context, html string) error {
@@ -389,11 +398,130 @@ func TestScheduleRotationAndTelegram(t *testing.T) {
 	if len(e.tg.texts) != 1 || !strings.Contains(e.tg.texts[0], "только в папке backup") {
 		t.Fatalf("big archive: %v", e.tg.texts)
 	}
-	if w := e.svc.Status().Last.Warning; !strings.Contains(w, "Telegram") {
-		t.Fatalf("warning %q", w)
+	if u := e.svc.Status().Unsent; u == nil || !u.NextAt.IsZero() || !strings.Contains(u.Error, "Telegram") {
+		t.Fatalf("big archive: %+v", u)
 	}
 	if err := e.svc.SetSettings(Settings{EveryHours: 5, Keep: 2}, ""); err == nil {
 		t.Fatal("odd interval accepted")
+	}
+}
+
+type busyErr struct{ after time.Duration }
+
+func (b busyErr) Error() string             { return "подождать" }
+func (b busyErr) RetryAfter() time.Duration { return b.after }
+
+// An archive Telegram did not take goes out again by itself: often within the
+// first hour, then every six hours, and only to those who lack it.
+func TestUnsentIsTriedAgain(t *testing.T) {
+	e := newEnv(t)
+	if err := e.svc.SetSettings(Settings{EveryHours: 72, Keep: 3, Telegram: true}, ""); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 11, 23, 3, 0, 0, 0, time.UTC)
+	start := now
+	e.svc.now = func() time.Time { return now }
+	e.tg.fail, e.tg.left = errors.New("нет связи"), []int64{7}
+	run := func() {
+		e.svc.tick()
+		e.svc.Wait()
+	}
+	run()
+	st := e.svc.Status()
+	if st.LastError != "" || st.Unsent == nil || st.Unsent.Tries != 1 || len(st.Files) != 1 {
+		t.Fatalf("after the first try: %+v", st)
+	}
+	name := st.Unsent.File
+	var at []time.Duration
+	for now.Before(start.Add(20 * time.Hour)) {
+		now = now.Add(time.Minute)
+		before := len(e.tg.files)
+		run()
+		if len(e.tg.files) > before {
+			at = append(at, now.Sub(start))
+		}
+	}
+	want := []time.Duration{5 * time.Minute, 15 * time.Minute, 25 * time.Minute, 35 * time.Minute, 45 * time.Minute, 55 * time.Minute,
+		55*time.Minute + 6*time.Hour, 55*time.Minute + 12*time.Hour, 55*time.Minute + 18*time.Hour}
+	if !slices.Equal(at, want) {
+		t.Fatalf("tried at %v", at)
+	}
+	for i, f := range e.tg.files {
+		if !strings.HasPrefix(f, name+"|") {
+			t.Fatalf("try %d sent %s, not %s", i, f, name)
+		}
+		if i > 0 && !slices.Equal(e.tg.chats[i], []int64{7}) {
+			t.Fatalf("try %d went to %v", i, e.tg.chats[i])
+		}
+	}
+	if n := len(e.svc.Status().Files); n != 1 {
+		t.Fatalf("%d archives for one backup", n)
+	}
+
+	// Telegram names a longer time: the panel waits for it.
+	e.tg.fail = fmt.Errorf("получатель: %w", busyErr{8 * time.Hour})
+	if err := e.svc.Resend(); err != nil {
+		t.Fatal(err)
+	}
+	e.svc.Wait()
+	if u := e.svc.Status().Unsent; !u.NextAt.Equal(now.Add(8 * time.Hour)) {
+		t.Fatalf("next %v, now %v", u.NextAt, now)
+	}
+
+	// A newer archive takes its place.
+	e.tg.left = nil
+	newer := e.create("")
+	if u := e.svc.Status().Unsent; u.File != newer || u.Tries != 1 {
+		t.Fatalf("after a newer one: %+v", u)
+	}
+	e.tg.fail = nil
+	if err := e.svc.Resend(); err != nil {
+		t.Fatal(err)
+	}
+	e.svc.Wait()
+	st = e.svc.Status()
+	if st.Unsent != nil || st.Last == nil || st.Last.Op != "create" {
+		t.Fatalf("after it went out: %+v %+v", st.Unsent, st.Last)
+	}
+	if err := e.svc.Resend(); err == nil {
+		t.Fatal("sent twice")
+	}
+}
+
+func TestUnsentEnds(t *testing.T) {
+	e := newEnv(t)
+	if err := e.svc.SetSettings(Settings{Keep: 3, Telegram: true}, ""); err != nil {
+		t.Fatal(err)
+	}
+	e.tg.fail = errors.New("нет связи")
+	name := e.create("")
+	if err := e.svc.Delete(name); err != nil {
+		t.Fatal(err)
+	}
+	if u := e.svc.Status().Unsent; u != nil {
+		t.Fatalf("a deleted file is still to be sent: %+v", u)
+	}
+	name = e.create("")
+	os.Remove(filepath.Join(e.dir, name))
+	if err := e.svc.Resend(); err == nil || e.svc.Status().Unsent != nil {
+		t.Fatalf("a file that is gone: %v", err)
+	}
+	e.create("")
+	if err := e.svc.DropUnsent(); err != nil || e.svc.Status().Unsent != nil {
+		t.Fatalf("given up: %v", err)
+	}
+	e.create("")
+	if err := e.svc.SetSettings(Settings{Keep: 3}, ""); err != nil || e.svc.Status().Unsent != nil {
+		t.Fatalf("Telegram switched off: %v", err)
+	}
+	// 1.2.0 left only a line of text about it.
+	e.svc.updateMeta(func(m *meta) {
+		m.Telegram, m.Auto, m.LastError = true, []string{name}, sentLater+"Bad Request: too Many Requests: retry after 8"
+	})
+	e.svc.adoptUnsent()
+	st := e.svc.Status()
+	if st.LastError != "" || st.Unsent == nil || st.Unsent.File != name || st.Unsent.NextAt.IsZero() {
+		t.Fatalf("taken over: %+v", st)
 	}
 }
 

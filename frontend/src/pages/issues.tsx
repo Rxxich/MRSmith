@@ -106,6 +106,8 @@ export function words(it: AttentionItem): { icon: ReactNode; title: string; line
       return { icon: <IconCertificate {...ICON} />, title: `Сертификат ${it.name}`, line: `Не лёг на ${count(it.list?.length || 0, ['ноду', 'ноды', 'нод'])}` }
     case 'backup':
       return { icon: <IconBox {...ICON} />, title: 'Резервная копия не сделана', line: it.error || '' }
+    case 'backupsend':
+      return { icon: <IconBox {...ICON} />, title: 'Бэкап не ушёл в Telegram', line: `Копия есть на сервере.${again}` }
     case 'paneldisk':
       return { icon: <IconDatabase {...ICON} />, title: 'На диске панели мало места', line: `Свободно ${n} МБ` }
     case 'password':

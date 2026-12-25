@@ -3,6 +3,7 @@ package notify
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -156,10 +157,52 @@ func TestSendFileStreamsMultipart(t *testing.T) {
 	tg.base = srv.URL
 	path := t.TempDir() + "/b.zip"
 	os.WriteFile(path, []byte("PK archive"), 0o600)
-	if err := tg.SendFile(context.Background(), path, "mrsmith-1.zip", "<b>Бэкап</b>"); err != nil {
+	if _, err := tg.SendFile(context.Background(), path, "mrsmith-1.zip", "<b>Бэкап</b>", nil); err != nil {
 		t.Fatal(err)
 	}
 	if got.chat != "42" || got.caption != "<b>Бэкап</b>" || got.mode != "HTML" || got.name != "mrsmith-1.zip" || string(got.body) != "PK archive" || got.length <= 0 {
 		t.Fatalf("got %+v", got)
+	}
+}
+
+// For files the limit comes as a plain 400, the time is only in the text.
+func TestSendFileWaitsForTheLimit(t *testing.T) {
+	var mu sync.Mutex
+	calls := map[string]int{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseMultipartForm(1 << 20); err != nil {
+			t.Error(err)
+		}
+		chat := r.FormValue("chat_id")
+		mu.Lock()
+		calls[chat]++
+		n := calls[chat]
+		mu.Unlock()
+		switch {
+		case chat == "1" && n == 1:
+			w.WriteHeader(400)
+			io.WriteString(w, `{"ok":false,"error_code":400,"description":"Bad Request: too Many Requests: retry after 1"}`)
+		case chat == "2":
+			w.WriteHeader(429)
+			io.WriteString(w, `{"ok":false,"error_code":429,"description":"Too Many Requests: retry after 900","parameters":{"retry_after":900}}`)
+		default:
+			io.WriteString(w, `{"ok":true}`)
+		}
+	}))
+	defer srv.Close()
+	tg := NewTelegram(token, []int64{1, 2, 3}, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	tg.base = srv.URL
+	path := t.TempDir() + "/b.zip"
+	os.WriteFile(path, []byte("PK"), 0o600)
+	left, err := tg.SendFile(context.Background(), path, "b.zip", "", nil)
+	var busy *Busy
+	if !errors.As(err, &busy) || busy.RetryAfter() != 15*time.Minute || len(left) != 1 || left[0] != 2 {
+		t.Fatalf("left %v, err %v", left, err)
+	}
+	if _, err := tg.SendFile(context.Background(), path, "b.zip", "", []int64{3}); err != nil {
+		t.Fatal(err)
+	}
+	if calls["1"] != 2 || calls["2"] != 1 || calls["3"] != 2 {
+		t.Fatalf("calls %v", calls)
 	}
 }

@@ -364,8 +364,10 @@ export function NodeCharts({
   }, [data, cpu, addrs, spent, onZoom])
 
   return (
-    <ChartGroup onZoom={pickStretch} clock={clock} marks={marks}>
-      {note || grid}
+    <>
+      <ChartGroup onZoom={pickStretch} clock={clock} covered={!!open} marks={marks}>
+        {note || grid}
+      </ChartGroup>
       <Modal
         open={!!open}
         onClose={() => setOpen(null)}
@@ -378,14 +380,16 @@ export function NodeCharts({
           </div>
         }
       >
-        {note}
-        {!note && open === 'cpu' && <CPUSheet c={c} />}
-        {!note && open === 'mem' && <MemSheet c={c} />}
-        {!note && open === 'disk' && <DiskSheet c={c} />}
-        {!note && open === 'net' && <NetSheet c={c} />}
-        {!note && open === 'conn' && <ConnSheet c={c} />}
+        <ChartGroup onZoom={pickStretch} clock={clock} marks={marks}>
+          {note}
+          {!note && open === 'cpu' && <CPUSheet c={c} />}
+          {!note && open === 'mem' && <MemSheet c={c} />}
+          {!note && open === 'disk' && <DiskSheet c={c} />}
+          {!note && open === 'net' && <NetSheet c={c} />}
+          {!note && open === 'conn' && <ConnSheet c={c} />}
+        </ChartGroup>
       </Modal>
-    </ChartGroup>
+    </>
   )
 }
 
@@ -466,7 +470,7 @@ function Bars({
             {it.note && <small>{it.note}</small>}
           </span>
           <span className="sheet-bar-track">
-            <i style={{ width: `${Math.min(100, it.of ? (it.value / it.of) * 100 : 0)}%` }} />
+            <i style={{ transform: `translateX(${Math.min(100, it.of ? (it.value / it.of) * 100 : 0) - 100}%)` }} />
           </span>
           <b>{format(it.value, it.of)}</b>
         </div>
