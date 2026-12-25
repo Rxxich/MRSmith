@@ -317,6 +317,7 @@ type mapEvent struct {
 type mapBuilder struct {
 	pl       *placer
 	points   map[string]*mapPoint
+	spots    map[[2]string]*mapPoint // the point of a kind and an address
 	recent   []mapEvent
 	totals   map[string]int
 	unplaced map[string]bool
@@ -334,20 +335,10 @@ func (b *mapBuilder) add(kind, node, ip, label string, n int, at time.Time, user
 		b.unplaced[ip] = true
 		return nil
 	}
-	key := fmt.Sprintf("%s|%.1f|%.1f", kind, p.Lat, p.Lon)
-	if p.City != "" {
-		// two databases put the middle of a city a little differently; the
-		// cell keeps apart towns of one name in one country
-		key = fmt.Sprintf("%s|%s|%s|%.0f|%.0f", kind, p.Country, p.City, p.Lat/3, p.Lon/3)
-	}
-	pt := b.points[key]
+	pt := b.spots[[2]string{kind, ip}]
 	if pt == nil {
-		pt = &mapPoint{Kind: kind, Lat: p.Lat, Lon: p.Lon, Place: placeText(p), Exact: p.Exact,
-			ipCount: map[string]int{}, users: map[string]bool{}, labels: map[string]int{}, nodes: map[string]int{}}
-		b.points[key] = pt
-	}
-	if p.Lat < pt.Lat || p.Lat == pt.Lat && p.Lon < pt.Lon {
-		pt.Lat, pt.Lon = p.Lat, p.Lon // the same spot whatever came first
+		pt = b.point(kind, p)
+		b.spots[[2]string{kind, ip}] = pt
 	}
 	pt.N += n
 	pt.nodes[node] += n
@@ -363,6 +354,26 @@ func (b *mapBuilder) add(kind, node, ip, label string, n int, at time.Time, user
 	}
 	b.totals[kind] += n
 	return p
+}
+
+// point finds the point of a place or makes it.
+func (b *mapBuilder) point(kind string, p *ipinfo.Place) *mapPoint {
+	key := fmt.Sprintf("%s|%.1f|%.1f", kind, p.Lat, p.Lon)
+	if p.City != "" {
+		// two databases put the middle of a city a little differently; the
+		// cell keeps apart towns of one name in one country
+		key = fmt.Sprintf("%s|%s|%s|%.0f|%.0f", kind, p.Country, p.City, p.Lat/3, p.Lon/3)
+	}
+	pt := b.points[key]
+	if pt == nil {
+		pt = &mapPoint{Kind: kind, Lat: p.Lat, Lon: p.Lon, Place: placeText(p), Exact: p.Exact,
+			ipCount: map[string]int{}, users: map[string]bool{}, labels: map[string]int{}, nodes: map[string]int{}}
+		b.points[key] = pt
+	}
+	if p.Lat < pt.Lat || p.Lat == pt.Lat && p.Lon < pt.Lon {
+		pt.Lat, pt.Lon = p.Lat, p.Lon // the same spot whatever came first
+	}
+	return pt
 }
 
 func (b *mapBuilder) event(kind, node, ip, label string, at time.Time, p *ipinfo.Place) {
@@ -424,7 +435,7 @@ func (s *Server) handleMap(w http.ResponseWriter, r *http.Request) error {
 		from = now.Add(-active)
 	}
 	outFor := min(active, outLive)
-	b := &mapBuilder{pl: s.newPlacer(), points: map[string]*mapPoint{}, totals: map[string]int{}, unplaced: map[string]bool{}, now: now, window: active, without: without}
+	b := &mapBuilder{pl: s.newPlacer(), points: map[string]*mapPoint{}, spots: map[[2]string]*mapPoint{}, totals: map[string]int{}, unplaced: map[string]bool{}, now: now, window: active, without: without}
 
 	views, err := s.nodeViews(node)
 	if err != nil {
@@ -491,13 +502,8 @@ func (s *Server) handleMap(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	if !hist {
-		err = s.tm.EachXrayConn(from, now, node, func(n string, at time.Time, c nodeproto.XrayConn, reject bool) {
-			if !reject && !at.Before(from) {
-				if at.After(now) {
-					at = now
-				}
-				b.add(kindClient, n, c.IP, "", c.N, at, c.User)
-			}
+		err = s.tm.EachClient(from, now, node, func(c telemetry.ClientSum) {
+			b.add(kindClient, c.Node, c.IP, "", c.N, c.Last, c.User)
 		})
 		if err != nil {
 			return err

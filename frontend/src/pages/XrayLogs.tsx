@@ -189,12 +189,12 @@ export function XrayLogs() {
           {r.timeline.length > 0 && (
             <section className="panel">
               <LineChart
-                title={`${blocked ? 'Заблокированные подключения' : 'Подключения'}${ru ? ' в Россию' : ''} за 5 минут`}
+                title={`${blocked ? 'Заблокированные подключения' : 'Подключения'}${ru ? ' в Россию' : ''} за ${r.step > 300 ? 'час' : '5 минут'}`}
                 times={r.timeline.map((p) => new Date(p.at).getTime())}
                 series={[{ name: 'Подключения', values: r.timeline.map((p) => p.conns) }]}
                 from={Date.now() - RANGE_MS[range]}
                 to={Date.now()}
-                step={300}
+                step={r.step}
                 format={(v) => fmtNum(Math.round(v))}
                 axisFormat={fmtCompact}
                 integer

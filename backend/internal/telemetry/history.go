@@ -3,7 +3,6 @@ package telemetry
 import (
 	"bytes"
 	"encoding/json"
-	"strconv"
 	"strings"
 	"time"
 
@@ -254,18 +253,16 @@ func backfillHistory(tx *bolt.Tx) error {
 	rd.noDests = true
 	return tx.Bucket(bXray).ForEachBucket(func(name []byte) error {
 		return tx.Bucket(bXray).Bucket(name).ForEach(func(k, v []byte) error {
-			ts, node, ok := strings.Cut(string(k), "|")
-			sec, err := strconv.ParseInt(ts, 10, 64)
-			if !ok || err != nil {
+			from, node, ok := winKey(k)
+			if !ok {
 				return nil
 			}
 			w, err := rd.read(v)
 			if err != nil {
 				return nil
 			}
-			from := time.Unix(sec, 0).UTC()
 			for _, c := range w.conns {
-				at := nodeproto.LastIn(from, c.s, from.Add(windowLen))
+				at := nodeproto.LastIn(from, c.s, from.Add(lengthOf(v)))
 				if err := histAdd(tx, at, node, HistClient, rd.ips.list[c.ip], rd.users.list[c.user], c.n); err != nil {
 					return err
 				}

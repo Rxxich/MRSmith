@@ -3,6 +3,7 @@ package telemetry
 import (
 	"cmp"
 	_ "embed"
+	"math"
 	"regexp"
 	"slices"
 	"strings"
@@ -125,10 +126,16 @@ type RuReport struct {
 	Top   []RuRow   `json:"top"`
 }
 
-type ruHit struct {
-	user, name, why string
-	n               int
-}
+// ruHit: connections of one user to one Russian site in one window, in the
+// numbers of ruNames.
+type ruHit struct{ user, name, why, n int32 }
+
+// ruNames are the words of the hits: a busy node has thousands in a window.
+type ruNames struct{ users, names, whys words }
+
+func newRuNames() *ruNames { return &ruNames{newWords(), newWords(), newWords()} }
+
+func (n *ruNames) size() int { return len(n.users.list) + len(n.names.list) }
 
 // ruMem remembers what was found in each stored window: reading a day of them
 // again for every question is slow. A window a node sends again is forgotten.
@@ -136,6 +143,8 @@ type ruMem struct {
 	mu      sync.Mutex
 	version string
 	wins    map[string][]ruHit
+	words   *ruNames
+	full    int // so many words are gone through for those out of use
 }
 
 func (m *ruMem) forget(keys []string) {
@@ -146,29 +155,79 @@ func (m *ruMem) forget(keys []string) {
 	}
 }
 
-func ruHits(r *winReader, w *winData, why *known[string], blocked *known[bool]) []ruHit {
-	var out []ruHit
-	for i := range w.dests {
-		d := &w.dests[i]
-		reason := why.of(d.host)
-		if reason == "" || blocked.of(d.out) {
-			continue
-		}
-		name := r.hosts.list[d.host]
-		if !isAddr(name) {
-			name = SiteOf(name)
-		}
-		out = append(out, ruHit{user: r.users.list[d.user], name: name, why: reason, n: d.n})
+// tidy drops the words no window has any more.
+func (m *ruMem) tidy() {
+	if m.words.size() <= m.full {
+		return
 	}
-	return out
+	was := m.words
+	m.words = newRuNames()
+	again := func(id int32, from, to *words) int32 { return to.id([]byte(from.list[id])) }
+	for _, hits := range m.wins {
+		for i := range hits {
+			h := &hits[i]
+			h.user, h.name, h.why = again(h.user, &was.users, &m.words.users), again(h.name, &was.names, &m.words.names), again(h.why, &was.whys, &m.words.whys)
+		}
+	}
+	m.full = max(20_000, 2*m.words.size())
+}
+
+type ruName struct{ name, why int32 }
+
+// ruReader finds the Russian ones in the windows of one reader.
+type ruReader struct {
+	*winReader
+	names   *ruNames
+	site    known[ruName] // 0: not Russian
+	blocked known[bool]
+	at      map[int32]int
+}
+
+func (n *ruNames) reader(why func(string) string) *ruReader {
+	r := newWinReader()
+	return &ruReader{winReader: r, names: n, at: map[int32]int{}, blocked: known[bool]{n: &r.outs, ask: Blocked}, site: known[ruName]{n: &r.hosts, ask: func(host string) ruName {
+		reason := why(host)
+		if reason == "" {
+			return ruName{}
+		}
+		if !isAddr(host) {
+			host = SiteOf(host)
+		}
+		return ruName{n.names.id([]byte(host)), n.whys.id([]byte(reason))}
+	}}}
+}
+
+func (r *ruReader) hits(w *winData) []ruHit {
+	var out []ruHit
+	for _, g := range w.groups {
+		clear(r.at)
+		user := int32(0)
+		for _, d := range g.dests {
+			site := r.site.of(d.host)
+			if site.why == 0 || r.blocked.of(d.out) {
+				continue
+			}
+			if i, ok := r.at[site.name]; ok {
+				out[i].n = int32(min(int64(out[i].n)+int64(d.n), math.MaxInt32))
+				continue
+			}
+			if user == 0 {
+				user = r.names.users.id([]byte(r.users.list[g.user]))
+			}
+			r.at[site.name] = len(out)
+			out = append(out, ruHit{user: user, name: site.name, why: site.why, n: d.n})
+		}
+	}
+	return slices.Clip(slices.Clone(out))
 }
 
 // Russian reports the news about connections to Russian addresses.
 func (s *Store) Russian(q RuQuery) (*RuReport, error) {
-	s.ru.mu.Lock()
-	defer s.ru.mu.Unlock()
-	if s.ru.wins == nil || s.ru.version != q.Version {
-		s.ru.wins, s.ru.version = map[string][]ruHit{}, q.Version
+	m := &s.ru
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.wins == nil || m.version != q.Version {
+		m.wins, m.version, m.words, m.full = map[string][]ruHit{}, q.Version, newRuNames(), 20_000
 	}
 	type win struct {
 		node string
@@ -177,19 +236,18 @@ func (s *Store) Russian(q RuQuery) (*RuReport, error) {
 	}
 	var wins []win
 	have := map[string][]ruHit{}
-	old := map[string]bool{}
-	r := newWinReader()
-	why, blocked := known[string]{n: &r.hosts, ask: q.Why}, known[bool]{n: &r.outs, ask: Blocked}
+	var old numbers
+	r := m.words.reader(q.Why)
 	err := s.db.View(func(tx *bolt.Tx) error {
 		return eachWindow(tx, q.From, q.To, "", func(k, v []byte, node string, start time.Time) error {
-			key, end := string(k), start.Add(windowLen)
-			hits, ok := s.ru.wins[key]
+			key, end := string(k), start.Add(lengthOf(v))
+			hits, ok := m.wins[key]
 			if !ok {
 				w, err := r.read(v)
 				if err != nil {
 					return nil
 				}
-				hits = ruHits(r, w, &why, &blocked)
+				hits = r.hits(w)
 			}
 			have[key] = hits
 			if len(hits) == 0 {
@@ -197,7 +255,7 @@ func (s *Store) Russian(q RuQuery) (*RuReport, error) {
 			}
 			if !end.After(q.Seen) {
 				for _, h := range hits {
-					old[h.name] = true
+					old.add(h.name)
 				}
 				return nil
 			}
@@ -208,40 +266,49 @@ func (s *Store) Russian(q RuQuery) (*RuReport, error) {
 	if err != nil {
 		return nil, err
 	}
-	s.ru.wins = have // windows out of the period are forgotten
+	m.wins = have // windows out of the period are forgotten
 
 	rep := &RuReport{Nodes: []string{}, Top: []RuRow{}}
-	users, nodes, rows := map[string]bool{}, map[string]bool{}, map[string]*RuRow{}
+	var users numbers
+	nodes, rows := map[string]bool{}, make([]*RuRow, len(m.words.names.list))
+	for id := range old.all() {
+		rows[id] = &RuRow{} // seen: no news
+	}
 	for _, w := range wins {
 		for _, h := range w.hits {
-			if old[h.name] {
-				continue
-			}
 			r := rows[h.name]
 			if r == nil {
-				r = &RuRow{Name: h.name, Why: h.why}
-				if title, err := idna.ToUnicode(h.name); err == nil && title != h.name {
+				name := m.words.names.list[h.name]
+				r = &RuRow{Name: name, Why: m.words.whys.list[h.why]}
+				if title, err := idna.ToUnicode(name); err == nil && title != name {
 					r.Title = title
 				}
 				rows[h.name] = r
-				if isAddr(h.name) {
+				if isAddr(name) {
 					rep.IPs++
 				} else {
 					rep.Sites++
 				}
 			}
-			r.Conns += h.n
-			rep.Conns += h.n
-			users[h.user], nodes[w.node] = true, true
+			if r.Name == "" {
+				continue
+			}
+			r.Conns += int(h.n)
+			rep.Conns += int(h.n)
+			users.add(h.user)
+			nodes[w.node] = true
 			if w.end.After(rep.Last) {
 				rep.Last = w.end
 			}
 		}
 	}
 	for _, r := range rows {
-		rep.Top = append(rep.Top, *r)
+		if r != nil && r.Name != "" {
+			rep.Top = append(rep.Top, *r)
+		}
 	}
 	slices.SortFunc(rep.Top, func(a, b RuRow) int { return cmp.Or(b.Conns-a.Conns, cmp.Compare(a.Name, b.Name)) })
-	rep.Top, rep.Users, rep.Nodes = first(rep.Top, 8), len(users), keys(nodes)
+	rep.Top, rep.Users, rep.Nodes = first(rep.Top, 8), users.n, keys(nodes)
+	m.tidy()
 	return rep, nil
 }

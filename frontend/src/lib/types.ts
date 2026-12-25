@@ -1381,6 +1381,8 @@ export interface XrayReport {
   rejectIps: number
   dropped: number
   timeline: { at: string; conns: number; users: number }[]
+  /** Seconds per timeline point. */
+  step: number
 }
 
 export interface LogLine {

@@ -280,6 +280,16 @@ func serve() error {
 		} else if n > 0 {
 			log.Info("старые логи Xray сжаты", "count", n)
 		}
+		for wait := time.Minute; ; wait = time.Hour {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(wait):
+			}
+			if _, err := tm.Roll(ctx); err != nil && ctx.Err() == nil {
+				log.Warn("логи Xray не сложены по часам", "err", err)
+			}
+		}
 	}()
 	go func() {
 		t := time.NewTicker(6 * time.Hour)

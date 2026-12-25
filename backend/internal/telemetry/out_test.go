@@ -1,6 +1,7 @@
 package telemetry
 
 import (
+	"maps"
 	"testing"
 	"time"
 
@@ -53,9 +54,17 @@ func TestOut(t *testing.T) {
 		t.Fatalf("last seen: %v", last)
 	}
 	s.AddXray("nodeC", []nodeproto.XrayWindow{{From: w.From, Conns: []nodeproto.XrayConn{{User: "1", IP: "5.5.5.5", N: 2, S: 30}, {User: "1", IP: "4.4.4.4", N: 2}}}})
-	s.EachXrayConn(n.Add(-15*time.Minute), n, "nodeC", func(_ string, at time.Time, c nodeproto.XrayConn, _ bool) { last[c.IP] = n.Sub(at) })
+	sums := map[string]int{}
+	s.EachClient(n.Add(-15*time.Minute), n, "nodeC", func(c ClientSum) { last[c.IP], sums[c.Node+c.User+c.IP] = n.Sub(c.Last), c.N })
 	if last["5.5.5.5"] != 9*time.Minute+30*time.Second || last["4.4.4.4"] != 5*time.Minute {
 		t.Fatalf("clients last seen: %v", last)
+	}
+	// the next window: one sum for both; who left before the period is not in it
+	s.AddXray("nodeC", []nodeproto.XrayWindow{{From: w.From.Add(5 * time.Minute), Conns: []nodeproto.XrayConn{{User: "1", IP: "5.5.5.5", N: 3, S: 60}, {User: "2", IP: "5.5.5.5", N: 1, S: 60}}}})
+	clear(sums)
+	s.EachClient(n.Add(-9*time.Minute), n, "nodeC", func(c ClientSum) { last[c.IP], sums[c.Node+c.User+c.IP] = n.Sub(c.Last), c.N })
+	if want := map[string]int{"nodeC15.5.5.5": 3, "nodeC25.5.5.5": 1, "nodeC14.4.4.4": 2}; !maps.Equal(sums, want) || last["5.5.5.5"] != 4*time.Minute {
+		t.Fatalf("sums of clients: %v, last %v", sums, last)
 	}
 	if err := s.ForgetNode("nodeA"); err != nil {
 		t.Fatal(err)

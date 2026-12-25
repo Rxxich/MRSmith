@@ -69,7 +69,7 @@ func BenchmarkMapSources(b *testing.B) {
 						n++
 					}
 				})
-				_ = s.EachXrayConn(from, now, "", func(string, time.Time, nodeproto.XrayConn, bool) { n++ })
+				_ = s.EachClient(from, now, "", func(ClientSum) { n++ })
 			}
 		})
 	}

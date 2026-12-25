@@ -8,6 +8,7 @@ import (
 	"math"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/klauspost/compress/zstd"
 
@@ -17,9 +18,23 @@ import (
 // A window in the file is JSON (it starts with "{", all there was before
 // 1.2.0) or the byte winPacked, the length of the first part and two zstd
 // blocks: who connected, and where to. Every word stands once in a table and
-// the rows are columns of numbers. Thirty nodes make nine thousand windows a
-// day, and a question reads them all.
-const winPacked = 1
+// the rows are columns of numbers. Where to is told client by client: a busy
+// node has a thousand of them and twenty thousand rows in a window, and a
+// question about a day reads three hundred windows of each node.
+//
+// winHour is the same for an hour made of windows (roll.go).
+const (
+	winPacked = 2
+	winHour   = 3
+)
+
+// lengthOf says how long the stored window v covers.
+func lengthOf(v []byte) time.Duration {
+	if len(v) > 0 && v[0] == winHour {
+		return time.Hour
+	}
+	return windowLen
+}
 
 var (
 	errWindow = errors.New("журнал Xray не читается")
@@ -84,18 +99,64 @@ func packWindow(w *nodeproto.XrayWindow) []byte {
 	rows := conns(conns(nil, w.Conns), w.Rejects)
 	rows = binary.AppendUvarint(rows, uint64(max(w.Dropped, 0)))
 
-	// Rows of one client side by side: such columns pack better.
 	l := slices.Clone(w.Dests)
 	slices.SortFunc(l, func(a, b nodeproto.XrayDest) int {
 		return cmp.Or(cmp.Compare(a.User, b.User), cmp.Compare(a.IP, b.IP), cmp.Compare(a.Host, b.Host), a.Port-b.Port)
 	})
-	dests := binary.AppendUvarint(nil, uint64(len(l)))
-	dests = column(dests, l, func(d *nodeproto.XrayDest) uint64 { return users.id(d.User) })
-	dests = column(dests, l, func(d *nodeproto.XrayDest) uint64 { return ips.id(d.IP) })
-	dests = column(dests, l, func(d *nodeproto.XrayDest) uint64 { return hosts.id(d.Host) })
-	dests = column(dests, l, func(d *nodeproto.XrayDest) uint64 { return uint64(max(d.Port, 0)) })
-	dests = column(dests, l, func(d *nodeproto.XrayDest) uint64 { return outs.id(d.Out) })
-	dests = column(dests, l, func(d *nodeproto.XrayDest) uint64 { return uint64(max(d.N, 0)) })
+	names := make([]string, len(l))
+	for i := range l {
+		names[i] = l[i].Host
+	}
+	slices.Sort(names)
+	for _, n := range slices.Compact(names) {
+		hosts.id(n) // the numbers go up as the names do
+	}
+	// A port and an outbound: a window has few such pairs.
+	type way struct {
+		port int
+		out  string
+	}
+	ways := map[way]uint64{}
+	var wayList []way
+	wayID := func(d *nodeproto.XrayDest) uint64 {
+		k := way{max(d.Port, 0), d.Out}
+		n, ok := ways[k]
+		if !ok {
+			n = uint64(len(wayList))
+			ways[k], wayList = n, append(wayList, k)
+		}
+		return n
+	}
+	type group struct{ user, ip, n uint64 }
+	var groups []group
+	var places []byte
+	for i := range l {
+		if i == 0 || l[i].User != l[i-1].User || l[i].IP != l[i-1].IP {
+			groups = append(groups, group{user: users.id(l[i].User), ip: ips.id(l[i].IP)})
+		}
+		groups[len(groups)-1].n++
+	}
+	at := 0
+	for _, g := range groups {
+		was := uint64(0)
+		for i := range l[at : at+int(g.n)] {
+			id := hosts.id(l[at+i].Host)
+			places = binary.AppendUvarint(places, id-was) // how much further down the table
+			was = id
+		}
+		at += int(g.n)
+	}
+	places = column(places, l, wayID)
+	places = column(places, l, func(d *nodeproto.XrayDest) uint64 { return uint64(max(d.N, 0)) })
+
+	dests := binary.AppendUvarint(nil, uint64(len(wayList)))
+	dests = column(dests, wayList, func(w *way) uint64 { return uint64(w.port) })
+	dests = column(dests, wayList, func(w *way) uint64 { return outs.id(w.out) })
+	dests = binary.AppendUvarint(dests, uint64(len(groups)))
+	dests = column(dests, groups, func(g *group) uint64 { return g.user })
+	dests = column(dests, groups, func(g *group) uint64 { return g.ip })
+	dests = column(dests, groups, func(g *group) uint64 { return g.n })
+	dests = append(dests, places...)
 
 	enc := winEncoder()
 	head := enc.EncodeAll(append(ips.appendTo(users.appendTo(nil)), rows...), nil)
@@ -150,15 +211,18 @@ type winConn struct {
 	n, s     int
 }
 
-type winDest struct {
-	user, ip, host, out int32
-	port, n             int
+// winGroup is where one client went from one address.
+type winGroup struct {
+	user, ip int32
+	dests    []winDest
 }
+
+type winDest struct{ host, out, port, n int32 }
 
 // winData is a window as it is read; the next one takes its place.
 type winData struct {
 	conns, rejects []winConn
-	dests          []winDest
+	groups         []winGroup
 	dropped        int
 }
 
@@ -168,7 +232,8 @@ type winReader struct {
 	noDests                 bool // leave out where they went
 	win                     winData
 	raw                     []byte
-	tabs                    [4][]int32
+	rows                    []winDest // of all the groups of the window
+	tabs                    [6][]int32
 }
 
 func newWinReader() *winReader {
@@ -183,6 +248,15 @@ type winFields struct {
 }
 
 func (f *winFields) num() int {
+	if len(f.b) > 0 && f.b[0] < 0x80 { // most of them
+		v := int(f.b[0])
+		f.b = f.b[1:]
+		return v
+	}
+	return f.long()
+}
+
+func (f *winFields) long() int {
 	v, n := binary.Uvarint(f.b)
 	if n <= 0 || v > math.MaxInt32 {
 		f.b, f.bad = nil, true
@@ -241,11 +315,12 @@ func (f *winFields) conns(l []winConn, users, ips []int32) []winConn {
 
 func (r *winReader) read(v []byte) (*winData, error) {
 	w := &r.win
-	w.conns, w.rejects, w.dests, w.dropped = w.conns[:0], w.rejects[:0], w.dests[:0], 0
+	w.conns, w.rejects, w.groups, w.dropped = w.conns[:0], w.rejects[:0], w.groups[:0], 0
+	r.rows = r.rows[:0]
 	if len(v) > 0 && v[0] == '{' {
 		return w, r.readPlain(v)
 	}
-	if len(v) < 2 || v[0] != winPacked {
+	if len(v) < 2 || v[0] != winPacked && v[0] != winHour {
 		return nil, errWindow
 	}
 	size, n := binary.Uvarint(v[1:])
@@ -279,26 +354,59 @@ func (r *winReader) read(v []byte) (*winData, error) {
 	hosts := f.table(&r.hosts, r.tabs[2])
 	outs := f.table(&r.outs, r.tabs[3])
 	r.tabs[2], r.tabs[3] = hosts, outs
-	l := append(w.dests, make([]winDest, f.count())...)
-	for i := range l {
-		l[i].user = f.word(users)
+	ports, outOf := r.tabs[4][:0], r.tabs[5][:0] // of each way
+	n = f.count()
+	for range n {
+		ports = append(ports, int32(f.num()))
 	}
-	for i := range l {
-		l[i].ip = f.word(ips)
+	for range n {
+		outOf = append(outOf, f.word(outs))
 	}
-	for i := range l {
-		l[i].host = f.word(hosts)
+	r.tabs[4], r.tabs[5] = ports, outOf
+
+	groups := append(w.groups, make([]winGroup, f.count())...)
+	for i := range groups {
+		groups[i].user = f.word(users)
 	}
-	for i := range l {
-		l[i].port = f.num()
+	for i := range groups {
+		groups[i].ip = f.word(ips)
 	}
-	for i := range l {
-		l[i].out = f.word(outs)
+	left := f // the sizes are read twice
+	total := 0
+	for range groups {
+		total += left.num()
 	}
-	for i := range l {
-		l[i].n = f.num()
+	if left.bad || total > len(left.b)/3 { // a row is three numbers
+		return nil, errWindow
 	}
-	w.dests = l
+	rows := slices.Grow(r.rows, total)[:total]
+	r.rows = rows
+	at := 0
+	for i := range groups {
+		to := at + f.num()
+		groups[i].dests = rows[at:to:to]
+		at = to
+	}
+	for i := range groups {
+		id := 0
+		for j := range groups[i].dests {
+			if id += f.num(); id >= len(hosts) {
+				return nil, errWindow
+			}
+			groups[i].dests[j].host = hosts[id]
+		}
+	}
+	for i := range rows {
+		way := f.num()
+		if way >= len(ports) {
+			return nil, errWindow
+		}
+		rows[i].port, rows[i].out = ports[way], outOf[way]
+	}
+	for i := range rows {
+		rows[i].n = int32(f.num())
+	}
+	w.groups = groups
 	if f.bad {
 		return nil, errWindow
 	}
@@ -321,8 +429,14 @@ func (r *winReader) readPlain(v []byte) error {
 	if r.noDests {
 		return nil
 	}
+	r.rows = slices.Grow(r.rows, len(p.Dests))
 	for _, d := range p.Dests {
-		w.dests = append(w.dests, winDest{user: r.users.id([]byte(d.User)), ip: r.ips.id([]byte(d.IP)), host: r.hosts.id([]byte(d.Host)), out: r.outs.id([]byte(d.Out)), port: d.Port, n: d.N})
+		if d.N < 0 || d.N > math.MaxInt32 || d.Port < 0 || d.Port > math.MaxUint16 {
+			continue
+		}
+		at := len(r.rows)
+		r.rows = append(r.rows, winDest{host: r.hosts.id([]byte(d.Host)), out: r.outs.id([]byte(d.Out)), port: int32(d.Port), n: int32(d.N)})
+		w.groups = append(w.groups, winGroup{user: r.users.id([]byte(d.User)), ip: r.ips.id([]byte(d.IP)), dests: r.rows[at : at+1 : at+1]})
 	}
 	return nil
 }

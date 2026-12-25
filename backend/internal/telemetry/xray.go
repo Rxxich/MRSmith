@@ -95,6 +95,8 @@ type XrayReport struct {
 	RejectIPs int     `json:"rejectIps"`
 	Dropped   int     `json:"dropped"`
 	Timeline  []Point `json:"timeline"`
+	// Step is how many seconds a point of the timeline covers.
+	Step int `json:"step"`
 	// All of them, most connections first; the lists go out page by page.
 	Clients []UserRow `json:"-"`
 	Rejects []IPRow   `json:"-"`
@@ -115,7 +117,7 @@ type userAcc struct {
 	hosts       numbers
 	nodes       nodeSet
 	first, last time.Time
-	win         int // the last window it was in
+	pt          *Point // the last bar of the timeline it was in
 }
 
 type ipAcc struct {
@@ -203,24 +205,22 @@ func addr(m map[int32]*ipAcc, ip int32) *ipAcc {
 }
 
 // eachWindow calls fn with the key of every stored window that overlaps
-// [from, to], of one node or all, and when it began.
+// [from, to], of one node or all, and when it began, the earliest first.
 func eachWindow(tx *bolt.Tx, from, to time.Time, node string, fn func(key, v []byte, node string, start time.Time) error) error {
 	root := tx.Bucket(bXray)
-	first := []byte(strconv.FormatInt(from.Add(-windowLen).Unix(), 10))
-	for d := from.Add(-windowLen).UTC().Truncate(24 * time.Hour); !d.After(to); d = d.Add(24 * time.Hour) {
+	first := []byte(strconv.FormatInt(from.Add(-time.Hour).Unix(), 10))
+	for d := from.Add(-time.Hour).UTC().Truncate(24 * time.Hour); !d.After(to); d = d.Add(24 * time.Hour) {
 		b := root.Bucket(day(d))
 		if b == nil {
 			continue
 		}
 		c := b.Cursor()
 		for k, v := c.Seek(first); k != nil; k, v = c.Next() {
-			ts, n, ok := strings.Cut(string(k), "|")
+			start, n, ok := winKey(k)
 			if !ok || (node != "" && n != node) {
 				continue
 			}
-			sec, _ := strconv.ParseInt(ts, 10, 64)
-			start := time.Unix(sec, 0).UTC()
-			if start.Before(from.Add(-windowLen)) {
+			if start.Before(from.Add(-lengthOf(v))) {
 				continue
 			}
 			if start.After(to) {
@@ -239,7 +239,7 @@ func eachWindow(tx *bolt.Tx, from, to time.Time, node string, fn func(key, v []b
 func (s *Store) eachXray(from, to time.Time, node string, r *winReader, fn func(node string, start, at time.Time, w *winData)) error {
 	return s.db.View(func(tx *bolt.Tx) error {
 		return eachWindow(tx, from, to, node, func(_, v []byte, n string, start time.Time) error {
-			at := start.Add(windowLen)
+			at := start.Add(lengthOf(v))
 			if at.After(to) {
 				at = to
 			}
@@ -255,9 +255,9 @@ func (s *Store) eachXray(from, to time.Time, node string, r *winReader, fn func(
 // where there is no doubt: the client had one address in that window.
 func (w *winData) addresses() {
 	var only map[int32]int32
-	for i := range w.dests {
-		d := &w.dests[i]
-		if d.ip != 0 {
+	for i := range w.groups {
+		g := &w.groups[i]
+		if g.ip != 0 {
 			continue
 		}
 		if only == nil {
@@ -270,7 +270,7 @@ func (w *winData) addresses() {
 				}
 			}
 		}
-		d.ip = only[d.user]
+		g.ip = only[g.user]
 	}
 }
 
@@ -296,7 +296,7 @@ func (q *XrayQuery) filter(r *winReader) *winFilter {
 	return f
 }
 
-func (f *winFilter) destOK(d *winDest) bool {
+func (f *winFilter) destOK(d winDest) bool {
 	return (!f.OnlyBlocked || f.blocked.of(d.out)) && (f.Host == "" || f.host.of(d.host)) && (!f.OnlyRu || f.ru.of(d.host) != "")
 }
 
@@ -320,11 +320,11 @@ func (f *winFilter) matcher(w *winData) func(user, ip int32) bool {
 		return func(u, ip int32) bool { return set[who{u, ip}] }
 	}
 	hs, loose := map[who]bool{}, map[int32]bool{}
-	for i := range w.dests {
-		if d := &w.dests[i]; f.destOK(d) && set[who{d.user, d.ip}] {
-			hs[who{d.user, d.ip}] = true
-			if d.ip == 0 {
-				loose[d.user] = true
+	for _, g := range w.groups {
+		if me := (who{g.user, g.ip}); set[me] && !hs[me] && slices.ContainsFunc(g.dests, f.destOK) {
+			hs[me] = true
+			if g.ip == 0 {
+				loose[g.user] = true
 			}
 		}
 	}
@@ -356,15 +356,20 @@ func (s *Store) sumXray(q XrayQuery) (*XrayReport, error) {
 	var seen numbers
 	rejects := map[int32]*ipAcc{}
 	timeline := map[int64]*Point{}
-	win := 0
+	byDest := q.byDest()
+	step := windowLen
+	if q.To.Sub(q.From) > 25*time.Hour {
+		step = time.Hour // that is all there is about older days
+	}
+	rep.Step = int(step / time.Second)
 
 	err := s.eachXray(q.From, q.To, q.Node, r, func(node string, start, at time.Time, w *winData) {
-		win++
 		match := f.matcher(w)
-		pt := timeline[start.Unix()]
+		bar := start.Truncate(step)
+		pt := timeline[bar.Unix()]
 		if pt == nil {
-			pt = &Point{At: start}
-			timeline[start.Unix()] = pt
+			pt = &Point{At: bar}
+			timeline[bar.Unix()] = pt
 		}
 		users = append(users, make([]*userAcc, len(r.users.list)-len(users))...)
 		for _, c := range w.conns {
@@ -378,12 +383,12 @@ func (s *Store) sumXray(q XrayQuery) (*XrayReport, error) {
 				u = &userAcc{ips: map[int32]*ipAcc{}, first: last}
 				users[c.user] = u
 			}
-			if u.win != win {
-				u.win = win
+			if u.pt != pt {
+				u.pt = pt
 				pt.Users++
 			}
 			n := c.n
-			if q.byDest() {
+			if byDest {
 				n = 0 // only those to the destinations count, below
 			}
 			u.conns += n
@@ -398,26 +403,32 @@ func (s *Store) sumXray(q XrayQuery) (*XrayReport, error) {
 				u.first = last
 			}
 		}
-		for i := range w.dests {
-			dst := &w.dests[i]
-			u := users[dst.user]
-			if u == nil || !match(dst.user, dst.ip) || !f.destOK(dst) {
+		for _, g := range w.groups {
+			u := users[g.user]
+			if u == nil || !match(g.user, g.ip) {
 				continue
 			}
-			u.hosts.add(dst.host)
-			if f.ru.of(dst.host) != "" && !f.blocked.of(dst.out) {
-				u.ru += dst.n
+			n := 0
+			for _, d := range g.dests {
+				if byDest && !f.destOK(d) {
+					continue
+				}
+				n += int(d.n)
+				u.hosts.add(d.host)
+				if q.Ru != nil && f.ru.of(d.host) != "" && !f.blocked.of(d.out) {
+					u.ru += int(d.n)
+				}
 			}
-			if q.byDest() {
-				u.conns += dst.n
-				rep.Conns += dst.n
-				pt.Conns += dst.n
-				if a := u.ips[dst.ip]; a != nil {
-					a.conns += dst.n
+			if byDest {
+				u.conns += n
+				rep.Conns += n
+				pt.Conns += n
+				if a := u.ips[g.ip]; a != nil {
+					a.conns += n
 				}
 			}
 		}
-		if q.User == "" && !q.byDest() {
+		if q.User == "" && !byDest {
 			for _, c := range w.rejects {
 				if q.IP != "" && r.ips.list[c.ip] != q.IP {
 					continue
@@ -526,19 +537,44 @@ func sortLines(l []ErrorLine) {
 	sort.SliceStable(l, func(i, j int) bool { return l[i].At.After(l[j].At) })
 }
 
-// EachXrayConn calls fn for every client address (and refused source, with
-// reject set) in the windows that overlap [from, to].
-func (s *Store) EachXrayConn(from, to time.Time, node string, fn func(node string, at time.Time, c nodeproto.XrayConn, reject bool)) error {
+// ClientSum is one client at one address of one node over a period.
+type ClientSum struct {
+	Node, User, IP string
+	N              int
+	Last           time.Time
+}
+
+// EachClient calls fn once for every client, address and node of the windows
+// that overlap [from, to]; who was there last before from is left out.
+func (s *Store) EachClient(from, to time.Time, node string, fn func(ClientSum)) error {
+	type who struct{ node, user, ip int32 }
+	type sum struct {
+		n    int
+		last time.Time
+	}
 	r := newWinReader()
 	r.noDests = true
-	return s.eachXray(from, to, node, r, func(n string, start, _ time.Time, w *winData) {
-		end := start.Add(windowLen)
-		tell := func(l []winConn, reject bool) {
-			for _, c := range l {
-				fn(n, nodeproto.LastIn(start, c.s, end), nodeproto.XrayConn{User: r.users.list[c.user], IP: r.ips.list[c.ip], N: c.n, S: c.s}, reject)
+	names, sums := newWords(), map[who]*sum{}
+	err := s.eachXray(from, to, node, r, func(n string, start, end time.Time, w *winData) {
+		id := names.id([]byte(n))
+		for _, c := range w.conns {
+			at := nodeproto.LastIn(start, c.s, end)
+			if at.Before(from) {
+				continue
+			}
+			k := who{id, c.user, c.ip}
+			a := sums[k]
+			if a == nil {
+				a = &sum{}
+				sums[k] = a
+			}
+			if a.n += c.n; at.After(a.last) {
+				a.last = at
 			}
 		}
-		tell(w.conns, false)
-		tell(w.rejects, true)
 	})
+	for k, a := range sums {
+		fn(ClientSum{Node: names.list[k.node], User: r.users.list[k.user], IP: r.ips.list[k.ip], N: a.n, Last: a.last})
+	}
+	return err
 }

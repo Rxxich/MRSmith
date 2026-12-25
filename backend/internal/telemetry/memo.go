@@ -19,7 +19,7 @@ type memoAnswer struct {
 	err   error
 }
 
-const memoMost = 2 * time.Minute
+const memoMost = 5 * time.Minute // for one that takes half a minute
 
 // remember returns the answer it has for the key or works it out. A costly
 // one is kept longer: ten times as long as it took.

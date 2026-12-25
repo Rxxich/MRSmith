@@ -173,11 +173,11 @@ type partAcc struct {
 	last  time.Time
 }
 
-func (a *partAcc) add(d *winDest, at time.Time) {
-	a.conns += d.n
-	a.users.add(d.user)
+func (a *partAcc) add(user int32, d winDest, at time.Time) {
+	a.conns += int(d.n)
+	a.users.add(user)
 	if d.port != 0 {
-		a.ports.add(d.port, d.n)
+		a.ports.add(int(d.port), int(d.n))
 	}
 	if at.After(a.last) {
 		a.last = at
@@ -193,6 +193,7 @@ type destAcc struct {
 	first time.Time
 	spark []int
 	info  AddrInfo
+	win   int // the last window it was in
 	// why and through: DestRow.Ru and RuConns
 	why     string
 	through int
@@ -205,6 +206,10 @@ type destWalk struct {
 	q    *DestQuery
 	accs map[string]*destAcc
 	of   known[*destAcc] // the row of a name, nil: another kind
+	// The window being read: its number, its bar of the activity.
+	win, bar  int
+	node      string
+	start, at time.Time
 }
 
 func (q *DestQuery) walk() *destWalk {
@@ -238,37 +243,49 @@ func (w *destWalk) row(host string) *destAcc {
 	return a
 }
 
-// run calls fn for every destination that fits, with its row.
-func (w *destWalk) run(s *Store, fn func(node string, start, at time.Time, d *winDest, a *destAcc)) error {
+// run calls fn for every client of every window, with where it went; only
+// what fits is left in the group.
+func (w *destWalk) run(s *Store, fn func(g *winGroup)) error {
 	q := &w.q.XrayQuery
+	byDest := q.byDest()
 	return s.eachXray(q.From, q.To, q.Node, w.r, func(node string, start, at time.Time, win *winData) {
+		w.win, w.node, w.start, w.at = w.win+1, node, start, at
+		bar := int(float64(start.Sub(q.From)) / float64(q.To.Sub(q.From)) * destBuckets)
+		w.bar = min(max(bar, 0), destBuckets-1)
 		match := w.matcher(win)
 		win.addresses()
-		for i := range win.dests {
-			if d := &win.dests[i]; match(d.user, d.ip) && w.destOK(d) {
-				fn(node, start, at, d, w.of.of(d.host))
+		for i := range win.groups {
+			g := &win.groups[i]
+			if !match(g.user, g.ip) {
+				continue
 			}
+			if byDest {
+				g.dests = slices.DeleteFunc(g.dests, func(d winDest) bool { return !w.destOK(d) })
+			}
+			fn(g)
 		}
 	})
 }
 
-func (w *destWalk) into(a *destAcc, node string, start, at time.Time, d *winDest) {
-	a.add(d, at)
-	a.nodes.add(node)
+func (w *destWalk) into(a *destAcc, user int32, d winDest) {
+	a.add(user, d, w.at)
+	if a.win != w.win { // the same for all of the window
+		a.win = w.win
+		a.nodes.add(w.node)
+		if a.first.IsZero() || w.start.Before(a.first) {
+			a.first = w.start
+		}
+	}
 	if d.out != 0 {
-		a.outs.add(int(d.out), d.n)
+		a.outs.add(int(d.out), int(d.n))
 	}
 	if why := w.ru.of(d.host); why != "" {
 		a.why = why
 		if !w.blocked.of(d.out) {
-			a.through += d.n
+			a.through += int(d.n)
 		}
 	}
-	if a.first.IsZero() || start.Before(a.first) {
-		a.first = start
-	}
-	i := int(float64(start.Sub(w.q.From)) / float64(w.q.To.Sub(w.q.From)) * destBuckets)
-	a.spark[min(max(i, 0), destBuckets-1)] += d.n
+	a.spark[w.bar] += int(d.n)
 }
 
 func (w *destWalk) ports(t *tally, n int) []int { return t.top(n, cmp.Compare[int]) }
@@ -296,11 +313,13 @@ func (s *Store) sumDests(q DestQuery) (*destSum, error) {
 	w := q.walk()
 	sum := &destSum{}
 	var hosts numbers
-	err := w.run(s, func(node string, start, at time.Time, d *winDest, a *destAcc) {
-		hosts.add(d.host)
-		if a != nil {
-			sum.Conns += d.n
-			w.into(a, node, start, at, d)
+	err := w.run(s, func(g *winGroup) {
+		for _, d := range g.dests {
+			hosts.add(d.host)
+			if a := w.of.of(d.host); a != nil {
+				sum.Conns += int(d.n)
+				w.into(a, g.user, d)
+			}
 		}
 	})
 	if err != nil {
@@ -408,17 +427,20 @@ func (s *Store) Dest(q DestQuery, want string) (*DestDetail, error) {
 		}
 		return p
 	}
-	err := w.run(s, func(node string, start, at time.Time, d *winDest, a *destAcc) {
-		if a == nil || a.key != want {
-			return
+	err := w.run(s, func(g *winGroup) {
+		for _, d := range g.dests {
+			a := w.of.of(d.host)
+			if a == nil || a.key != want {
+				continue
+			}
+			w.into(a, g.user, d)
+			part(names, d.host).add(g.user, d, w.at)
+			part(users, g.user).add(g.user, d, w.at)
+			if from[g.user] == nil {
+				from[g.user] = map[int32]*ipAcc{}
+			}
+			addr(from[g.user], g.ip).add(int(d.n), w.node, w.at)
 		}
-		w.into(a, node, start, at, d)
-		part(names, d.host).add(d, at)
-		part(users, d.user).add(d, at)
-		if from[d.user] == nil {
-			from[d.user] = map[int32]*ipAcc{}
-		}
-		addr(from[d.user], d.ip).add(d.n, node, at)
 	})
 	if err != nil {
 		return nil, err

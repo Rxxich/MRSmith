@@ -44,8 +44,10 @@ func plain(r *winReader, w *winData) (out nodeproto.XrayWindow) {
 		return out
 	}
 	out.Conns, out.Rejects, out.Dropped = conns(w.conns), conns(w.rejects), w.dropped
-	for _, d := range w.dests {
-		out.Dests = append(out.Dests, nodeproto.XrayDest{User: r.users.list[d.user], IP: r.ips.list[d.ip], Host: r.hosts.list[d.host], Port: d.port, Out: r.outs.list[d.out], N: d.n})
+	for _, g := range w.groups {
+		for _, d := range g.dests {
+			out.Dests = append(out.Dests, nodeproto.XrayDest{User: r.users.list[g.user], IP: r.ips.list[g.ip], Host: r.hosts.list[d.host], Port: int(d.port), Out: r.outs.list[d.out], N: int(d.n)})
+		}
 	}
 	sortDests(out.Dests)
 	return out
@@ -90,7 +92,7 @@ func TestPackWindow(t *testing.T) {
 	rd.noDests = true
 	w := randomWindow(r, time.Unix(0, 0))
 	w.Dests = append(w.Dests, nodeproto.XrayDest{Host: "x", N: 1})
-	if got, err := rd.read(packWindow(&w)); err != nil || len(got.dests) != 0 || len(got.conns) != len(w.Conns) {
+	if got, err := rd.read(packWindow(&w)); err != nil || len(got.groups) != 0 || len(got.conns) != len(w.Conns) {
 		t.Fatalf("without destinations: %+v %v", got, err)
 	}
 }

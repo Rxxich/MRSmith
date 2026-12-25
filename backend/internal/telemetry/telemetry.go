@@ -24,7 +24,7 @@ import (
 )
 
 var (
-	bXray     = []byte("xray")      // day → "unix|node" → XrayWindow, see winpack.go
+	bXray     = []byte("xray")      // day → "unix|node" → XrayWindow, see winpack.go and roll.go
 	bXrayErr  = []byte("xray_err")  // node → seq → nodeLine
 	bDecision = []byte("decisions") // "node|id" → Decision
 	bAlert    = []byte("alerts")    // day → "unix|node|id" → Alert
@@ -47,6 +47,8 @@ type Store struct {
 	g  guardMem
 	gw sync.Mutex
 	ru ruMem
+	// tooBig are the hours Roll left as they are.
+	tooBig map[string]bool
 	// maxSpan: the longest alert stored (ns), so a window read skips the rest.
 	maxSpan atomic.Int64
 
