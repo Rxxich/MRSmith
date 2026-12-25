@@ -10,6 +10,24 @@ import { TRACERS } from '../ui/worldmap'
 const LIVE_CHOICES = [5, 15, 30, 60]
 const HEX = /^#[0-9a-f]{6}$/i
 
+export type View = 'earth' | 'globe' | 'flat'
+
+/** The three views of the map: the first thing in the settings of each of them. */
+export function ViewSwitch({ view, onView }: { view: View; onView: (v: View) => void }) {
+  return (
+    <Segmented
+      label="Вид карты"
+      value={view}
+      onChange={(v) => v !== view && onView(v as View)}
+      options={[
+        { value: 'earth', label: 'Земля' },
+        { value: 'globe', label: 'Глобус' },
+        { value: 'flat', label: 'Плоская' },
+      ]}
+    />
+  )
+}
+
 /**
  * The settings of the map. A change shows at once and is saved a moment
  * later: a colour being dragged must not send a request for every shade.
@@ -62,7 +80,7 @@ function Group({ title, children }: { title: string; children: ReactNode }) {
   )
 }
 
-function Line({ label, children }: { label: ReactNode; children: ReactNode }) {
+export function Line({ label, children }: { label: ReactNode; children: ReactNode }) {
   return (
     <div className="ms-line">
       <span className="small">{label}</span>
@@ -71,13 +89,13 @@ function Line({ label, children }: { label: ReactNode; children: ReactNode }) {
   )
 }
 
-function TracerSelect({ label, value, onChange }: { label: string; value: Tracer; onChange: (t: Tracer) => void }) {
+export function TracerSelect({ label, value, onChange, brief }: { label: string; value: Tracer; onChange: (t: Tracer) => void; brief?: boolean }) {
   return (
     <Line label={label}>
       <Select className="select ms-select" value={value} onChange={(e) => onChange(e.target.value as Tracer)} aria-label={`Огни: ${label}`}>
         {TRACERS.map((t) => (
           <option key={t.value} value={t.value}>
-            {t.label} — {t.hint}
+            {brief ? t.label : `${t.label} — ${t.hint}`}
           </option>
         ))}
       </Select>
@@ -86,7 +104,7 @@ function TracerSelect({ label, value, onChange }: { label: string; value: Tracer
 }
 
 /** The colours of the layers: ready sets, and a colour of one's own for each. */
-function Colors({ visual, onChange, swatch }: { visual: MapVisual; onChange: (c: MapVisual['colors']) => void; swatch: (k: MapKind) => ReactNode }) {
+export function Colors({ visual, onChange, swatch }: { visual: MapVisual; onChange: (c: MapVisual['colors']) => void; swatch: (k: MapKind) => ReactNode }) {
   const now = layerColors(visual)
   const same = (a: Record<MapKind, string>) => MAP_KINDS.every((k) => a[k.kind] === now[k.kind])
   return (
@@ -129,12 +147,16 @@ function Colors({ visual, onChange, swatch }: { visual: MapVisual; onChange: (c:
 export function MapSettingsPanel({
   cfg,
   visual,
+  view,
+  onView,
   save,
   onClose,
   swatch,
 }: {
   cfg: MapSettings
   visual: MapVisual
+  view: View
+  onView: (v: View) => void
   save: (next: MapSettings) => void
   onClose: () => void
   swatch: (k: MapKind) => ReactNode
@@ -143,10 +165,13 @@ export function MapSettingsPanel({
   return (
     <>
       <div className="panel-head">
-        <h2>Вид карты</h2>
+        <h2>Настройки карты</h2>
         <Button variant="ghost" size="sm" iconOnly icon={<IconX size={16} />} onClick={onClose} aria-label="Закрыть настройки" />
       </div>
       <div className="ms-body" id="map-settings">
+        <Group title="Вид">
+          <ViewSwitch view={view} onView={onView} />
+        </Group>
         <Group title="Что показывать">
           <Switch
             checked={cfg.liveOnly}

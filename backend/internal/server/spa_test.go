@@ -17,6 +17,8 @@ func TestSPAPacksText(t *testing.T) {
 		"index.html":        {Data: []byte(`<html><head><base href="/"></head></html>`)},
 		"assets/app-1.js":   {Data: []byte(script)},
 		"assets/font.woff2": {Data: []byte("not text")},
+		"earth/1/d_0.avif":  {Data: []byte("a picture")},
+		"favicon.svg":       {Data: []byte("<svg/>")},
 	}
 	s, err := newSPA(files, "/")
 	if err != nil {
@@ -33,6 +35,13 @@ func TestSPAPacksText(t *testing.T) {
 		w := httptest.NewRecorder()
 		s.ServeHTTP(w, r)
 		return w.Result()
+	}
+	// The map's pictures are megabytes: a browser must not ask for them twice.
+	if h := get("/earth/1/d_0.avif", "gzip").Header; !strings.Contains(h.Get("Cache-Control"), "immutable") || h.Get("Content-Type") != "image/avif" || h.Get("Content-Encoding") != "" {
+		t.Fatalf("a picture of the Earth: %v", h)
+	}
+	if h := get("/favicon.svg", "").Header; h.Get("Cache-Control") != "no-cache" {
+		t.Fatalf("a file without a version is kept: %v", h)
 	}
 	for _, enc := range []string{"gzip", "br, gzip;q=0.8", "*"} {
 		// twice: packed now, and from what was packed

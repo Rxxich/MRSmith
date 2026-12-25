@@ -317,6 +317,22 @@ async function run() {
   })
   await page.size(1366, 860)
 
+  // A machine without a video card shows the former globe instead: both are right, an empty page is not.
+  await step('The map opens the Earth with its journal, or the former globe', async () => {
+    await page.go(`${base}/infra/map`)
+    await page.until('a map', `document.querySelector('.earth-globe.is-on') || (!document.querySelector('.earth') && document.querySelector('main canvas'))`, 20_000)
+    if (await page.get(`!document.querySelector('.earth')`)) return
+    await page.click('button', 'Журнал')
+    await page.until('the journal', `document.querySelector('.earth-journal.is-open')`)
+    await page.click('button', 'Свернуть журнал')
+    await page.until('the journal to close', `!document.querySelector('.earth-journal.is-open')`)
+    await page.click('button', 'Настройки карты')
+    await page.click('.earth-menu button', 'Плоская')
+    await page.until('the flat map', `!document.querySelector('.earth') && document.querySelector('main canvas')`)
+    await page.click('.wm-side button', 'Земля')
+    await page.until('the Earth again', `document.querySelector('.earth-globe.is-on')`, 20_000)
+  }, usual)
+
   await step(
     'A tab left open over an update takes the new version',
     async () => {

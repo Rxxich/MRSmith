@@ -266,6 +266,7 @@ const (
 	outLive         = 5 * time.Minute
 	maxPointsByKind = 300
 	maxRecent       = 200
+	maxJournal      = 2000 // ?recent=: the most events the journal of the map asks for
 	maxAddrs        = 30
 )
 
@@ -429,6 +430,12 @@ func (s *Server) handleMap(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	most := maxRecent
+	if v := r.URL.Query().Get("recent"); v != "" {
+		if most, err = strconv.Atoi(v); err != nil || most < 1 || most > maxJournal {
+			return apperr.Bad("recent: от 1 до %d событий", maxJournal)
+		}
+	}
 	from, active := now.Add(-span(r, 24*time.Hour)), liveFor
 	if live > 0 {
 		active = time.Duration(live) * time.Minute
@@ -566,7 +573,7 @@ func (s *Server) handleMap(w http.ResponseWriter, r *http.Request) error {
 		points = append(points, list[:min(len(list), maxPointsByKind)]...)
 	}
 	sort.Slice(b.recent, func(i, j int) bool { return b.recent[i].At.After(b.recent[j].At) })
-	recent := b.recent[:min(len(b.recent), maxRecent)]
+	recent := b.recent[:min(len(b.recent), most)]
 	if recent == nil {
 		recent = []mapEvent{}
 	}

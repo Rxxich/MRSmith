@@ -1,12 +1,12 @@
-import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
-import { IconAdjustmentsHorizontal, IconChevronDown, IconChevronUp, IconInfoCircle, IconPlayerPause, IconPlayerPlay, IconX } from '@tabler/icons-react'
+import { IconChevronDown, IconChevronUp, IconInfoCircle, IconMenu2, IconPlayerPause, IconPlayerPlay } from '@tabler/icons-react'
 import { api } from '../lib/api'
-import { count, fmtClock, fmtNum, relTime } from '../lib/format'
+import { count, fmtClock, fmtNum } from '../lib/format'
 import { useAsync, useInterval, useNow, useTitle } from '../lib/hooks'
-import { COLOR_PRESETS, MAP_KINDS, kindCount, layerColors, listName, scenarioText } from '../lib/security'
-import type { Count, HeatCell, MapData, MapEvent, MapKind, MapNode, MapPoint, MapSettings, MapVisual, NodeList } from '../lib/types'
-import { Button, CopyChip, Notice, Segmented } from '../ui/core'
+import { MAP_KINDS, kindCount, layerColors } from '../lib/security'
+import type { HeatCell, MapData, MapEvent, MapKind, MapPoint, MapSettings, MapVisual, NodeList } from '../lib/types'
+import { Button, CopyChip, Loading, Notice, Segmented } from '../ui/core'
 import { Pager, usePages } from '../ui/pager'
 import { useOverlay } from '../ui/overlay'
 import { OwnerLine, useIPInfo } from '../ui/ipinfo'
@@ -14,39 +14,13 @@ import { Note } from '../ui/menu'
 import { Counter } from '../ui/counter'
 import { DEFAULT_VISUAL, WorldMap, type MapItem } from '../ui/worldmap'
 import { MapNodes } from './MapNodes'
-import { MapSettingsPanel, useMapSettings } from './MapSettings'
+import { MapSettingsPanel, type View, useMapSettings } from './MapSettings'
+import { LayerColors, SelectedCard, Swatch, eventKey, kindLabel, labelText, placeKey, pointNodes, store, stored } from './mapparts'
+
+// The Earth brings its own engine: whoever keeps another view does not load it.
+const EarthMap = lazy(() => import('./EarthMap'))
 
 type Mode = 'globe' | 'flat'
-
-function stored<T extends string>(key: string, fallback: T): T {
-  try {
-    return (window.localStorage.getItem(key) as T) || fallback
-  } catch {
-    return fallback
-  }
-}
-
-function store(key: string, v: string) {
-  try {
-    window.localStorage.setItem(key, v)
-  } catch {
-    // private mode: the choice lasts for this visit only
-  }
-}
-
-const LayerColors = createContext<Record<MapKind, string>>(COLOR_PRESETS[0].colors)
-const kindLabel = (k: MapKind) => MAP_KINDS.find((m) => m.kind === k)!.label
-
-const PORT_NAME: Record<string, string> = { '443': 'HTTPS', '80': 'HTTP', '53': 'DNS', '853': 'DNS через TLS', '22': 'SSH' }
-
-/** What a label of a point says: a scenario, a block list or a port. */
-function labelText(kind: MapKind, name: string) {
-  if (kind === 'out') return PORT_NAME[name] || `порт ${name}`
-  return kind === 'list' ? listName(name) : scenarioText(name)
-}
-
-/** The nodes a point hit, busiest first. */
-const pointNodes = (p: MapPoint): Count[] => (p.nodes?.length ? p.nodes : [{ name: p.node, count: p.n }])
 
 /** The map asks the panel this often; new events trickle out over it. */
 const POLL_MS = 15_000
@@ -66,15 +40,11 @@ const ADDR_UNIT: Record<MapKind, [string, string, string]> = {
   out: ['соединение', 'соединения', 'соединений'],
 }
 
-const eventKey = (e: MapEvent) => `${e.kind}|${e.node}|${e.ip}|${e.at}`
-
 function byKind(list: MapEvent[]) {
   const out: Partial<Record<MapKind, number>> = {}
   for (const e of list) out[e.kind] = (out[e.kind] || 0) + 1
   return out
 }
-const placeKey = (kind: string, lat: number, lon: number) => `${kind}|${lat}|${lon}`
-
 /**
  * Real events come in batches (agents report every 30 s, the page asks every
  * 15 s). New ones are let out one by one until the next batch, oldest first,
@@ -189,10 +159,37 @@ const EMPTY_HEAT: HeatCell[] = []
 const EMPTY_NODES: NodeList['nodes'] = []
 const EMPTY_EVENTS: MapEvent[] = []
 const EMPTY_POINTS: MapPoint[] = []
+/** How many events the journal of the Earth holds. */
+const JOURNAL = 2000
 
-function Swatch({ kind }: { kind: MapKind }) {
-  const color = useContext(LayerColors)[kind]
-  return <i className={`wm-swatch wm-swatch-${kind}`} style={kind === 'client' ? { borderColor: color } : { background: color }} aria-hidden />
+/**
+ * The events of the map. The panel gives the newest 200 each time it is asked,
+ * and that stays so. An open journal asks for the older ones once and then
+ * adds what comes, so it does not cost the panel a long list every 15 seconds.
+ */
+function useJournal(d: MapData | undefined, qs: string, open: boolean) {
+  const older = useAsync(
+    () => (open && qs ? api.get<MapData>(`security/map?${qs}&recent=${JOURNAL}`).then((x) => ({ qs, list: x.recent })) : Promise.resolve(null)),
+    [open, qs],
+  )
+  const base = open && older.data?.qs === qs ? older.data : null
+  const had = useRef<{ base: typeof base; list: MapEvent[] }>({ base: null, list: [] })
+  const { list, gap } = useMemo(() => {
+    const now = d?.recent || EMPTY_EVENTS
+    if (!base || !d) return { list: now, gap: false }
+    const before = had.current.base === base ? had.current.list : base.list
+    const since = Date.parse(d.to) - d.recentFor * 1000
+    const keys = new Set(now.map(eventKey))
+    const kept = before.filter((e) => !keys.has(eventKey(e)))
+    const list = [...now, ...kept.filter((e) => Date.parse(e.at) >= since)].sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).slice(0, JOURNAL)
+    had.current = { base, list }
+    // more came than one answer holds: what fell between is asked for
+    return { list, gap: now.length > 0 && before.length > 0 && kept.length === before.length }
+  }, [d, base])
+  useEffect(() => {
+    if (gap) older.poll()
+  }, [d, gap])
+  return { list, deep: !!base, loading: open && !base && !older.error }
 }
 
 export default function AttackMap() {
@@ -229,6 +226,11 @@ export default function AttackMap() {
   const live = cfg?.liveOnly ? cfg.liveMinutes : 0
   const visual: MapVisual = cfg?.visual || DEFAULT_VISUAL
   const setVisual = (patch: Partial<MapVisual>) => cfg && saveCfg({ ...cfg, visual: { ...visual, ...patch } })
+  const [earth, setEarth] = useState(() => stored('mrsmith.map.earth', 'on') === 'on')
+  const [failed, setFailed] = useState(false)
+  const [reading, setReading] = useState(false)
+  const onEarth = earth && !failed
+  useEffect(() => store('mrsmith.map.earth', earth ? 'on' : 'off'), [earth])
   const qs = cfg
     ? new URLSearchParams({
         ...(live ? { live: String(live) } : { range }),
@@ -260,7 +262,7 @@ export default function AttackMap() {
     return () => document.removeEventListener('visibilitychange', onShow)
   }, [])
   // The ISS orbit: the panel fetches it from CelesTrak at most every 6 hours.
-  const showISS = visual.iss && !visual.economy
+  const showISS = (visual.iss || onEarth) && !visual.economy
   const issOrbit = useAsync(
     () => (showISS ? api.get<{ line1: string; line2: string }>('security/map/iss').catch(() => null) : Promise.resolve(null)),
     [showISS],
@@ -274,7 +276,8 @@ export default function AttackMap() {
   useEffect(() => store('mrsmith.map.hidden', [...hidden].join(',')), [hidden])
 
   const d = data.data
-  const trickled = useTrickle(d?.recent || EMPTY_EVENTS, d?.points || EMPTY_POINTS, qs)
+  const journal = useJournal(d, qs, onEarth && reading)
+  const trickled = useTrickle(journal.list, d?.points || EMPTY_POINTS, journal.deep ? `${qs} deep` : qs)
   const points = useMemo(() => trickled.points.filter((p) => !hidden.has(p.kind)), [trickled.points, hidden])
   const events = useMemo(() => trickled.events.filter((e) => !hidden.has(e.kind)), [trickled.events, hidden])
   const fresh = trickled.fresh
@@ -369,9 +372,24 @@ export default function AttackMap() {
     })
   const selTop = selected?.type === 'point' ? selected.point.top : selected?.type === 'heat' ? selected.cell.top : ''
   const info = useIPInfo(
-    top.flatMap((p) => (open.has(placeKey(p.kind, p.lat, p.lon)) ? (p.addrs || []).map((a) => a.name) : [p.top])).concat(selTop ? [selTop] : []),
+    (onEarth ? [] : top)
+      .flatMap((p) => (open.has(placeKey(p.kind, p.lat, p.lon)) ? (p.addrs || []).map((a) => a.name) : [p.top]))
+      .concat(selTop ? [selTop] : []),
   )
   const heatDaysText = count(visual.heatDays, ['день', 'дня', 'дней'])
+  // all events of the window but those still to come out, of the layers shown
+  const total = Math.max(
+    events.length,
+    MAP_KINDS.filter((k) => !hidden.has(k.kind)).reduce((a, k) => a + (d?.recentKinds?.[k.kind] ?? 0) - (trickled.pending[k.kind] || 0), 0),
+  )
+  // The view is chosen in the settings: they stay open, so the choice stays under the hand.
+  const setView = (v: View) => {
+    setFailed(false)
+    setEarth(v === 'earth')
+    if (v !== 'earth') setMode(v)
+    setSelected(null)
+    setShowCfg(!window.matchMedia('(max-width: 1100px)').matches)
+  }
 
   const tip = (item: MapItem) => {
     switch (item.type) {
@@ -421,6 +439,48 @@ export default function AttackMap() {
     }
   }
 
+  if (onEarth)
+    return (
+      <LayerColors.Provider value={layerColors(visual)}>
+        <Suspense fallback={<Loading>Карта загружается…</Loading>}>
+          <EarthMap
+            all={allNodes.data?.nodes || EMPTY_NODES}
+            node={node}
+            off={off}
+            onNode={(id) => set('node', id)}
+            onOff={hideNodes}
+            cfg={cfg}
+            visual={visual}
+            save={saveCfg}
+            range={range}
+            onRange={(r) => set('range', r === 'day' ? '' : r)}
+            data={d}
+            error={data.error?.message || ''}
+            nodes={nodes}
+            points={points}
+            events={events}
+            fresh={fresh}
+            total={total}
+            minutes={recentMin}
+            outMin={outMin}
+            hidden={hidden}
+            onKind={toggle}
+            heat={visual.heat ? heat.data?.heat || EMPTY_HEAT : null}
+            iss={issOrbit.data}
+            selected={selected}
+            onSelect={setSelected}
+            nodeName={nodeName}
+            ownerInfo={selTop ? info.get(selTop) : undefined}
+            onJournal={setReading}
+            loading={journal.loading}
+            settings={showCfg}
+            onView={setView}
+            onFail={() => setFailed(true)}
+          />
+        </Suspense>
+      </LayerColors.Provider>
+    )
+
   const page = (
     <div className="stack">
       <div className="wm-head">
@@ -440,15 +500,6 @@ export default function AttackMap() {
           />
         )}
         {cfg?.liveOnly && <span className="wm-live-chip">последние {cfg.liveMinutes} мин</span>}
-        <Segmented
-          label="Вид"
-          value={mode}
-          onChange={(v) => setMode(v as Mode)}
-          options={[
-            { value: 'globe', label: 'Глобус' },
-            { value: 'flat', label: 'Плоская' },
-          ]}
-        />
         {mode === 'globe' && (
           <Button
             variant="ghost"
@@ -478,9 +529,16 @@ export default function AttackMap() {
               <dd>Тяните глобус, колесо меняет масштаб.</dd>
             </dl>
           </Note>
-          <Button variant={showCfg ? 'primary' : 'secondary'} icon={<IconAdjustmentsHorizontal size={17} />} onClick={openCfg} aria-expanded={showCfg} aria-controls="map-settings">
-            Вид карты
-          </Button>
+          <Button
+            variant={showCfg ? 'primary' : 'secondary'}
+            iconOnly
+            icon={<IconMenu2 size={19} />}
+            onClick={openCfg}
+            aria-label="Настройки карты"
+            title="Настройки карты"
+            aria-expanded={showCfg}
+            aria-controls="map-settings"
+          />
         </span>
       </div>
 
@@ -506,6 +564,11 @@ export default function AttackMap() {
         </span>
       </div>
 
+      {failed && (
+        <Notice>
+          Вид «Земля» здесь не запустился, поэтому показан глобус. Для Земли нужны видеокарта с WebGL 2 и свежий браузер: Chrome 85, Firefox 93, Safari 16.4, Edge 121 или новее.
+        </Notice>
+      )}
       {data.error && <Notice tone="error">{data.error.message}</Notice>}
       {d?.geo === 'off' && (
         <Notice tone="warn">
@@ -548,7 +611,7 @@ export default function AttackMap() {
         </section>
         <aside className="panel wm-side">
           {showCfg && cfg ? (
-            <MapSettingsPanel cfg={cfg} visual={visual} save={saveCfg} onClose={() => setShowCfg(false)} swatch={(k) => <Swatch kind={k} />} />
+            <MapSettingsPanel cfg={cfg} visual={visual} view={mode} onView={setView} save={saveCfg} onClose={() => setShowCfg(false)} swatch={(k) => <Swatch kind={k} />} />
           ) : selected ? (
             <SelectedCard
               item={selected}
@@ -562,13 +625,7 @@ export default function AttackMap() {
           ) : (
             <LiveFeed
               events={events}
-              total={Math.max(
-                events.length,
-                MAP_KINDS.filter((k) => !hidden.has(k.kind)).reduce(
-                  (a, k) => a + (d?.recentKinds?.[k.kind] ?? 0) - (trickled.pending[k.kind] || 0),
-                  0,
-                ),
-              )}
+              total={total}
               fresh={fresh}
               minutes={recentMin}
               nodeName={nodeName}
@@ -774,192 +831,5 @@ function LiveFeed({
         </div>
       )}
     </>
-  )
-}
-
-function SelectedCard({
-  item,
-  points,
-  nodeName,
-  ownerInfo,
-  heatDays,
-  onClose,
-  onNode,
-}: {
-  item: MapItem
-  points: MapPoint[]
-  nodeName: (id: string) => string
-  ownerInfo: Parameters<typeof OwnerLine>[0]['info']
-  heatDays: string
-  onClose: () => void
-  onNode: (id: string) => void
-}) {
-  const close = <Button variant="ghost" size="sm" iconOnly icon={<IconX size={16} />} onClick={onClose} aria-label="Закрыть" />
-  if (item.type === 'heat') {
-    const h = item.cell
-    return (
-      <div className="wm-card">
-        <div className="wm-card-head">
-          <span className="wm-tip-kind">
-            <i className="wm-swatch wm-swatch-heat" aria-hidden /> Тепловая карта · {heatDays}
-          </span>
-          {close}
-        </div>
-        <h2>{h.place || 'место неизвестно'}</h2>
-        <p className="small muted">Место приблизительное: по базе адресов{h.exact ? '' : ', город неизвестен — центр страны'}.</p>
-        <dl className="wm-facts">
-          <div>
-            <dt>Адресов</dt>
-            <dd>{fmtNum(h.ips)}</dd>
-          </div>
-          <div>
-            <dt>Событий</dt>
-            <dd>{fmtNum(h.events)}</dd>
-          </div>
-          <div>
-            <dt>Нод</dt>
-            <dd>{fmtNum(h.nodes)}</dd>
-          </div>
-          {MAP_KINDS.filter((k) => h.kinds[k.kind]).map((k) => (
-            <div key={k.kind}>
-              <dt>
-                <Swatch kind={k.kind} /> {k.label}
-              </dt>
-              <dd>{fmtNum(h.kinds[k.kind] || 0)}</dd>
-            </div>
-          ))}
-        </dl>
-        <div className="wm-top">
-          <span className="small muted">Главный адрес</span>
-          <span className="mono">{h.top}</span>
-          <OwnerLine info={ownerInfo} />
-        </div>
-        <Link to={`/infra/security?q=${encodeURIComponent(h.top)}`} className="small">
-          Алерты и баны этого адреса
-        </Link>
-      </div>
-    )
-  }
-  if (item.type === 'iss') {
-    return (
-      <div className="wm-card">
-        <div className="wm-card-head">
-          <h2>МКС</h2>
-          {close}
-        </div>
-        <p className="small muted">
-          {`Международная космическая станция. Высота ${Math.round(item.iss.alt)} км, скорость около 27 600 км/ч, виток за 93 минуты. Положение считается по элементам орбиты с CelesTrak.`}
-        </p>
-      </div>
-    )
-  }
-  if (item.type === 'node') {
-    const n: MapNode = item.node
-    const mine = points.flatMap((p) =>
-      pointNodes(p)
-        .filter((x) => x.name === n.id)
-        .map((x) => ({ kind: p.kind, n: x.count })),
-    )
-    return (
-      <div className="wm-card">
-        <div className="wm-card-head">
-          <h2>{n.name}</h2>
-          <Button variant="ghost" size="sm" iconOnly icon={<IconX size={16} />} onClick={onClose} aria-label="Закрыть" />
-        </div>
-        <p className="small muted">
-          {n.place || 'место неизвестно'} · {n.online ? 'на связи' : 'нет связи'}
-        </p>
-        <dl className="wm-facts">
-          {MAP_KINDS.map((k) => {
-            const sum = mine.filter((p) => p.kind === k.kind).reduce((a, p) => a + p.n, 0)
-            return (
-              <div key={k.kind}>
-                <dt>
-                  <Swatch kind={k.kind} /> {k.label}
-                </dt>
-                <dd>{fmtNum(sum)}</dd>
-              </div>
-            )
-          })}
-        </dl>
-        <div className="row-flex small">
-          <Link to={`/infra/nodes/${n.id}`}>Страница ноды</Link>
-          <button type="button" className="link-btn" onClick={() => onNode(n.id)}>
-            Только эта нода
-          </button>
-        </div>
-      </div>
-    )
-  }
-  const p = item.point
-  const link =
-    p.kind === 'crowdsec' || p.kind === 'guard'
-      ? `/infra/security?q=${encodeURIComponent(p.top)}`
-      : p.kind === 'list'
-        ? `/infra/security?tab=lists${p.labels?.[0] ? `&list=${p.labels[0].name}` : ''}`
-        : p.kind === 'out'
-          ? `/infra/xray?list=ip&q=${encodeURIComponent(p.top)}`
-          : `/infra/xray?kind=ip&q=${encodeURIComponent(p.top)}`
-  return (
-    <div className="wm-card">
-      <div className="wm-card-head">
-        <span className="wm-tip-kind">
-          <Swatch kind={p.kind} /> {kindLabel(p.kind)}
-        </span>
-        <Button variant="ghost" size="sm" iconOnly icon={<IconX size={16} />} onClick={onClose} aria-label="Закрыть" />
-      </div>
-      <h2>{p.place || 'место неизвестно'}</h2>
-      {!p.exact && p.place && <p className="small muted">Точка стоит в центре страны: город по адресу неизвестен.</p>}
-      <dl className="wm-facts">
-        <div>
-          <dt>{p.kind === 'client' ? 'Подключений' : p.kind === 'out' ? 'Соединений' : p.kind === 'list' ? 'Попаданий' : 'Атак'}</dt>
-          <dd>{fmtNum(p.n)}</dd>
-        </div>
-        <div>
-          <dt>Адресов</dt>
-          <dd>{fmtNum(p.ips)}</dd>
-        </div>
-        {p.kind === 'client' && (
-          <div>
-            <dt>Клиентов</dt>
-            <dd>{fmtNum(p.users || 0)}</dd>
-          </div>
-        )}
-        {pointNodes(p).map((x, i) => (
-          <div key={x.name}>
-            <dt>{i === 0 ? (pointNodes(p).length > 1 ? 'Ноды' : 'Нода') : ''}</dt>
-            <dd>
-              {nodeName(x.name)}
-              {pointNodes(p).length > 1 && <span className="muted"> · {fmtNum(x.count)}</span>}
-            </dd>
-          </div>
-        ))}
-        <div>
-          <dt>Последнее</dt>
-          <dd>{relTime(p.last)}</dd>
-        </div>
-      </dl>
-      <div className="wm-top">
-        <span className="small muted">Главный адрес</span>
-        <span className="mono">{p.top}</span>
-        <OwnerLine info={ownerInfo} />
-      </div>
-      {p.labels && p.labels.length > 0 && p.kind !== 'client' && (
-        <div className="wm-labels">
-          {p.labels.map((l) => (
-            <span key={l.name} className="sec-tag">
-              {labelText(p.kind, l.name)} <b>{l.count}</b>
-            </span>
-          ))}
-        </div>
-      )}
-      <Link to={link} className="small">
-        {p.kind === 'crowdsec' || p.kind === 'guard'
-          ? 'Алерты и баны этого адреса'
-          : p.kind === 'list'
-            ? 'Попадания по этому списку'
-            : 'Этот адрес в логах Xray'}
-      </Link>
-    </div>
   )
 }

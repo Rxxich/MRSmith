@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
-import { IconCheck, IconEye, IconEyeOff } from '@tabler/icons-react'
+import { IconCheck, IconChevronDown, IconEye, IconEyeOff, IconSearch } from '@tabler/icons-react'
 import { count } from '../lib/format'
 
 interface Props {
@@ -9,22 +9,33 @@ interface Props {
   hidden: Set<string>
   onNode: (id: string) => void
   onHidden: (ids: Set<string>) => void
+  /** On the Earth: an arrow on the button, and a search once there are many. */
+  glass?: boolean
 }
+
+/** From this many nodes on the list is searched rather than read. */
+const MANY = 12
 
 /**
  * Whose map it is: all nodes, one of them (its name), or all but some (the
  * eye of each). The eyes are about the whole map, so one also leaves the
  * view of a single node.
  */
-export function MapNodes({ nodes, node, hidden, onNode, onHidden }: Props) {
+export function MapNodes({ nodes, node, hidden, onNode, onHidden, glass }: Props) {
   const [open, setOpen] = useState(false)
   const root = useRef<HTMLDivElement>(null)
   const button = useRef<HTMLButtonElement>(null)
   const shown = nodes.filter((n) => !hidden.has(n.id)).length
+  const [q, setQ] = useState('')
+  const find = !!glass && nodes.length > MANY
+  const listed = find && q ? nodes.filter((n) => n.name.toLowerCase().includes(q.trim().toLowerCase())) : nodes
   const some = shown < nodes.length
 
   useEffect(() => {
-    if (!open) return
+    if (!open) {
+      setQ('')
+      return
+    }
     const away = (e: Event) => {
       if (!root.current?.contains(e.target as Node)) setOpen(false)
     }
@@ -70,9 +81,16 @@ export function MapNodes({ nodes, node, hidden, onNode, onHidden }: Props) {
     <div className="map-nodes" ref={root} onKeyDown={onKey}>
       <button ref={button} type="button" className="select" aria-expanded={open} aria-controls="map-nodes" aria-label="Ноды на карте" onClick={() => setOpen(!open)}>
         {node ? nodes.find((n) => n.id === node)?.name || 'Нода' : some ? `${shown} из ${count(nodes.length, ['ноды', 'нод', 'нод'])}` : 'Все ноды'}
+        {glass && <IconChevronDown size={16} aria-hidden />}
       </button>
       {open && (
         <div id="map-nodes" className="map-nodes-menu" role="group" aria-label="Ноды на карте">
+          {find && (
+            <label className="earth-find">
+              <IconSearch size={16} aria-hidden />
+              <input type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Название ноды" aria-label="Поиск ноды" />
+            </label>
+          )}
           <div className="map-nodes-row">
             <button type="button" className="map-nodes-name" aria-pressed={!node} onClick={() => pick('')}>
               <span>{some ? 'Все, кроме скрытых' : 'Все ноды'}</span>
@@ -84,7 +102,7 @@ export function MapNodes({ nodes, node, hidden, onNode, onHidden }: Props) {
               </button>
             )}
           </div>
-          {nodes.map((n) => {
+          {listed.map((n) => {
             const off = hidden.has(n.id)
             return (
               <div key={n.id} className={off ? 'map-nodes-row is-off' : 'map-nodes-row'}>

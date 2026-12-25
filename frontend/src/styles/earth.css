@@ -1,0 +1,1292 @@
+/* The map around the Earth: it takes all of the page beside the menu, and
+   everything else is glass over it. Loaded with that page only. */
+
+.earth {
+  --gap: 20px;
+
+  position: fixed;
+  inset: 0 0 0 var(--menu);
+  overflow: hidden;
+  background: var(--sunk);
+  font-size: 14px;
+  line-height: 1.4;
+}
+
+:root.earth-wide {
+  --menu: 0px;
+}
+
+.earth-wide :is(.side, .topbar) {
+  display: none;
+}
+
+/* Nothing scrolls on this page: the Earth takes the place of the scrollbar too. */
+:root:has(.earth) {
+  scrollbar-gutter: auto;
+}
+
+.earth .glass {
+  background: rgb(29 29 31 / 0.72);
+  backdrop-filter: blur(18px) saturate(1.3);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+/* saving mode: no blur to reckon either */
+.earth.is-plain .glass {
+  background: rgb(29 29 31 / 0.94);
+  backdrop-filter: none;
+}
+
+:where(.earth) button {
+  font: inherit;
+}
+
+/* ---- the Earth, its traffic and the names of the nodes ------------------- */
+
+.earth-pad {
+  position: absolute;
+  inset: 0;
+  touch-action: none;
+}
+
+.earth-pad canvas {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.earth-globe {
+  outline: 0;
+  opacity: 0;
+  cursor: grab;
+  touch-action: none;
+  transition: opacity 0.9s;
+}
+
+.earth-globe.is-on {
+  opacity: 1;
+}
+
+.earth-globe.drag {
+  cursor: grabbing;
+}
+
+.earth-globe.is-hit {
+  cursor: pointer;
+}
+
+.earth-traffic {
+  pointer-events: none;
+}
+
+.earth-wait {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  margin: 0;
+  color: var(--ink-3);
+  transform: translate(-50%, -50%);
+}
+
+.earth-names {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.earth-names .tag {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  visibility: hidden;
+  pointer-events: auto;
+  touch-action: none;
+  user-select: none;
+  cursor: pointer;
+  will-change: transform;
+}
+
+.earth-names .tag u {
+  position: absolute;
+  left: -6px;
+  top: -6px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--ink);
+  box-shadow:
+    0 0 0 2px var(--sunk),
+    0 0 0 6px rgb(255 255 255 / 0.22),
+    0 0 20px 7px rgb(255 255 255 / 0.26);
+  transition:
+    box-shadow 0.2s,
+    background-color 0.2s;
+}
+
+/* a finger is wider than the point */
+.earth-names .tag u::after {
+  content: '';
+  position: absolute;
+  inset: -12px;
+}
+
+.earth-names .tag span {
+  position: absolute;
+  left: 0;
+  top: 0;
+  padding: 5px 11px;
+  border-radius: 14px;
+  background: rgb(16 16 17 / 0.8);
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.07);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 18px;
+  white-space: nowrap;
+  transition:
+    background-color 0.15s,
+    color 0.15s;
+}
+
+.earth-names .tag i {
+  margin-left: 6px;
+  color: var(--ink-3);
+  font-style: normal;
+  font-weight: 500;
+}
+
+.earth-names .tag i:empty {
+  display: none;
+}
+
+.earth-names .tag.bad u {
+  background: var(--bad);
+  box-shadow:
+    0 0 0 2px var(--sunk),
+    0 0 0 6px rgb(255 116 104 / 0.38),
+    0 0 28px 10px rgb(255 116 104 / 0.45);
+}
+
+.earth-names .tag.off u {
+  background: var(--sunk);
+  box-shadow:
+    inset 0 0 0 3px var(--ink-3),
+    0 0 0 3px rgb(16 16 17 / 0.6);
+}
+
+.earth-names .tag.off span {
+  color: var(--ink-2);
+}
+
+.earth-names .tag:is(:hover, .on, :focus-visible) {
+  z-index: 2;
+  outline: 0;
+}
+
+.earth-names .tag:is(:hover, .on, :focus-visible) span {
+  background: var(--ink);
+  color: var(--on-accent);
+}
+
+/* The sign of a layer: a thin line icon in its colour, a little calmer. */
+.earth-sign {
+  flex: none;
+  display: inline-block;
+  fill: none;
+  stroke: color-mix(in oklab, var(--c) 82%, #e9e8e4);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  vertical-align: -3px;
+}
+
+.earth-flame {
+  flex: none;
+  color: #e2483c;
+}
+
+.earth-tip {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 2;
+  display: grid;
+  gap: 2px;
+  max-width: 260px;
+  padding: 8px 11px;
+  border-radius: 11px;
+  font-size: 13px;
+  pointer-events: none;
+}
+
+.earth-tip[hidden] {
+  display: none;
+}
+
+.earth-tip b {
+  display: grid;
+  font-weight: 500;
+}
+
+.earth-tip > span {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--ink-2);
+}
+
+/* ---- filters --------------------------------------------------------------- */
+
+.earth-top {
+  position: absolute;
+  left: var(--gap);
+  top: var(--gap);
+  right: 200px;
+  z-index: 4;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.earth-top > * {
+  pointer-events: auto;
+}
+
+.earth-top .map-nodes > .select,
+.earth-span > .btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: auto;
+  height: 36px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 11px;
+  background: rgb(29 29 31 / 0.72);
+  backdrop-filter: blur(18px) saturate(1.3);
+  box-shadow: inset 0 0 0 1px var(--line);
+  color: var(--ink);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.earth-span > .btn::after {
+  content: '';
+  width: 7px;
+  height: 7px;
+  margin: -4px 4px 0 2px;
+  border: solid var(--ink-3);
+  border-width: 0 1.5px 1.5px 0;
+  transition: transform var(--quick);
+  transform: rotate(45deg);
+}
+
+.earth-span > .btn[aria-expanded='true']::after {
+  transform: translateY(4px) rotate(225deg);
+}
+
+.earth.is-plain :is(.map-nodes > .select, .earth-span > .btn) {
+  background: rgb(29 29 31 / 0.94);
+  backdrop-filter: none;
+}
+
+.earth-top .map-nodes > .select:hover,
+.earth-span > .btn:hover {
+  background: rgb(50 50 53 / 0.8);
+}
+
+.earth-top .map-nodes > .select svg {
+  flex: none;
+  color: var(--ink-3);
+  transition: transform var(--quick);
+}
+
+.earth-top .map-nodes > .select[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+
+.earth-top .map-nodes-menu {
+  top: 44px;
+}
+
+.earth-top .map-nodes-menu > .earth-find {
+  width: auto;
+  height: 34px;
+  margin: 0 0 6px;
+}
+
+.earth-top .earth-find + .map-nodes-row {
+  margin-bottom: 4px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--line);
+}
+
+.earth-find {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding: 0 11px;
+  border-radius: 10px;
+  background: rgb(255 255 255 / 0.07);
+  color: var(--ink-3);
+}
+
+.earth-find svg {
+  flex: none;
+}
+
+.earth-find input {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+}
+
+.earth-find:focus-within {
+  box-shadow: 0 0 0 2px var(--ink-2);
+}
+
+.earth-layers {
+  display: flex;
+  overflow: hidden;
+  border-radius: 11px;
+}
+
+.earth-layers button {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 11px;
+  border: 0;
+  background: none;
+  color: var(--ink-2);
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 0.15s,
+    color 0.15s;
+}
+
+.earth-layers b {
+  color: var(--ink);
+  font-weight: 500;
+}
+
+/* Rolling digits stand on the line of the words beside them. */
+.earth .ctr {
+  vertical-align: baseline;
+}
+
+.earth-layers button:hover {
+  background: var(--fill);
+}
+
+.earth-layers button:focus-visible {
+  outline-offset: -3px;
+  border-radius: 11px;
+}
+
+.earth-layers button:last-child:has(.earth-flame) {
+  border-left: 1px solid var(--line);
+}
+
+.earth-layers button[aria-pressed='false'],
+.earth-layers button[aria-pressed='false'] b {
+  color: var(--ink-3);
+}
+
+.earth-layers button[aria-pressed='false'] > span {
+  text-decoration: line-through;
+}
+
+.earth-layers button[aria-pressed='false'] svg {
+  color: var(--ink-3);
+  opacity: 0.7;
+  stroke: var(--ink-3);
+}
+
+.earth-right {
+  position: absolute;
+  top: var(--gap);
+  right: var(--gap);
+  z-index: 4;
+  display: flex;
+  gap: 8px;
+}
+
+.earth-button {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: 11px;
+  color: var(--ink-2);
+  cursor: pointer;
+  transition:
+    color 0.15s,
+    background-color 0.15s;
+}
+
+.earth .earth-button:hover {
+  background: rgb(50 50 53 / 0.8);
+  color: var(--ink);
+}
+
+.earth .earth-button[aria-expanded='true'] {
+  background: var(--ink);
+  color: var(--on-accent);
+}
+
+.earth-button .is-narrow-only {
+  display: none;
+}
+
+.earth-says {
+  position: absolute;
+  left: var(--gap);
+  top: 66px;
+  z-index: 3;
+  display: grid;
+  gap: 8px;
+  width: min(420px, calc(100% - 2 * var(--gap)));
+}
+
+.earth-says > div {
+  position: relative;
+  border-radius: 12px;
+  animation: earth-drop var(--quick);
+}
+
+.earth-says .notice:has(+ button) {
+  padding-right: 44px;
+}
+
+.earth-says button {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--ink-3);
+  cursor: pointer;
+}
+
+.earth-says button:hover {
+  background: var(--fill);
+  color: var(--ink);
+}
+
+/* ---- settings ---------------------------------------------------------------- */
+
+.earth-menu {
+  position: absolute;
+  top: 66px;
+  right: var(--gap);
+  z-index: 5;
+  width: 336px;
+  max-height: calc(100% - 86px);
+  padding: 4px 16px 14px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  border-radius: 16px;
+  transform-origin: calc(100% - 20px) -10px;
+  animation: earth-drop var(--quick);
+}
+
+.earth .earth-menu {
+  background: rgb(29 29 31 / 0.88);
+}
+
+.earth-menu h2 {
+  margin: 0;
+  padding: 14px 0 2px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.earth-set {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 9px;
+  padding: 8px 0 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+/* the words on the left, what is switched on the right */
+.earth-set .switch {
+  display: flex;
+  flex-direction: row-reverse;
+  justify-content: space-between;
+  align-items: center;
+  min-height: 28px;
+  color: var(--ink-2);
+}
+
+.earth-set .ms-line {
+  flex-wrap: nowrap;
+  color: var(--ink-2);
+}
+
+.earth-set .ms-line .small {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 14px;
+}
+
+.earth-set .segmented {
+  flex-wrap: nowrap;
+}
+
+.earth-set .segmented button {
+  height: 26px;
+  padding: 0 10px;
+}
+
+.earth-set.is-wide .segmented {
+  width: 100%;
+}
+
+.earth-set.is-wide .segmented button {
+  flex: 1;
+  height: 30px;
+}
+
+.earth-set .ms-select {
+  width: 150px;
+  height: 32px;
+}
+
+.earth-menu details {
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.earth-menu details:last-child {
+  padding-bottom: 0;
+  border: 0;
+}
+
+.earth-menu summary {
+  color: var(--ink-2);
+  cursor: pointer;
+}
+
+.earth-menu details p {
+  margin: 8px 0 0;
+  color: var(--ink-3);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.earth-menu details a {
+  color: inherit;
+}
+
+/* ---- what happens now: cards under the burger ---------------------------------- */
+
+.earth-notes {
+  position: absolute;
+  top: 66px;
+  right: var(--gap);
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  width: 312px;
+  pointer-events: none;
+  transition:
+    transform var(--quick),
+    opacity 0.2s;
+}
+
+.earth-notes > :not(.earth-cards),
+.earth-note {
+  pointer-events: auto;
+}
+
+.earth.is-set .earth-notes {
+  opacity: 0;
+  visibility: hidden;
+  transform: translateX(12px);
+}
+
+.earth-now {
+  height: 30px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 15px;
+  color: var(--ink-2);
+  font-size: 13px;
+  cursor: pointer;
+  transition: color 0.15s;
+}
+
+.earth .earth-now {
+  font-size: 13px;
+}
+
+.earth-now:empty {
+  visibility: hidden;
+}
+
+.earth-now b {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.earth-now:hover {
+  color: var(--ink);
+}
+
+.earth-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+}
+
+.earth-note {
+  overflow: hidden;
+  border-radius: 14px;
+  animation: earth-note 0.42s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.earth-note.is-gone {
+  opacity: 0;
+  transform: translateX(24px);
+  transition:
+    opacity 0.28s,
+    transform 0.28s;
+}
+
+.earth .earth-note.is-many {
+  background: rgb(66 32 30 / 0.8);
+  box-shadow: inset 0 0 0 1px rgb(255 116 104 / 0.28);
+}
+
+.earth-note > button {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 3px 10px;
+  align-items: center;
+  width: 100%;
+  padding: 11px 14px 12px;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.15s;
+}
+
+.earth-note > button:hover {
+  background: var(--fill);
+}
+
+.earth-note b {
+  font-weight: 500;
+}
+
+.earth-note em {
+  color: var(--ink-2);
+  font-style: normal;
+}
+
+.earth-note time {
+  color: var(--ink-3);
+  font-size: 12.5px;
+}
+
+.earth-note-way {
+  grid-column: 2 / 4;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  color: var(--ink-2);
+  font-size: 13px;
+}
+
+.earth-note-way i {
+  flex: none;
+  color: var(--ink-3);
+  font-style: normal;
+}
+
+/* the place is cut before the name of the node */
+.earth-note-way > .truncate:first-child {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.earth-note-way > .truncate:last-child {
+  flex: none;
+  max-width: 45%;
+}
+
+.earth-note-ip {
+  grid-column: 2 / 4;
+  color: var(--ink-3);
+  font-size: 12.5px;
+}
+
+.earth-card {
+  width: 100%;
+  max-height: calc(100vh - 220px);
+  overflow-y: auto;
+  scrollbar-width: thin;
+  border-radius: 14px;
+  animation: earth-note 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.earth .earth-card {
+  background: rgb(29 29 31 / 0.88);
+}
+
+.earth-card .wm-card {
+  overflow: visible;
+}
+
+.earth-card h2 {
+  margin: 0;
+}
+
+.earth-mates {
+  padding: 0 16px 14px;
+}
+
+.earth-mates p {
+  margin: 0 0 6px;
+}
+
+.earth-mates > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  max-height: 112px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.earth-mates button {
+  padding: 3px 9px;
+  border: 0;
+  border-radius: 8px;
+  background: rgb(255 255 255 / 0.07);
+  color: var(--ink-2);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.earth-mates button:hover {
+  background: rgb(255 255 255 / 0.13);
+  color: var(--ink);
+}
+
+/* ---- the journal: a handle below, a sheet on demand ------------------------------ */
+
+.earth-pull {
+  position: absolute;
+  left: 50%;
+  bottom: max(18px, env(safe-area-inset-bottom));
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  height: 42px;
+  padding: 7px 18px 0;
+  border: 0;
+  border-radius: 21px;
+  color: var(--ink-2);
+  white-space: nowrap;
+  cursor: pointer;
+  transform: translateX(-50%);
+  transition:
+    opacity 0.2s,
+    transform var(--quick);
+}
+
+.earth .earth-pull:hover {
+  background: rgb(50 50 53 / 0.8);
+  color: var(--ink);
+}
+
+.earth-pull b {
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.earth-pull > i {
+  position: absolute;
+  left: 50%;
+  top: 5px;
+  width: 26px;
+  height: 2.5px;
+  margin-left: -13px;
+  border-radius: 2px;
+  background: rgb(255 255 255 / 0.22);
+}
+
+.earth-pull:hover > i {
+  background: rgb(255 255 255 / 0.5);
+}
+
+.earth.is-open .earth-pull {
+  opacity: 0;
+  visibility: hidden;
+  transform: translate(-50%, 16px);
+}
+
+.earth-journal {
+  position: absolute;
+  left: 50%;
+  bottom: 14px;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  width: min(880px, 100% - 2 * var(--gap));
+  height: 40%;
+  overflow: hidden;
+  border-radius: 20px;
+  opacity: 0;
+  visibility: hidden;
+  transform: translate(-50%, calc(100% + 20px));
+  transition:
+    transform 0.5s cubic-bezier(0.3, 0.9, 0.3, 1),
+    opacity 0.3s,
+    visibility 0s 0.5s;
+}
+
+.earth .earth-journal {
+  background: rgb(24 24 26 / 0.62);
+}
+
+.earth.is-plain .earth-journal {
+  background: rgb(24 24 26 / 0.94);
+}
+
+.earth-journal.is-open {
+  opacity: 1;
+  visibility: visible;
+  transform: translate(-50%, 0);
+  transition:
+    transform 0.5s cubic-bezier(0.3, 0.9, 0.3, 1),
+    opacity 0.3s;
+}
+
+.earth-journal.is-dragged {
+  transition: none;
+}
+
+.earth-grip {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: grab;
+  touch-action: none;
+}
+
+.earth-grip i {
+  width: 44px;
+  height: 4px;
+  border-radius: 2px;
+  background: rgb(255 255 255 / 0.24);
+  transition:
+    background-color 0.15s,
+    width var(--quick);
+}
+
+.earth-grip:is(:hover, :focus-visible) i {
+  width: 60px;
+  background: rgb(255 255 255 / 0.6);
+}
+
+.earth-grip:active {
+  cursor: grabbing;
+}
+
+.earth-grip:focus-visible {
+  outline: 0;
+}
+
+.earth-journal-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 2px 16px 8px 22px;
+}
+
+.earth-journal-head .earth-find {
+  width: 250px;
+  margin-left: auto;
+}
+
+.earth-tabs {
+  display: flex;
+  gap: 18px;
+}
+
+.earth-tabs button {
+  padding: 4px 0;
+  border: 0;
+  background: none;
+  color: var(--ink-3);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.earth .earth-tabs button {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.earth-tabs button[aria-selected='true'] {
+  color: var(--ink);
+}
+
+.earth-tabs button span {
+  color: var(--ink-3);
+  font-weight: 400;
+}
+
+.earth-table {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.earth-table.is-events {
+  --cols: 62px minmax(0, 1.35fr) minmax(0, 1.3fr) minmax(0, 1fr) 122px;
+}
+
+.earth-table.is-places {
+  --cols: minmax(0, 1.25fr) minmax(0, 1.3fr) minmax(0, 1.1fr) minmax(0, 1fr) 160px;
+}
+
+.earth-rows {
+  --row: 36px;
+
+  flex: 1;
+  min-height: 0;
+  margin: 0 10px 10px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+
+.earth-rows > div {
+  position: relative;
+}
+
+.earth-row {
+  display: grid;
+  grid-template-columns: var(--cols);
+  gap: 14px;
+  align-items: center;
+  width: 100%;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 10px;
+  background: none;
+  color: var(--ink);
+  text-align: left;
+}
+
+.earth-rows .earth-row {
+  position: absolute;
+  left: 0;
+  top: 0;
+  height: var(--row);
+}
+
+.earth-row > span {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.earth-row > .truncate {
+  display: block;
+}
+
+.earth-row .mono {
+  font-size: 12.5px;
+}
+
+button.earth-row {
+  cursor: pointer;
+}
+
+button.earth-row:is(:hover, .is-on) {
+  background: var(--fill);
+}
+
+button.earth-row:focus-visible {
+  outline-offset: -2px;
+}
+
+.earth-row.is-fresh {
+  animation: earth-fresh 1.6s;
+}
+
+.earth-row.is-head {
+  flex: none;
+  width: auto;
+  height: 26px;
+  margin: 0 20px 0 10px;
+  color: var(--ink-3);
+  font-size: 12.5px;
+}
+
+.earth-row.is-end {
+  display: flex;
+  justify-content: center;
+  font-size: 13px;
+}
+
+.earth-row.is-end a {
+  color: var(--ink-3);
+}
+
+.earth-none {
+  margin: 0;
+  padding: 26px 22px;
+  color: var(--ink-3);
+}
+
+@keyframes earth-drop {
+  from {
+    opacity: 0;
+    transform: translateY(-8px) scale(0.98);
+  }
+}
+
+@keyframes earth-note {
+  from {
+    opacity: 0;
+    transform: translateX(36px);
+  }
+}
+
+@keyframes earth-fresh {
+  from {
+    background: rgb(255 255 255 / 0.14);
+  }
+}
+
+/* ---- narrower ------------------------------------------------------------------- */
+
+/* The layers take a line of their own. */
+@media (max-width: 1400px) and (min-width: 861px) {
+  .earth-top {
+    right: var(--gap);
+    padding-right: 150px;
+  }
+
+  .earth-layers {
+    max-width: calc(100vw - var(--menu) - 2 * var(--gap));
+    margin-right: -150px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .earth-notes,
+  .earth-says {
+    top: 110px;
+  }
+}
+
+@media (max-width: 860px) {
+  .earth {
+    --gap: 12px;
+
+    top: 54px;
+  }
+
+  .earth-wide .earth {
+    top: 0;
+  }
+
+  .earth-top {
+    right: var(--gap);
+    padding-right: 104px;
+  }
+
+  .earth-top .map-nodes > .select {
+    max-width: 130px;
+  }
+
+  .earth-layers {
+    order: 3;
+    max-width: calc(100vw - 24px);
+    margin-right: -104px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .earth-button.is-home,
+  .earth-button .is-wide-only {
+    display: none;
+  }
+
+  .earth-button .is-narrow-only {
+    display: block;
+  }
+
+  .earth-says {
+    top: 104px;
+  }
+
+  .earth-notes {
+    top: auto;
+    left: 12px;
+    right: 12px;
+    bottom: calc(72px + env(safe-area-inset-bottom));
+    flex-direction: column-reverse;
+    align-items: stretch;
+    width: auto;
+  }
+
+  .earth.is-set .earth-notes {
+    transform: none;
+  }
+
+  .earth-now,
+  .earth-notes:has(.earth-card) .earth-cards,
+  .earth.is-open .earth-cards,
+  .earth.is-open .earth-card {
+    display: none;
+  }
+
+  .earth-card {
+    max-height: 46vh;
+  }
+
+  .earth-menu {
+    top: 56px;
+    left: 12px;
+    width: auto;
+    max-height: calc(100% - 76px);
+  }
+
+  .earth-journal {
+    bottom: 10px;
+    height: 54%;
+  }
+
+  .earth-journal-head {
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 0 14px 8px 18px;
+  }
+
+  .earth-journal-head .earth-find {
+    width: 100%;
+    margin: 0;
+  }
+
+  .earth-row.is-head {
+    display: none;
+  }
+
+  /* two lines a row: what and when, from where and to which node */
+  .earth-rows {
+    --row: 56px;
+
+    margin: 0 6px 8px;
+  }
+
+  .earth-rows .earth-row {
+    gap: 0 12px;
+    align-content: center;
+  }
+
+  .earth-table:is(.is-events, .is-places) {
+    --cols: minmax(0, 1fr) auto;
+  }
+
+  .earth-row > :nth-child(5) {
+    display: none;
+  }
+
+  .is-events .earth-row > :nth-child(1) {
+    order: 2;
+    justify-content: flex-end;
+    font-size: 13px;
+  }
+
+  .is-events .earth-row > :nth-child(2) {
+    order: 1;
+  }
+
+  .is-events .earth-row > :nth-child(3) {
+    order: 3;
+  }
+
+  .is-events .earth-row > :nth-child(4) {
+    order: 4;
+    max-width: 40vw;
+    font-size: 13px;
+  }
+
+  .is-places .earth-row > :nth-child(1) {
+    order: 1;
+  }
+
+  .is-places .earth-row > :nth-child(4) {
+    order: 2;
+    justify-content: flex-end;
+    color: var(--ink-3);
+  }
+
+  .is-places .earth-row > :nth-child(2) {
+    order: 3;
+  }
+
+  .is-places .earth-row > :nth-child(3) {
+    order: 4;
+    max-width: 40vw;
+    font-size: 13px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .earth :is(.earth-note, .earth-card, .earth-menu, .earth-journal, .earth-pull, .earth-row, .earth-globe) {
+    animation: none;
+    transition: none;
+  }
+}

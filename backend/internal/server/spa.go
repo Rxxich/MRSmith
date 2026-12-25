@@ -56,8 +56,9 @@ func (s *spa) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			st, err := f.Stat()
 			f.Close()
 			if err == nil && !st.IsDir() {
-				if strings.HasPrefix(rel, "assets/") {
-					// Vite puts a content hash in every asset name.
+				if strings.HasPrefix(rel, "assets/") || strings.HasPrefix(rel, "earth/") {
+					// Vite puts a content hash in every asset name; the pictures
+					// of the Earth lie in a folder with a number of their own.
 					w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 				} else {
 					w.Header().Set("Cache-Control", "no-cache")

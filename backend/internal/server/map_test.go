@@ -127,4 +127,24 @@ func TestMapWithoutNode(t *testing.T) {
 			}
 		}
 	}
+
+	// The journal asks for more events than the map, the map may ask for fewer.
+	var j struct {
+		Recent []struct{} `json:"recent"`
+		Total  int        `json:"recentTotal"`
+	}
+	for q, want := range map[string]int{"1": 1, "3": 3, "2000": 4} {
+		_, body := e.do("GET", "/api/security/map?live=15&recent="+q, nil, nil)
+		if err := json.Unmarshal(body, &j); err != nil {
+			t.Fatalf("%v: %s", err, body)
+		}
+		if len(j.Recent) != want || j.Total != 4 {
+			t.Fatalf("recent=%s: %d events of %d, want %d of 4", q, len(j.Recent), j.Total, want)
+		}
+	}
+	for _, q := range []string{"0", "-5", "2001", "many"} {
+		if r, _ := e.do("GET", "/api/security/map?live=15&recent="+q, nil, nil); r.StatusCode != 400 {
+			t.Fatalf("recent=%s: %d", q, r.StatusCode)
+		}
+	}
 }
