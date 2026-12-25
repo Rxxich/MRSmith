@@ -15,6 +15,7 @@ import {
 import { IconArrowsMaximize } from '@tabler/icons-react'
 import { fmtBytes, fmtNum1, fmtNum2 } from '../lib/format'
 import type { Part } from '../lib/period'
+import { Roll } from './counter'
 
 /** Series colours in fixed order (checked for colour-blind separation on the panel surface). */
 export const SERIES_COLORS = ['var(--series-1)', 'var(--series-2)', 'var(--series-3)', 'var(--series-4)', 'var(--series-5)', 'var(--series-6)']
@@ -337,6 +338,8 @@ interface Props {
   hints?: (string | undefined)[]
   /** Clicking the chart opens its details. */
   onOpen?: () => void
+  /** The figures of this moment, one per series, where they are fresher than the last point. Their digits roll. */
+  now?: number[]
 }
 
 /**
@@ -363,6 +366,7 @@ export function LineChart({
   colors = SERIES_COLORS,
   hints,
   onOpen,
+  now,
 }: Props) {
   const uid = cleanId(useId())
   const group = useContext(GroupCtx)
@@ -558,6 +562,7 @@ export function LineChart({
   }
 
   const last = (n: number) => {
+    if (now) return now[n]
     const vs = raw[n].values
     for (let i = vs.length - 1; i >= 0; i--) if (vs[i] !== null && vs[i] !== undefined) return vs[i] as number
     return null
@@ -598,7 +603,7 @@ export function LineChart({
               <span key={s.name} title={hints?.[i] || s.name}>
                 <i style={{ background: colors[i] }} aria-hidden />
                 <em>{s.name}</em>
-                <b>{last(i) === null ? '—' : format(last(i)!)}</b>
+                <b>{last(i) === null ? '—' : now ? <Roll text={format(last(i)!)} /> : format(last(i)!)}</b>
               </span>
             ))}
           </div>

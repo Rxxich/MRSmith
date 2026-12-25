@@ -96,6 +96,10 @@
   margin: 28px 0 8px;
 }
 
+.nodes-bar h2 {
+  margin-right: auto;
+}
+
 .nodes-bar .search-box {
   width: min(300px, 60%);
 }
@@ -116,6 +120,81 @@
 .srv-rows .srv-row {
   position: relative;
   transition: background-color 0.12s;
+}
+
+/* ---- rows one can put in another order ---- */
+.srv-item {
+  position: relative;
+}
+
+/* In the free room before the name: seen when wanted, always there for a finger. */
+.srv-grip {
+  position: absolute;
+  z-index: 1;
+  inset: 0 auto 0 -6px;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--ink-3);
+  opacity: 0.45;
+  cursor: grab;
+  touch-action: none;
+  transition: opacity 0.15s, color 0.15s;
+}
+
+.srv-item:hover .srv-grip,
+.srv-grip:focus-visible {
+  color: var(--ink);
+  opacity: 1;
+}
+
+.is-movable .srv-row {
+  -webkit-user-drag: none;
+  user-select: none;
+}
+
+@media (pointer: coarse) {
+  .srv-rows .srv-grip {
+    left: -4px;
+    width: 38px;
+    opacity: 0.8;
+  }
+
+  .srv-rows.is-movable .srv-row {
+    padding-left: 36px;
+  }
+}
+
+.is-sorting,
+.is-sorting * {
+  cursor: grabbing !important;
+}
+
+.is-sorting > .srv-item {
+  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.is-sorting > .is-lifted {
+  z-index: 5;
+  transition: none;
+}
+
+.is-sorting > .is-landing {
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.srv-rows .is-lifted .srv-row {
+  background: var(--raise);
+  box-shadow: 0 0 0 1px rgb(255 255 255 / 0.1), 0 14px 34px rgb(0 0 0 / 0.5);
+}
+
+.is-sorting .srv-row::before,
+.is-sorting .srv-item:not(.is-lifted) .srv-row:hover {
+  background: transparent;
 }
 
 /* A hairline between rows that goes away around the one under the pointer. */
@@ -373,6 +452,15 @@
 }
 
 @media (max-width: 640px) {
+  .nodes-bar {
+    flex-wrap: wrap;
+  }
+
+  .nodes-bar .search-box {
+    flex: 1 1 180px;
+    width: auto;
+  }
+
   .srv-rows {
     margin: 0 -4px;
   }

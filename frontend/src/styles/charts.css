@@ -134,7 +134,7 @@
   font-size: 14px;
 }
 
-.chart-legend span {
+.chart-legend > span {
   display: inline-flex;
   align-items: center;
   white-space: nowrap;

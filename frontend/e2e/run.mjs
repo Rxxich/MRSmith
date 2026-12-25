@@ -304,6 +304,36 @@ async function run() {
     if (nodes.length !== 1 || kept.length) throw new Error(`Left: ${JSON.stringify([nodes.map((n) => n.name), kept])}`)
   })
 
+  await step('Servers stay where they are dragged to, also after a reload', async () => {
+    const others = []
+    for (const [hostname, cpus] of [['Альфа', 2], ['Омега', 6]]) {
+      others.push(await addNode({ hostname, cpus, addrs: [`203.0.113.${20 + cpus}`] }))
+      await page.text('подключилась', 15_000)
+      await page.click('dialog[open] button', 'Готово')
+      await page.until('the window to close', `!document.querySelector('dialog[open]')`)
+    }
+    const row = (name) => `[...document.querySelectorAll('.srv-item')].find((x) => x.innerText.includes('${name}'))`
+    const order = (...names) => page.until(`the order ${names.join(', ')}`, `[...document.querySelectorAll('.srv-item .srv-name b')].map((x) => x.innerText).join() === '${names.join()}'`)
+    await order('Альфа', 'Испытание', 'Омега')
+    await page.drag(row('Омега'), row('Альфа'))
+    await order('Омега', 'Альфа', 'Испытание')
+    if ((await page.get('location.pathname')) !== '/infra/nodes') throw new Error('The end of the drag opened a server')
+    await page.get(`(${row('Омега')}).querySelector('.srv-grip').focus()`)
+    await page.key('ArrowDown', 40)
+    await order('Альфа', 'Омега', 'Испытание')
+    // By another column nothing is dragged, and the own order is still there after it.
+    await page.click('button', 'Память')
+    await page.until('no grips', `!document.querySelector('.srv-grip')`)
+    await page.click('button', 'Свой порядок')
+    await order('Альфа', 'Омега', 'Испытание')
+    await page.go(`${base}/infra/nodes`)
+    await order('Альфа', 'Омега', 'Испытание')
+    for (const n of others) {
+      n.stop()
+      await send('DELETE', `nodes/${n.id}`)
+    }
+  })
+
   await step('Xray errors are cleared, the order of the lists stays after a reload', async () => {
     const at = new Date(Math.floor(Date.now() / 300_000) * 300_000 - 300_000).toISOString()
     await node.sync({

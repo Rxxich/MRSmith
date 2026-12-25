@@ -106,6 +106,7 @@ function mount(col: Col) {
     cell.className = 'ctr-cell'
     cell.textContent = n
     if (d === col.from) cell.style.opacity = '1'
+    else cell.style.visibility = 'hidden'
     return cell
   })
   col.el.classList.add('is-turning')
@@ -142,10 +143,10 @@ function place(col: Col, pos: number, spread: number, middle: number, o: Lengths
     let p = (((d - pos) % 10) + 10) % 10
     if (p > 5) p -= 10
     const dist = Math.abs(p)
-    if (dist >= FADE_END) {
-      cell.style.opacity = '0'
-      return
-    }
+    // Most of the drum is out of sight at any moment: it is not drawn at all.
+    const gone = dist >= FADE_END
+    cell.style.visibility = gone ? 'hidden' : 'visible'
+    if (gone) return
     const l = look(dist, middle)
     // Upcoming digits sit above the middle, so the drum turns downward.
     let y = (p < 0 ? 1 : -1) * radius * Math.sin(l.angle)
@@ -167,72 +168,121 @@ function place(col: Col, pos: number, spread: number, middle: number, o: Lengths
   })
 }
 
+interface Turn {
+  el: HTMLElement
+  cols: Col[]
+  o: Lengths
+  t0: number
+}
+
+/** One frame of a number. False when it has come to rest. */
+function step({ cols, o, t0 }: Turn, now: number): boolean {
+  const t = now - t0
+  let running = false
+  cols.forEach((c) => {
+    if (c.done) return
+    const local = t - c.order * T.stagger
+    if (local <= 0) {
+      running = true
+      return
+    }
+    const total = (c.digit - c.from + 10) % 10
+    // Time per number is fixed, so a longer roll takes longer.
+    const pos = c.from + total * ease(local / (total * T.stepDur))
+    const enter = Math.min(1, local / ENTER_MS)
+    if (c.landAt === undefined && c.from + total - pos < LAND_AT) c.landAt = t
+    const since = c.landAt === undefined ? -1 : t - c.landAt
+    if (since >= T.anticDur + T.landDur) {
+      unmount(c)
+      c.done = true
+      return
+    }
+    running = true
+    const middle = 1 + (T.centerScale - 1) * enter
+    let spread = enter
+    let land: Land | null = null
+    if (since >= 0) {
+      // Start from how the target looks right now, so nothing jumps.
+      if (!c.landFrom) c.landFrom = look(c.from + total - pos, middle)
+      const arrive = 1 - smooth(since / (T.anticDur + T.landDur * ARRIVE_AT))
+      if (since < T.anticDur) {
+        // Anticipation: eases to the antic scale, pulling back against the roll.
+        const a = smooth(since / T.anticDur)
+        land = {
+          scale: c.landFrom.scale + (T.anticScale - c.landFrom.scale) * a,
+          lift: -o.anticLift * a,
+          opacity: c.landFrom.back + (1 - c.landFrom.back) * a,
+          arrive,
+        }
+      } else {
+        // Spring: snaps into the middle, past 100%, then settles.
+        const sp = since - T.anticDur
+        const sn = sp / T.landDur
+        const w = wave(sn)
+        land = {
+          scale: sn < 1 / 6 ? 1 + (T.anticScale - 1) * w : 1 - ((T.landPeak - 1) * w) / WAVE_TROUGH,
+          lift: -o.anticLift * w,
+          opacity: 1,
+          arrive,
+        }
+        spread = 1 - Math.min(1, sp / CLEAR_MS)
+      }
+    }
+    place(c, pos, spread, middle, o, land)
+  })
+  return running
+}
+
+// All numbers of the page turn in the same frames, 60 a second at most. A
+// table of servers has dozens of them: each with frames of its own, at the 180
+// a second of a fast screen, took a core and a half for nothing one could see.
+const FRAME_MS = 1000 / 60
+const turning = new Set<Turn>()
+let fresh: Turn[] = []
+let raf = 0
+let due = 0
+
+function frame() {
+  raf = 0
+  const now = performance.now()
+  // The frames of a screen are not quite even: one that comes a little early counts.
+  if (now >= due - 2) {
+    // Kept in step: on a screen of 144 it is 60 a second too, not 48 or 72.
+    due = now - due > FRAME_MS ? now + FRAME_MS : due + FRAME_MS
+    turning.forEach((t) => void (step(t, now) || turning.delete(t)))
+  }
+  if (turning.size) raf = requestAnimationFrame(frame)
+}
+
+/** Sizes of all new numbers are read before the first one is changed: the page is laid out once. */
+function begin() {
+  const list = fresh
+  fresh = []
+  const seen = list.filter((t) => {
+    const r = t.el.getBoundingClientRect()
+    if (r.bottom <= 0 || r.top >= window.innerHeight || r.right <= 0 || r.left >= window.innerWidth) return false
+    t.o = lengths(t.el)
+    return true
+  })
+  const now = performance.now()
+  seen.forEach((t) => {
+    t.t0 = now
+    t.cols.forEach(mount)
+    turning.add(t)
+    step(t, now)
+  })
+  if (turning.size && !raf) raf = requestAnimationFrame(frame)
+}
+
 /** Rolls the columns from their `from` digits to their own. Returns a cancel, which leaves them at rest. */
 function roll(el: HTMLElement, cols: Col[]): () => void {
-  const o = lengths(el)
-  cols.forEach(mount)
-  const t0 = performance.now()
-  let raf = 0
-  const tick = () => {
-    const t = performance.now() - t0
-    let running = false
-    cols.forEach((c) => {
-      if (c.done) return
-      const local = t - c.order * T.stagger
-      if (local <= 0) {
-        running = true
-        return
-      }
-      const total = (c.digit - c.from + 10) % 10
-      // Time per number is fixed, so a longer roll takes longer.
-      const pos = c.from + total * ease(local / (total * T.stepDur))
-      const enter = Math.min(1, local / ENTER_MS)
-      if (c.landAt === undefined && c.from + total - pos < LAND_AT) c.landAt = t
-      const since = c.landAt === undefined ? -1 : t - c.landAt
-      if (since >= T.anticDur + T.landDur) {
-        unmount(c)
-        c.done = true
-        return
-      }
-      running = true
-      const middle = 1 + (T.centerScale - 1) * enter
-      let spread = enter
-      let land: Land | null = null
-      if (since >= 0) {
-        // Start from how the target looks right now, so nothing jumps.
-        if (!c.landFrom) c.landFrom = look(c.from + total - pos, middle)
-        const arrive = 1 - smooth(since / (T.anticDur + T.landDur * ARRIVE_AT))
-        if (since < T.anticDur) {
-          // Anticipation: eases to the antic scale, pulling back against the roll.
-          const a = smooth(since / T.anticDur)
-          land = {
-            scale: c.landFrom.scale + (T.anticScale - c.landFrom.scale) * a,
-            lift: -o.anticLift * a,
-            opacity: c.landFrom.back + (1 - c.landFrom.back) * a,
-            arrive,
-          }
-        } else {
-          // Spring: snaps into the middle, past 100%, then settles.
-          const sp = since - T.anticDur
-          const sn = sp / T.landDur
-          const w = wave(sn)
-          land = {
-            scale: sn < 1 / 6 ? 1 + (T.anticScale - 1) * w : 1 - ((T.landPeak - 1) * w) / WAVE_TROUGH,
-            lift: -o.anticLift * w,
-            opacity: 1,
-            arrive,
-          }
-          spread = 1 - Math.min(1, sp / CLEAR_MS)
-        }
-      }
-      place(c, pos, spread, middle, o, land)
-    })
-    if (running) raf = requestAnimationFrame(tick)
-  }
-  tick()
+  const turn: Turn = { el, cols, o: { offset: 0, sideBlur: 0, centerBlur: 0, anticLift: 0 }, t0: 0 }
+  // still before the page is painted
+  if (!fresh.length) queueMicrotask(begin)
+  fresh.push(turn)
   return () => {
-    cancelAnimationFrame(raf)
-    cols.forEach(unmount)
+    fresh = fresh.filter((t) => t !== turn)
+    if (turning.delete(turn)) cols.forEach(unmount)
   }
 }
 

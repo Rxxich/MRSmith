@@ -133,8 +133,24 @@ export async function openBrowser({ width = 1366, height = 860 } = {}) {
   const key = async (name, code, more = {}) => {
     for (const type of ['keyDown', 'keyUp']) await cmd('Input.dispatchKeyEvent', { type, key: name, windowsVirtualKeyCode: code, ...more })
   }
+  /** Takes one thing by its middle and carries it to the middle of another. */
+  const drag = async (from, to) => {
+    const spot = (e) => until(e, `(() => { const r = (${e})?.getBoundingClientRect(); return r && { x: r.x + r.width / 2, y: r.y + r.height / 2 } })()`)
+    const a = await spot(from)
+    const b = await spot(to)
+    const mouse = (type, x, y, more = {}) => cmd('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1, ...more })
+    await mouse('mouseMoved', a.x, a.y, { button: 'none' })
+    await mouse('mousePressed', a.x, a.y)
+    for (let i = 1; i <= 12; i++) {
+      await mouse('mouseMoved', a.x, a.y + ((b.y - a.y) * i) / 12, { buttons: 1 })
+      await wait(16)
+    }
+    await wait(60)
+    await mouse('mouseReleased', a.x, b.y)
+  }
   const page = {
     cmd,
+    drag,
     get,
     until,
     click,

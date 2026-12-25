@@ -111,6 +111,27 @@ func (s *Server) handleRenameNode(w http.ResponseWriter, r *http.Request) error 
 	return nil
 }
 
+// handleArrangeNodes keeps the order in which the admin put the nodes.
+func (s *Server) handleArrangeNodes(w http.ResponseWriter, r *http.Request) error {
+	if err := s.nodesOn(); err != nil {
+		return err
+	}
+	var in struct {
+		IDs []string `json:"ids"`
+	}
+	if err := decodeJSON(w, r, &in, 256<<10); err != nil {
+		return err
+	}
+	if len(in.IDs) == 0 {
+		return apperr.Bad("не указан порядок нод")
+	}
+	if err := s.nodes.Arrange(in.IDs); err != nil {
+		return err
+	}
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
 // handleDeleteNode forgets a node, or with ?keep=1 puts it aside for some
 // days with everything known about it.
 func (s *Server) handleDeleteNode(w http.ResponseWriter, r *http.Request) error {

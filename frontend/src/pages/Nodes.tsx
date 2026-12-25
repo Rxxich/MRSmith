@@ -1,6 +1,6 @@
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { IconArrowBackUp, IconArrowDown, IconArrowUp, IconChevronDown, IconCircleCheck, IconPlus, IconSearchOff, IconServer2, IconTerminal2 } from '@tabler/icons-react'
+import { IconArrowBackUp, IconArrowDown, IconArrowUp, IconChevronDown, IconCircleCheck, IconGripVertical, IconPlus, IconSearchOff, IconServer2, IconTerminal2 } from '@tabler/icons-react'
 import { api, errorText } from '../lib/api'
 import { type AttentionItem, attention, nodeList } from '../lib/attention'
 import { norm } from '../lib/find'
@@ -11,14 +11,16 @@ import { type Days, PRESETS, type Period, type Preset, isPast, midnight, overTex
 import { ChartGroup, LineChart, SpentChart, Sparkline, levelOf } from '../ui/chart'
 import { Button, CopyButton, Empty, Field, Loading, Notice, SearchBox, Segmented, Select } from '../ui/core'
 import { Roll } from '../ui/counter'
-import { useListMotion } from '../ui/motion'
+import { useListMotionSwitch } from '../ui/motion'
 import { Modal, useOverlay } from '../ui/overlay'
 import { CalendarButton } from '../ui/period'
+import { useReorder } from '../ui/reorder'
 import { bitsAxis } from './NodeCharts'
 import { NodeDrawer } from './NodeDetail'
 import { words } from './issues'
 
-type Sort = 'name' | 'state' | 'cpu' | 'mem' | 'disk' | 'net' | 'conns' | 'traffic'
+/** 'own' is the order the panel keeps: as the admin put the servers, by name until then. */
+type Sort = 'own' | 'name' | 'state' | 'cpu' | 'mem' | 'disk' | 'net' | 'conns' | 'traffic'
 const SORT_KEY = 'mrsmith.nodes.sort'
 const RANGE_KEY = 'mrsmith.nodes.range'
 
@@ -41,7 +43,10 @@ function save(key: string, v: string) {
   }
 }
 
-const SORTS: Sort[] = ['name', 'state', 'cpu', 'mem', 'disk', 'net', 'conns', 'traffic']
+const SORTS: Sort[] = ['own', 'name', 'state', 'cpu', 'mem', 'disk', 'net', 'conns', 'traffic']
+
+const lower = (n: NodeView) => n.name.toLowerCase()
+const NONE: string[] = []
 
 /** Bigger first for figures, the troubled first for the state. */
 function rank(n: NodeView, by: Sort, fleet?: Record<string, FleetNode>, bad?: Map<string, AttentionItem[]>): number {
@@ -88,14 +93,21 @@ export function Nodes() {
   const over = overText(fleet.data?.period ?? period)
   // A year in the head of a column would run over the next one.
   const overShort = over.length > 13 ? 'за эти дни' : over
-  const [sort, setSort] = useState<Sort>(() => load(SORT_KEY, SORTS, 'name'))
+  const [sort, setSort] = useState<Sort>(() => load(SORT_KEY, SORTS, 'own'))
   const [text, setText] = useState('')
   const [adding, setAdding] = useState(params.get('add') === '1')
-  const listRef = useListMotion<HTMLDivElement>()
+  const [listRef, motion] = useListMotionSwitch<HTMLDivElement>()
   // Opened from the list: closing goes back to it, and "back" does not open the server again.
   const pushed = useRef(false)
 
-  const nodes = useMemo(() => data?.nodes || [], [data])
+  // The order just made by hand, until the panel's answers have it too.
+  const [own, setOwn] = useState<string[]>()
+  const nodes = useMemo(() => {
+    const list = data?.nodes || []
+    if (!own) return list
+    const place = (n: NodeView) => (own.indexOf(n.id) + 1 || own.length + 1)
+    return [...list].sort((a, b) => place(a) - place(b))
+  }, [data, own])
   const byNode = useMemo(() => {
     const m = new Map<string, AttentionItem[]>()
     for (const x of issues || []) if (x.ref && !x.later) m.set(x.ref, [...(m.get(x.ref) || []), x])
@@ -104,7 +116,8 @@ export function Nodes() {
   const q = norm(text.trim())
   const shown = useMemo(() => {
     const list = nodes.filter((n) => !q || norm(`${n.name} ${n.ip || ''} ${n.domain || ''} ${n.info.hostname || ''} ${n.info.os || ''}`).includes(q))
-    if (sort === 'name') return list
+    if (sort === 'own') return list
+    if (sort === 'name') return [...list].sort((a, b) => (lower(a) < lower(b) ? -1 : lower(a) > lower(b) ? 1 : 0))
     return [...list].sort((a, b) => rank(b, sort, fleet.data?.nodes, byNode) - rank(a, sort, fleet.data?.nodes, byNode))
   }, [nodes, q, sort, fleet.data, byNode])
   // The open one may be out of the search: then it goes among all.
@@ -128,6 +141,29 @@ export function Nodes() {
       <IconChevronDown size={14} aria-hidden />
     </button>
   )
+  // Among what a search has found the places mean nothing.
+  const movable = sort === 'own' && !q && shown.length > 1
+  const { toast } = useOverlay()
+  const [said, setSaid] = useState('')
+  const moves = useRef(0)
+  const saving = useRef(Promise.resolve())
+  const arrange = (ids: string[], moved: string) => {
+    const my = ++moves.current
+    setOwn(ids)
+    setSaid(`${nodes.find((n) => n.id === moved)?.name}: место ${ids.indexOf(moved) + 1} из ${ids.length}`)
+    // One after another: the last order must be the last one written.
+    saving.current = saving.current.then(async () => {
+      if (my !== moves.current) return
+      try {
+        await api.put('nodes/order', { ids })
+      } catch (e) {
+        if (my === moves.current) toast(`Порядок не сохранился: ${errorText(e)}`, 'error')
+      }
+      await nodeList.reload()
+      if (my === moves.current) setOwn(undefined)
+    })
+  }
+  const hand = useReorder(movable ? shown.map((n) => n.id) : NONE, arrange, motion)
   const endAdding = () => {
     setAdding(false)
     if (params.get('add')) setParams({}, { replace: true })
@@ -191,6 +227,11 @@ export function Nodes() {
           {fleet.error && <Notice tone="error">{fleet.error.message}</Notice>}
           <div className="nodes-bar">
             <h2>Серверы</h2>
+            {sort !== 'own' && nodes.length > 1 && (
+              <Button size="sm" variant="ghost" icon={<IconGripVertical size={16} />} title="Ноды в вашем порядке, их можно перетаскивать" onClick={() => pickSort('own')}>
+                Свой порядок
+              </Button>
+            )}
             {nodes.length > 5 && <SearchBox value={text} onChange={setText} placeholder="Название, IP или домен" />}
           </div>
           <div className="srv-table" role="table" aria-label="Серверы">
@@ -204,12 +245,22 @@ export function Nodes() {
               {th('conns', 'Соединения')}
               {th('traffic', `Трафик ${overShort}`)}
             </div>
-            <div className="srv-rows" ref={listRef}>
-              {shown.map((n) => (
-                <NodeRow key={n.id} n={n} on={n.id === id} issues={byNode.get(n.id)} sum={fleet.data?.nodes[n.id]} over={over} onOpen={() => (pushed.current = true)} />
+            <div className={movable ? 'srv-rows is-movable' : 'srv-rows'} ref={listRef}>
+              {shown.map((n, i) => (
+                <div key={n.id} className="srv-item" role="presentation" {...(movable && hand.row(n.id))}>
+                  {movable && (
+                    <button type="button" className="srv-grip" title="Перетащить" aria-label={`Переместить ${n.name}, место ${i + 1} из ${shown.length}. Стрелки вверх и вниз`} {...hand.grip(n.id)}>
+                      <IconGripVertical size={16} aria-hidden />
+                    </button>
+                  )}
+                  <NodeRow n={n} on={n.id === id} issues={byNode.get(n.id)} sum={fleet.data?.nodes[n.id]} over={over} onOpen={() => (pushed.current = true)} />
+                </div>
               ))}
             </div>
           </div>
+          <p className="sr-only" role="status">
+            {said}
+          </p>
           {shown.length === 0 && (
             <Empty icon={<IconSearchOff size={28} />} title="Ничего не нашлось">
               Нет ноды, у которой «{text.trim()}» есть в названии, адресе или домене.
@@ -319,6 +370,8 @@ function FleetCharts({ nodes, fleet, waiting, onPick }: { nodes: NodeView[]; fle
   const times = useMemo(() => pts.map((p) => new Date(p.at).getTime()), [pts])
   const at = fleet?.at || stretch('day')
   const past = !!fleet && isPast(fleet.period)
+  // Up to this moment: the figures are of now, like those of the table.
+  const fresh = !past && live.length > 0
   const common = { times, ...at, step: fleet?.step || 60, height: 126, peaks: false }
   // The point at hand has no samples of some servers yet: its sum would seem to fall.
   const pick = (f: (p: FleetHistory['points'][number]) => number) => pts.map((p) => (p.nodes && !p.open ? f(p) : null))
@@ -336,7 +389,7 @@ function FleetCharts({ nodes, fleet, waiting, onPick }: { nodes: NodeView[]; fle
       <div className={fleet && !waiting ? 'fleet' : 'fleet is-waiting'}>
         <SpentChart
           title={`Потрачено трафика ${fleet ? overText(fleet.period) : ''}`}
-          value={fleet && !none ? fmtBytes(inSum + outSum) : '—'}
+          value={fleet && !none ? <Roll text={fmtBytes(inSum + outSum)} /> : '—'}
           sub={none ? 'за это время данных нет' : `входящий ${fmtBytes(inSum)}, исходящий ${fmtBytes(outSum)}`}
           names={['Входящий', 'Исходящий']}
           parts={parts}
@@ -345,7 +398,7 @@ function FleetCharts({ nodes, fleet, waiting, onPick }: { nodes: NodeView[]; fle
         />
         <LineChart
           title="Скорость"
-          value={`↓ ${fmtBits(rx)}  ↑ ${fmtBits(tx)}`}
+          now={fresh ? [rx, tx] : undefined}
           sub="по всем нодам вместе"
           series={[
             { name: 'Входящий', values: pick((p) => p.rx) },
@@ -357,7 +410,7 @@ function FleetCharts({ nodes, fleet, waiting, onPick }: { nodes: NodeView[]; fle
         />
         <LineChart
           title="CPU"
-          value={live.length ? pct(cpu) : '—'}
+          now={fresh && busy ? [cpu, busy.latest!.cpu] : undefined}
           sub={busy && !past ? `больше всех занят ${busy.name}: ${pct(busy.latest!.cpu)}` : past ? 'в среднем за эти дни' : '\u00a0'}
           series={[
             { name: 'В среднем', values: pick((p) => p.cpu) },
@@ -369,7 +422,7 @@ function FleetCharts({ nodes, fleet, waiting, onPick }: { nodes: NodeView[]; fle
         />
         <LineChart
           title="Отбито защитой"
-          value={past && none ? '—' : `${fmtCompact(past ? mean((p) => p.dropped) : dropped)} пак/с`}
+          value={past && none ? '—' : <Roll text={`${fmtCompact(past ? mean((p) => p.dropped) : dropped)} пак/с`} />}
           sub={past ? 'в среднем за эти дни' : 'флуд, сканеры и блок-листы'}
           series={[{ name: 'Отбито', values: pick((p) => p.dropped) }]}
           format={(v) => `${fmtCompact(v)} пак/с`}
@@ -389,7 +442,7 @@ function NodeRow({ n, on, issues = [], sum, over, onOpen }: { n: NodeView; on: b
   const state = n.waiting ? 'ждём ответа' : !n.online ? `нет связи ${relTime(n.lastSeen)}` : first ? short(first.title, n.name) : 'работает'
   const level = n.waiting ? undefined : !n.online ? 'bad' : list[0]?.level
   return (
-    <Link to={`/infra/nodes/${n.id}`} className="srv-row" role="row" aria-current={on || undefined} onClick={onOpen}>
+    <Link to={`/infra/nodes/${n.id}`} className="srv-row" role="row" aria-current={on || undefined} onClick={onOpen} draggable={false}>
       <span className="srv-name" role="cell">
         <span className={`dot ${n.waiting ? 'dot-off' : !n.online ? 'dot-error' : level === 'bad' ? 'dot-error' : level === 'warn' ? 'dot-warn' : 'dot-ok'}`} aria-hidden />
         <span className="truncate">
@@ -432,7 +485,7 @@ function NodeRow({ n, on, issues = [], sum, over, onOpen }: { n: NodeView; on: b
       </span>
       <span className="srv-num" role="cell" title={sum ? `↓ ${fmtBytes(sum.rx)}, ↑ ${fmtBytes(sum.tx)}` : undefined}>
         <span className="srv-label">Трафик {over}</span>
-        {sum ? fmtBytes(sum.rx + sum.tx) : <span className="srv-none">—</span>}
+        {sum ? <Roll text={fmtBytes(sum.rx + sum.tx)} /> : <span className="srv-none">—</span>}
       </span>
     </Link>
   )

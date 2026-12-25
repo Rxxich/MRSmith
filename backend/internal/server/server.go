@@ -325,6 +325,7 @@ func (s *Server) routes() {
 	a.HandleFunc("POST /api/nodes/codes", s.authed(s.handleNodeCode))
 	a.HandleFunc("GET /api/nodes/settings", s.authed(s.handleNodeSettings))
 	a.HandleFunc("PUT /api/nodes/settings", s.authed(s.handleSetNodeSettings))
+	a.HandleFunc("PUT /api/nodes/order", s.authed(s.handleArrangeNodes))
 	a.HandleFunc("POST /api/nodes/kept/{id}/restore", s.authed(s.handleRestoreNode))
 	a.HandleFunc("DELETE /api/nodes/kept/{id}", s.authed(s.handleEraseNode))
 	a.HandleFunc("GET /api/nodes/{id}", s.authed(s.handleNode))

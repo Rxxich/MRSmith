@@ -3,6 +3,7 @@
 package nodes
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
@@ -14,6 +15,7 @@ import (
 	"net/netip"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -67,6 +69,9 @@ type Node struct {
 	DomainIP      string `json:"domainIp,omitempty"`
 	// JoinedAt is when an agent last took this node, if not at CreatedAt.
 	JoinedAt time.Time `json:"joinedAt,omitzero"`
+	// Order is the place the admin gave it among the others, from 1. Without
+	// one it comes after those that have it, by name.
+	Order int `json:"order,omitempty"`
 }
 
 // View is what the admin UI gets.
@@ -833,19 +838,53 @@ func (s *Service) List() ([]View, error) {
 	if err != nil {
 		return nil, err
 	}
+	inOrder(list)
 	out := make([]View, 0, len(list))
 	for _, n := range list {
 		v := s.view(n)
 		v.Spark = s.spark(n.ID)
 		out = append(out, v)
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Name != out[j].Name {
-			return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name)
-		}
-		return out[i].ID < out[j].ID
-	})
 	return out, nil
+}
+
+// inOrder sorts nodes as the admin arranged them, the rest by name.
+func inOrder(list []Node) {
+	place := func(n Node) int {
+		if n.Order > 0 {
+			return n.Order
+		}
+		return math.MaxInt
+	}
+	slices.SortFunc(list, func(a, b Node) int {
+		return cmp.Or(cmp.Compare(place(a), place(b)), cmp.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)), cmp.Compare(a.ID, b.ID))
+	})
+}
+
+// Arrange puts the nodes in the admin's own order. Those it does not name,
+// such as one that joined meanwhile, stay behind them as they were.
+func (s *Service) Arrange(ids []string) error {
+	list, err := store.List[Node](s.db, store.Nodes, "")
+	if err != nil {
+		return err
+	}
+	inOrder(list)
+	place := make(map[string]int, len(list))
+	for _, id := range ids {
+		if place[id] == 0 {
+			place[id] = len(place) + 1
+		}
+	}
+	var moved []string
+	for _, n := range list {
+		if place[n.ID] == 0 {
+			place[n.ID] = len(place) + 1
+		}
+		if n.Order != place[n.ID] {
+			moved = append(moved, n.ID)
+		}
+	}
+	return store.ModifyEach(s.db, store.Nodes, moved, func(id string, n *Node) { n.Order = place[id] })
 }
 
 func (s *Service) spark(id string) *Spark {
