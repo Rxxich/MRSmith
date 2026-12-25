@@ -193,7 +193,14 @@ func (s *Server) handleNodeMetrics(w http.ResponseWriter, r *http.Request) error
 	if err != nil {
 		return err
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"samples": list, "step": nodes.RangeStep(rng)})
+	out := map[string]any{"samples": list, "step": nodes.RangeStep(rng)}
+	// The page has the hour already and wants what was added to it.
+	if at, err := time.Parse(time.RFC3339Nano, q.Get("after")); err == nil && rng == nodes.RangeHour {
+		if more, ok := nodes.After(list, at); ok {
+			out["samples"], out["after"] = more, true
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
 	return nil
 }
 

@@ -380,10 +380,15 @@ class Batch {
   }
 }
 
+export type Uniforms = Record<string, WebGLUniformLocation | null>
+
 interface Program {
   prog: WebGLProgram
-  u: Record<string, WebGLUniformLocation | null>
+  u: Uniforms
 }
+
+/** Starts building a program; its uniforms are known when all are built. */
+export type Link = (vs: string, fs: string, uniforms: string[]) => Program
 
 export class ArcsGL {
   private ribbon: Program
@@ -407,14 +412,9 @@ export class ArcsGL {
 
   constructor(
     private gl: WebGL2RenderingContext,
-    link: (vs: string, fs: string) => WebGLProgram,
+    link: Link,
   ) {
-    const program = (vs: string, fs: string, names: string[]): Program => {
-      const prog = link(vs, fs)
-      const u: Program['u'] = {}
-      for (const n of ['uSize', 'uGlobe', 'uT', 'uK', 'uRotM', 'uLam', 'uDpr', ...names]) u[n] = gl.getUniformLocation(prog, n)
-      return { prog, u }
-    }
+    const program = (vs: string, fs: string, names: string[]) => link(vs, fs, ['uSize', 'uGlobe', 'uT', 'uK', 'uRotM', 'uLam', 'uDpr', ...names])
     this.ribbon = program(RIBBON_VS, RIBBON_FS, ['uSeg', 'uTime'])
     this.head = program(HEAD_VS, HEAD_FS, [])
     this.point = program(POINT_VS, POINT_FS, [])

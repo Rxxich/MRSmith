@@ -70,7 +70,7 @@ export function useNodeJobs(node: NodeView, onChanged: () => void): NodeJobs & {
   const jobs = useAsync(() => api.get<{ jobs: NodeJob[] }>(`nodes/${node.id}/jobs`), [node.id])
   const last = jobs.data?.jobs[0]
   const busy = activeJob(last)
-  useInterval(() => void jobs.reload(), busy ? 2000 : 15_000)
+  useInterval(() => jobs.poll(), busy ? 2000 : 15_000)
   const [logs, setLogs] = useState<NodeJob | null>(null)
 
   // A job that ends refreshes the node and says how it went.

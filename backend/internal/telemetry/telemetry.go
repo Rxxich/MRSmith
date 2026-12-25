@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,6 +19,7 @@ import (
 
 	bolt "go.etcd.io/bbolt"
 
+	"mrsmith/internal/diskfree"
 	"mrsmith/internal/nodeproto"
 )
 
@@ -42,6 +44,12 @@ type Store struct {
 	ru ruMem
 	// maxSpan: the longest alert stored (ns), so a window read skips the rest.
 	maxSpan atomic.Int64
+
+	free     func() (uint64, bool) // room on the disk
+	roomMu   sync.Mutex
+	roomAt   time.Time
+	roomFree uint64
+	roomLow  bool
 }
 
 // Open opens (or creates) the file; keepDays bounds how long data stays.
@@ -68,6 +76,7 @@ func Open(path string, keepDays int) (*Store, error) {
 		keepDays = 7
 	}
 	st := &Store{db: db, now: time.Now, keep: time.Duration(keepDays) * 24 * time.Hour}
+	st.free = func() (uint64, bool) { return diskfree.Of(filepath.Dir(path)) }
 	st.maxSpan.Store(int64(span))
 	return st, nil
 }
@@ -83,6 +92,9 @@ func day(t time.Time) []byte { return []byte(t.UTC().Format(time.DateOnly)) }
 func (s *Store) AddXray(node string, ws []nodeproto.XrayWindow) error {
 	if len(ws) == 0 {
 		return nil
+	}
+	if err := s.room(); err != nil {
+		return err
 	}
 	oldest := s.now().Add(-s.keep)
 	var again []string
@@ -134,12 +146,20 @@ func (s *Store) AddXrayErrors(node string, lines []nodeproto.LogLine) error {
 	if len(lines) == 0 {
 		return nil
 	}
+	if err := s.room(); err != nil {
+		return err
+	}
+	now := s.now()
 	return s.db.Update(func(tx *bolt.Tx) error {
 		b, err := tx.Bucket(bXrayErr).CreateBucketIfNotExists([]byte(node))
 		if err != nil {
 			return err
 		}
 		for _, l := range lines {
+			l.Level, l.Text = clip(l.Level, 20), clip(l.Text, maxErrText)
+			if l.At.After(now.Add(time.Hour)) {
+				l.At = now.UTC()
+			}
 			seq, _ := b.NextSequence()
 			k := make([]byte, 8)
 			binary.BigEndian.PutUint64(k, seq)

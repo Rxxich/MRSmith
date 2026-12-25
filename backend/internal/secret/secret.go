@@ -14,6 +14,8 @@ import (
 	"path/filepath"
 
 	"golang.org/x/crypto/argon2"
+
+	"mrsmith/internal/apperr"
 )
 
 const keySize = 32
@@ -69,7 +71,8 @@ func (b *Box) Seal(plain []byte, label string) string {
 	return base64.RawStdEncoding.EncodeToString(b.aead.Seal(nonce, nonce, plain, []byte(label)))
 }
 
-var ErrCorrupt = errors.New("секрет не расшифровывается: ключ secret.key заменён или запись повреждена")
+// ErrCorrupt says so to the user: with another secret.key nothing else will.
+var ErrCorrupt error = apperr.Conflict("секрет не расшифровывается: ключ secret.key заменён или запись повреждена")
 
 func (b *Box) Open(sealed, label string) ([]byte, error) {
 	raw, err := base64.RawStdEncoding.DecodeString(sealed)

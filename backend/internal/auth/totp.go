@@ -167,11 +167,10 @@ func (s *Service) EnableTOTP(user *User, code string) ([]string, error) {
 
 // DisableTOTP turns codes off after checking the password.
 func (s *Service) DisableTOTP(ctx context.Context, user *User, password string) error {
-	ok, err := s.verify(ctx, user.PassHash, password)
-	if err != nil || !ok {
-		return ErrWrongPassword
+	if err := s.confirm(ctx, user, password); err != nil {
+		return err
 	}
-	_, err = store.Modify(s.db, store.Users, userKey(user.Username), func(u *User) error {
+	_, err := store.Modify(s.db, store.Users, userKey(user.Username), func(u *User) error {
 		u.TOTPSecret, u.TOTPPending, u.TOTPRecovery, u.TOTPLastStep, u.TOTPEnabledAt = "", "", nil, 0, time.Time{}
 		return nil
 	})

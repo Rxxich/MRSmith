@@ -1124,6 +1124,8 @@ export interface NodeCode {
 
 export interface NodeHistory {
   samples: NodeMetrics[]
+  /** Only what came after the sample asked about. */
+  after?: boolean
   /** Seconds between samples. */
   step: number
 }

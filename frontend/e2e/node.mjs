@@ -1,0 +1,29 @@
+// A server that is not there: enrolls like the agent and reports made-up figures.
+const GB = 1024 ** 3
+
+export async function startNode(base, code, version) {
+  const post = async (path, body, token) => {
+    const r = await fetch(base + path, { method: 'POST', headers: { 'Content-Type': 'application/json', ...(token && { Authorization: `Bearer ${token}` }) }, body: JSON.stringify(body) })
+    if (!r.ok) throw new Error(`${path}: ${r.status} ${await r.text()}`)
+    return r.json()
+  }
+  const info = { hostname: 'test-1', os: 'Debian GNU/Linux 13 (trixie)', kernel: '6.12.0', arch: 'amd64', cpus: 4, cpuCores: 2, cpuModel: 'Test CPU', memTotal: 8 * GB, diskTotal: 40 * GB, agent: version, mode: 'manage', addrs: ['203.0.113.7'] }
+  const { nodeId, token } = await post('/agent/v1/enroll', { code, info })
+  const node = {
+    id: nodeId,
+    /** Share of the disk in use. */
+    disk: 0.4,
+    sync() {
+      const n = Date.now()
+      const sample = {
+        at: new Date(n).toISOString(), cpu: 20 + (n % 7), load: [0.4, 0.3, 0.2], memUsed: 3 * GB, memTotal: 8 * GB, swapUsed: 0, swapTotal: 0,
+        diskUsed: Math.round(40 * GB * node.disk), diskTotal: 40 * GB, rxBps: 2e6, txBps: 3e6, rxPps: 900, txPps: 800, conntrack: 300, conntrackMax: 262144, tcpEstab: 40, synCookies: 0, listenDrops: 0,
+      }
+      return post('/agent/v1/sync', { info, samples: [sample] }, token)
+    },
+    stop: () => clearInterval(timer),
+  }
+  await node.sync()
+  const timer = setInterval(() => node.sync().catch(() => {}), 2000)
+  return node
+}

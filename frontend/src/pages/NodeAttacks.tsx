@@ -12,7 +12,7 @@ const pps = (v: number) => `${fmtCompact(v)} пак/с`
 /** Attacks on a node, asked again while its page is open. */
 export function useAttacks(node: NodeView, active: boolean) {
   const list = useAsync(() => api.get<{ attacks: NodeAttack[] }>(`nodes/${node.id}/attacks`), [node.id, node.attack?.start])
-  useInterval(() => void list.reload(), node.attack ? 10_000 : 60_000, active)
+  useInterval(() => list.poll(), node.attack ? 10_000 : 60_000, active)
   return list.data?.attacks || []
 }
 

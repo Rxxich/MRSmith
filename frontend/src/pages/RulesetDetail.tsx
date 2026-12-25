@@ -48,7 +48,7 @@ export function RulesetView({ id }: { id: string }) {
   const listed = rulesetList.use().data?.find((x) => x.id === id)
   const rs = useMemo(() => res.data || (listed && { ...listed, include: listed.include || [], exclude: listed.exclude || [] }), [res.data, listed])
   const building = !!rs && (rs.running || rs.state.status === 'pending')
-  useInterval(() => void res.reload(), building || rs?.queued ? 1500 : 30_000)
+  useInterval(() => res.poll(), building || rs?.queued ? 1500 : 30_000)
   const [params, setParams] = useSearchParams()
   const asked = params.get('tab') as Tab
   const tab: Tab = TABS.includes(asked) ? asked : 'entries'

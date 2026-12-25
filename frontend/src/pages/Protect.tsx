@@ -3,6 +3,7 @@ import { Link, useSearchParams } from 'react-router-dom'
 import { IconAdjustments, IconListCheck, IconPlus, IconRefresh, IconServer2, IconTrash } from '@tabler/icons-react'
 import { api, errorText } from '../lib/api'
 import { count, fmtNum, relTime } from '../lib/format'
+import { guardDraft } from '../lib/guarddraft'
 import { useAsync, useInterval, useNow, useTitle } from '../lib/hooks'
 import type { BlockList, GuardPage, GuardSettings } from '../lib/types'
 import { Button, Field, Input, Loading, Notice, SaveBar, Segmented, Select, Switch, Tabs, Textarea } from '../ui/core'
@@ -83,9 +84,6 @@ const ordered = (f: Form) =>
     nodes: {},
   })
 
-/** What is not saved yet outlives a look at another page. */
-let unsaved: Form | null = null
-
 export function Protect() {
   useTitle('Защита')
   useNow()
@@ -93,14 +91,14 @@ export function Protect() {
   const page = useAsync(() => api.get<GuardPage>('guard'), [])
   const d = page.data
   const busy = !!d && (d.updating || d.nodes.some((n) => n.protect && n.online && n.guard?.applied !== (n.want || d.version)))
-  useInterval(() => void page.reload(), busy ? 3000 : 15_000)
+  useInterval(() => page.poll(), busy ? 3000 : 15_000)
   const [params, setParams] = useSearchParams()
   const asked = params.get('tab')
   const tab: Tab = asked === 'profile' || asked === 'lists' ? asked : 'nodes'
   // What is being edited; without changes the page shows what the server keeps.
-  const [draft, setDraftOnly] = useState<Form | null>(unsaved)
+  const [draft, setDraftOnly] = useState<Form | null>(() => guardDraft.get<Form>())
   const setDraft = (f: Form | null) => {
-    unsaved = f
+    guardDraft.set(f)
     setDraftOnly(f)
   }
   const kept = useMemo(() => d && toForm(d), [d])
@@ -155,8 +153,7 @@ export function Protect() {
     }
   }
 
-  if (page.error) return <Notice tone="error">{page.error.message}</Notice>
-  if (!d || !form) return <Loading />
+  if (!d || !form) return page.error ? <Notice tone="error">{page.error.message}</Notice> : <Loading />
   const blOn = form.features.includes('bl')
   // The lists as they will be: with what the server knows of those it has.
   const lists = form.lists.map((l): BlockList & { fresh?: boolean } => {
@@ -176,6 +173,7 @@ export function Protect() {
           </p>
         </div>
       </div>
+      {page.error && <Notice tone="error">{page.error.message}</Notice>}
 
       <Tabs
         label="Разделы защиты"
@@ -359,7 +357,6 @@ export function Protect() {
                     ) : (
                       <span className="muted">{l.fresh ? 'скачается, когда сохраните' : l.enabled ? 'ещё не скачан' : '—'}</span>
                     )}
-                    {l.status === 'fail' && <span className="pt-error line">{l.error}</span>}
                   </span>
                   {!l.builtin && (
                     <Button
@@ -372,6 +369,7 @@ export function Protect() {
                       onClick={() => removeList(l.id)}
                     />
                   )}
+                  {l.status === 'fail' && <span className="pt-error small">{l.error}</span>}
                 </div>
               ))}
             </div>

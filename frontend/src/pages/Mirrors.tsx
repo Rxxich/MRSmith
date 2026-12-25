@@ -52,7 +52,7 @@ export function Mirrors() {
   useNow()
   const list = useAsync(() => api.get<Mirror[]>('mirrors'), [])
   const busy = !!list.data?.some((m) => m.syncing || m.state.status === 'pending')
-  useInterval(() => void list.reload(), busy ? 1500 : 30_000)
+  useInterval(() => list.poll(), busy ? 1500 : 30_000)
   const [form, setForm] = useState<Mirror | 'new' | null>(null)
   const manifests = (list.data || []).filter((m) => m.kind === 'manifest' || m.kind === 'release')
   const files = (list.data || []).filter((m) => m.kind === 'file')

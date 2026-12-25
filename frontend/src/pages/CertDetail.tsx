@@ -21,7 +21,7 @@ export function CertDetail() {
   const nodes = useAsync(() => api.get<NodeList>('nodes'), [])
   const busyIssue = cert.data?.status === 'issuing' || cert.data?.status === 'pending'
   const waiting = !!cert.data?.deploy.some((d) => d.state === 'waiting')
-  useInterval(() => void cert.reload(), busyIssue ? 1500 : waiting ? 5000 : 30_000)
+  useInterval(() => cert.poll(), busyIssue ? 1500 : waiting ? 5000 : 30_000)
   const [editing, setEditing] = useState(false)
   const [renewing, setRenewing] = useState(false)
   useTitle(cert.data?.name || 'Сертификат')

@@ -32,7 +32,11 @@ func decisionKey(node string, id int64) []byte {
 // SetDecisions replaces the active bans of a node: new ones are added,
 // missing ones are marked as ended.
 func (s *Store) SetDecisions(node string, active []nodeproto.Decision) error {
+	if err := s.room(); err != nil {
+		return err
+	}
 	now := s.now().UTC()
+	active = cleanDecisions(active)
 	seen := map[string]bool{}
 	return s.db.Update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bDecision)

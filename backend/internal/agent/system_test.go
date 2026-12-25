@@ -312,14 +312,14 @@ func TestSSHHarden(t *testing.T) {
 	if st, err := ssh(nodeproto.SSHSpec{KeyOnly: true, Ports: []int{22, 2233}}); err != nil {
 		t.Fatalf("add port: %v %+v", err, st.Steps)
 	}
-	if !h.ran("ufw allow 2233/tcp") || !tcpListening()[2233] {
+	if !h.ran("ufw allow 2233/tcp") || !listeningPorts(true)[2233] {
 		t.Fatal("new port not open or not listening")
 	}
 	// step 2: the old port goes
 	if st, err := ssh(nodeproto.SSHSpec{KeyOnly: true, Ports: []int{2233}}); err != nil {
 		t.Fatalf("close old: %v %+v", err, st.Steps)
 	}
-	if !h.ran("ufw delete allow 22/tcp") || tcpListening()[22] {
+	if !h.ran("ufw delete allow 22/tcp") || listeningPorts(true)[22] {
 		t.Fatal("old port still open")
 	}
 	if s := sshStatus(context.Background()); !slices.Equal(s.ManagedPorts, []int{2233}) || !slices.Equal(s.Ports, []int{2233}) {
@@ -358,7 +358,7 @@ func TestSSHHarden(t *testing.T) {
 	if st, err := ssh(nodeproto.SSHSpec{Rollback: true}); err != nil {
 		t.Fatalf("rollback: %v %+v", err, st.Steps)
 	}
-	if exists(filepath.Join(rootDir, "etc/ssh/sshd_config.d/00-mrsmith.conf")) || !tcpListening()[22] || !h.ran("ufw delete allow 2233/tcp") {
+	if exists(filepath.Join(rootDir, "etc/ssh/sshd_config.d/00-mrsmith.conf")) || !listeningPorts(true)[22] || !h.ran("ufw delete allow 2233/tcp") {
 		t.Fatal("rollback incomplete")
 	}
 

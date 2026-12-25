@@ -18,6 +18,14 @@ const (
 	// A refused token is retried rarely: the node may have been deleted.
 	refusedRetry = 10 * time.Minute
 	maxBackoff   = 5 * time.Minute
+
+	// Time for the parts of a sync, each on its own: a CrowdSec that hangs
+	// must not take the time the panel needs to answer.
+	crowdSecTime = 15 * time.Second
+	factsTime    = 30 * time.Second // cscli takes seconds on a small server
+	serverTime   = 20 * time.Second
+	requestTime  = time.Minute
+	answerTime   = 5 * time.Minute // protection and certificates from the panel
 )
 
 // Agent samples the server and reports to the panel.
@@ -124,71 +132,69 @@ func (a *Agent) delivered(ms []nodeproto.Metrics) {
 	a.pending = append([]nodeproto.Metrics(nil), a.pending[i:]...)
 }
 
-// sync sends what has gathered and returns when to sync next.
-func (a *Agent) sync(ctx context.Context, failures *int) time.Duration {
-	ctx, cancel := context.WithTimeout(ctx, time.Minute)
-	defer cancel()
+// gather collects the next report. However long the programs it asks take,
+// the panel must hear from the node in time: with none of them answering this
+// ends in about a minute, and the node counts as lost after a minute and a
+// half.
+func (a *Agent) gather(ctx context.Context) (req nodeproto.SyncRequest, pkgsGen int, csHash string) {
 	info := a.col.Info()
 	info.Targets = a.targetInfo()
 	info.Xray = a.xrayStatus()
 	info.Addrs = publicAddrs()
-	csCtx, csCancel := context.WithTimeout(ctx, 20*time.Second)
+	csCtx, csCancel := context.WithTimeout(ctx, crowdSecTime)
 	a.cs.poll(csCtx)
-	csCancel()
-	csCtx, csCancel = context.WithTimeout(ctx, 20*time.Second)
 	a.cs.pollAlerts(csCtx)
-	csCancel()
-	csCtx, csCancel = context.WithTimeout(ctx, 20*time.Second)
 	a.cs.syncFull(csCtx)
 	csCancel()
-	csCtx, csCancel = context.WithTimeout(ctx, 30*time.Second)
+	csCtx, csCancel = context.WithTimeout(ctx, factsTime)
 	a.cs.facts(csCtx)
 	csCancel()
 	st := a.cs.full()
 	info.CrowdSec = &st
-	decisions, noDecisions, csHash := a.cs.report()
-	alerts := a.cs.takeAlerts()
-	a.guard.rates(ctx) // finds the table and its lists
-	a.guard.poll(ctx)
+	req.CrowdSec, req.CrowdSecEmpty, csHash = a.cs.report()
+	req.CrowdSecAlerts = a.cs.takeAlerts()
+
+	sysCtx, sysCancel := context.WithTimeout(ctx, serverTime)
+	defer sysCancel()
+	a.guard.rates(sysCtx) // finds the table and its lists
+	a.guard.poll(sysCtx)
 	if !a.guard.off {
 		gs := a.guard.status
 		a.protect.status(&gs)
 		gs.Foreign, gs.Flood = exists(rooted(rntGuardUnit)), true
 		info.Guard = &gs
 	}
-	guard := a.guard.report()
-	info.Remnanode = a.watch.status(ctx)
-	job := a.jobs.report()
+	req.Guard = a.guard.report()
+	info.Remnanode = a.watch.status(sysCtx)
+	req.Job = a.jobs.report()
 	// A job that ended goes out with the server as it left it.
-	if job != nil && job.Status != nodeproto.JobRunning {
+	if req.Job != nil && req.Job.Status != nodeproto.JobRunning {
 		a.sysDirty.Store(true)
 	}
-	sysCtx, sysCancel := context.WithTimeout(ctx, 30*time.Second)
 	info.System = a.systemInfo(sysCtx)
-	sysCancel()
-	var pkgs *nodeproto.PackageList
-	var pkgsGen int
-	info.Packages, pkgs, pkgsGen = a.pkgs.report()
-	report := a.certReport()
-	var windows []nodeproto.XrayWindow
-	var xerrs []nodeproto.LogLine
+	info.Packages, req.Packages, pkgsGen = a.pkgs.report()
+	req.Certs = a.certReport()
 	if a.xray != nil {
-		windows, xerrs = a.xray.take()
+		req.Xray, req.XrayErrors = a.xray.take()
 	}
 	a.mu.Lock()
-	samples := append([]nodeproto.Metrics(nil), a.pending...)
+	req.Samples = append([]nodeproto.Metrics(nil), a.pending...)
 	a.mu.Unlock()
-	outs := a.out.report()
-	res, err := a.client.Sync(ctx, nodeproto.SyncRequest{
-		Info: info, Samples: samples, Certs: report, Xray: windows, XrayErrors: xerrs,
-		CrowdSec: decisions, CrowdSecEmpty: noDecisions, CrowdSecAlerts: alerts, Guard: guard, Job: job,
-		Unbanned: a.unbanned, Out: outs, Packages: pkgs,
-	})
+	req.Out, req.Unbanned, req.Info = a.out.report(), a.unbanned, info
+	return req, pkgsGen, csHash
+}
+
+// sync sends what has gathered and returns when to sync next.
+func (a *Agent) sync(ctx context.Context, failures *int) time.Duration {
+	req, pkgsGen, csHash := a.gather(ctx)
+	rctx, cancel := context.WithTimeout(ctx, requestTime)
+	res, err := a.client.Sync(rctx, req)
+	cancel()
 	if err != nil {
 		if a.xray != nil {
-			a.xray.putBack(windows, xerrs)
+			a.xray.putBack(req.Xray, req.XrayErrors)
 		}
-		a.cs.putBackAlerts(alerts)
+		a.cs.putBackAlerts(req.CrowdSecAlerts)
 		*failures++
 		var se *StatusError
 		if errors.As(err, &se) && (se.Status == http.StatusUnauthorized || se.Status == http.StatusForbidden) {
@@ -200,7 +206,7 @@ func (a *Agent) sync(ctx context.Context, failures *int) time.Duration {
 			wait = maxBackoff
 		}
 		if *failures == 1 || *failures%10 == 0 {
-			a.log.Warn("панель недоступна, данные копятся", "err", err, "samples", len(samples), "retry", wait)
+			a.log.Warn("панель недоступна, данные копятся", "err", err, "samples", len(req.Samples), "retry", wait)
 		}
 		return wait
 	}
@@ -208,12 +214,15 @@ func (a *Agent) sync(ctx context.Context, failures *int) time.Duration {
 		a.log.Info("связь с панелью восстановлена", "after", *failures)
 	}
 	*failures = 0
-	a.delivered(samples)
+	a.delivered(req.Samples)
 	a.cs.sent(csHash)
-	a.out.sent(outs)
+	a.out.sent(req.Out)
 	a.pkgs.delivered(pkgsGen)
+	ctx, cancel = context.WithTimeout(ctx, answerTime)
+	defer cancel()
 	a.unbanned = a.unban(ctx, res.Unban)
-	a.guard.sent(guard)
+	a.guard.sent(req.Guard)
+	job := req.Job
 	a.jobs.sent(job)
 	if job != nil && job.Kind == nodeproto.JobAgent && job.Status == nodeproto.JobDone && a.replaced.Load() {
 		a.restart = true
@@ -223,7 +232,7 @@ func (a *Agent) sync(ctx context.Context, failures *int) time.Duration {
 	a.protect.confirm(ctx)
 	a.protect.handle(ctx, res.Guard)
 	protectMoved := a.protect.state() != before
-	for _, st := range report {
+	for _, st := range req.Certs {
 		if cur := a.certState[st.ID+"/"+st.Target]; cur == st {
 			delete(a.certDirty, st.ID+"/"+st.Target)
 		}

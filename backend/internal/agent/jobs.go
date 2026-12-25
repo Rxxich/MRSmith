@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -261,23 +260,6 @@ func (s *stepper) output(text string) {
 }
 
 var errSkip = errors.New("skip")
-
-// runCmd runs a fixed command and returns its output; a failure carries the
-// last lines of it. Tests replace it.
-var runCmd = func(ctx context.Context, timeout time.Duration, name string, args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Env = append(os.Environ(), "DEBIAN_FRONTEND=noninteractive", "LC_ALL=C")
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		if ctx.Err() == context.DeadlineExceeded {
-			return string(out), fmt.Errorf("%s: не уложилось в %s", name, timeout)
-		}
-		return string(out), fmt.Errorf("%s %s: %v: %s", name, strings.Join(firstN(args, 3), " "), err, tail(string(out), 6))
-	}
-	return string(out), nil
-}
 
 func firstN(s []string, n int) []string {
 	if len(s) > n {

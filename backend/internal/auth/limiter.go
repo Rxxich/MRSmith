@@ -1,12 +1,15 @@
 package auth
 
 import (
+	"cmp"
 	"net/netip"
+	"slices"
 	"sync"
 	"time"
 )
 
-// maxEntries bounds memory used by tracking; beyond it, idle keys are dropped first.
+// maxEntries bounds memory used by tracking; beyond it, the keys quiet for
+// longest are dropped, those not blocked first.
 const maxEntries = 100_000
 
 // ipKey groups IPv6 clients by /64, since one host usually controls a whole /64.
@@ -87,12 +90,24 @@ func (l *limiter) success(key string) {
 	delete(l.entries, key)
 }
 
-// evictLocked drops keys that are not blocked right now.
+// evictLocked makes room for a tenth of the keys. Dropping every key that is
+// not blocked would let a flood from many addresses reset the counters.
 func (l *limiter) evictLocked(now time.Time) {
-	for k, a := range l.entries {
-		if now.After(a.blockedUntil) {
-			delete(l.entries, k)
+	keys := make([]string, 0, len(l.entries))
+	for k := range l.entries {
+		keys = append(keys, k)
+	}
+	free := func(k string) int {
+		if now.Before(l.entries[k].blockedUntil) {
+			return 1
 		}
+		return 0
+	}
+	slices.SortFunc(keys, func(a, b string) int {
+		return cmp.Or(free(a)-free(b), l.entries[a].lastSeen.Compare(l.entries[b].lastSeen))
+	})
+	for _, k := range keys[:len(keys)/10+1] {
+		delete(l.entries, k)
 	}
 }
 

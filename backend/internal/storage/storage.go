@@ -107,10 +107,13 @@ func ValidBucketName(name string) error {
 	return nil
 }
 
+// MaxKey is the longest object key, in bytes.
+const MaxKey = 512
+
 // CleanKey validates an object key. Keys look like relative paths.
 func CleanKey(key string) (string, error) {
 	key = strings.TrimSpace(key)
-	if key == "" || len(key) > 512 || !utf8.ValidString(key) {
+	if key == "" || len(key) > MaxKey || !utf8.ValidString(key) {
 		return "", apperr.Bad("имя файла пустое или слишком длинное")
 	}
 	for _, r := range key {

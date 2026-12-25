@@ -2,6 +2,7 @@ package server
 
 import (
 	"cmp"
+	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -303,6 +304,9 @@ func (s *Server) nodeAttention(now time.Time, add func(attentionItem), st *atten
 		if g := in.Guard; n.Protect && g != nil && g.Error != "" {
 			it := item("guard", levelWarn)
 			it.Error = g.Error
+			if g.Applied != "" {
+				it.N = 1 // it works, but not all of it
+			}
 			add(it)
 		}
 		if c := in.CrowdSec; c != nil && c.Installed && !c.Ready && !c.Settling {
@@ -499,7 +503,7 @@ func percent(used, total uint64) int {
 	if total == 0 {
 		return 0
 	}
-	return int(float64(used) / float64(total) * 100)
+	return int(math.Round(float64(used) / float64(total) * 100))
 }
 
 // fileAttention looks at what the panel itself keeps: rule sets, mirrors,
@@ -571,6 +575,11 @@ func (s *Server) fileAttention(now time.Time, add func(attentionItem), st *atten
 			if len(failed.List) > 0 {
 				add(failed)
 			}
+		}
+	}
+	if s.tm != nil {
+		if free, low := s.tm.LowDisk(); low {
+			add(attentionItem{Kind: "paneldisk", Level: levelBad, N: int(free >> 20)})
 		}
 	}
 	if s.bk != nil {

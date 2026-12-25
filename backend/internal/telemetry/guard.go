@@ -67,6 +67,9 @@ func (s *Store) SetGuard(node string, rep *nodeproto.GuardReport) error {
 	if rep == nil {
 		return nil
 	}
+	if err := s.room(); err != nil {
+		return err
+	}
 	now := s.now().UTC()
 	s.gw.Lock()
 	defer s.gw.Unlock()

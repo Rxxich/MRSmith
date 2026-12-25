@@ -159,4 +159,10 @@ cd frontend && npm ci && npm run build
 cd backend && go test ./...
 ```
 
+Интерфейс проверяется в Chrome или Edge на пустой панели, снимки неудачных шагов ложатся в `frontend/e2e/failed`:
+
+```bash
+cd frontend && npm run test:ui
+```
+
 Локально: `.env.local` с `MRSMITH_LISTEN=127.0.0.1:8080` и `MRSMITH_COOKIE_SECURE=false`, затем `scripts/dev.ps1` или `scripts/dev.sh`. Образ `ghcr.io/rxxich/mrsmith` собирается из тегов `v*`.

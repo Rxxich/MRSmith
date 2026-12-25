@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -29,7 +30,7 @@ func testSpec() *nodeproto.GuardSpec {
 
 func TestRenderGuard(t *testing.T) {
 	sp := testSpec()
-	conf := renderGuard(sp, []int{22, 2200}, []int{80, 443, 2222})
+	conf := renderGuard(sp, []int{22, 2200}, []portRange{{80, 80}, {443, 443}, {2222, 2222}})
 	for _, want := range []string{
 		"table inet mrsmith_guard {",
 		"set wl4 { type ipv4_addr; flags interval; auto-merge; elements = { 203.0.113.10 } }",
@@ -80,21 +81,23 @@ func (f *fakeNode) run(_ context.Context, _ time.Duration, name string, args ...
 	defer f.mu.Unlock()
 	line := name + " " + strings.Join(args, " ")
 	f.cmds = append(f.cmds, line)
+	if name == "nft" && args[0] == "-f" && !strings.HasSuffix(args[1], "guard.nft") {
+		script, _ := os.ReadFile(args[1])
+		f.cmds = append(f.cmds, string(script))
+	}
 	if f.failOn != "" && strings.Contains(line, f.failOn) {
 		return "", errors.New("boom")
 	}
 	switch {
-	case name == "nft" && len(args) >= 3 && args[0] == "list" && args[1] == "table":
-		if args[3] == "remnanode_tools" {
-			if f.foreign {
-				return "table", nil
-			}
-			return "", errors.New("no table")
+	case line == "nft list tables":
+		out := "table inet filter\n"
+		if f.foreign {
+			out += "table inet remnanode_tools\n"
 		}
 		if f.table {
-			return "table", nil
+			out += "table inet mrsmith_guard\n"
 		}
-		return "", errors.New("no table")
+		return out, nil
 	case name == "nft" && len(args) == 2 && args[0] == "-f" && strings.HasSuffix(args[1], "guard.nft"):
 		f.table = true
 	case name == "nft" && args[0] == "delete" && args[1] == "table":
@@ -282,36 +285,34 @@ func TestOpenPorts(t *testing.T) {
    0: 00000000000000000000000000000000:01BB 00000000000000000000000000000000:0000 0A
    1: 00000000000000000000000001000000:1F92 00000000000000000000000000000000:0000 0A
 `), 0o644)
-	os.WriteFile(filepath.Join(rootDir, "etc/ufw/user.rules"), []byte("### tuple ### allow tcp 8443 0.0.0.0/0 any 0.0.0.0/0 in\n### tuple ### allow udp 53 0.0.0.0/0 any 0.0.0.0/0 in\n### tuple ### allow any 10000:10002 0.0.0.0/0 any 0.0.0.0/0 in\n"), 0o644)
-	got := listeningPorts()
-	sortInts(got)
-	if !slices.Equal(got, []int{443, 2222}) {
+	os.WriteFile(filepath.Join(rootDir, "etc/ufw/user.rules"), []byte("### tuple ### allow tcp 8443 0.0.0.0/0 any 0.0.0.0/0 in\n### tuple ### allow udp 53 0.0.0.0/0 any 0.0.0.0/0 in\n### tuple ### allow any 10000:10250 0.0.0.0/0 any 0.0.0.0/0 in\n"), 0o644)
+	if got := listeningPorts(false); len(got) != 2 || !got[443] || !got[2222] {
 		t.Fatalf("listening: %v", got)
 	}
-	if u := ufwPorts(); !slices.Equal(u, []int{8443, 10000, 10001, 10002}) {
+	if got := listeningPorts(true); len(got) != 4 || !got[8081] || !got[8082] {
+		t.Fatalf("listening with loopback: %v", got)
+	}
+	if u := rangeList(ufwPorts()); u != "8443, 10000-10250" {
 		t.Fatalf("ufw: %v", u)
 	}
 	p := newProtector(&Agent{})
-	open := p.openPorts(context.Background())
-	for _, want := range []int{80, 443, 2222, 8443} {
-		if !slices.Contains(open, want) {
-			t.Fatalf("open ports %v lack %d", open, want)
-		}
+	if open := rangeList(p.openPorts()); open != "80, 443, 2222, 8443, 10000-10250" {
+		t.Fatalf("open ports: %s", open)
 	}
 	// a port that stopped listening stays for a day
 	os.WriteFile(filepath.Join(rootDir, "proc/net/tcp"), []byte("header\n"), 0o644)
-	if open := p.openPorts(context.Background()); !slices.Contains(open, 2222) {
+	if open := rangeList(p.openPorts()); !strings.Contains(open, "2222") {
 		t.Fatalf("sticky port gone: %v", open)
 	}
 }
 
 func TestRenderFlood(t *testing.T) {
 	sp := testSpec()
-	if conf := renderGuard(sp, []int{22}, []int{443}); strings.Contains(conf, "chain early") || strings.Contains(conf, "c_udpflood") {
+	if conf := renderGuard(sp, []int{22}, []portRange{{443, 443}}); strings.Contains(conf, "chain early") || strings.Contains(conf, "c_udpflood") {
 		t.Fatalf("flood rules without the feature:\n%s", conf)
 	}
 	sp.Features = append(sp.Features, nodeproto.FeatFlood)
-	conf := renderGuard(sp, []int{22}, []int{443})
+	conf := renderGuard(sp, []int{22}, []portRange{{443, 443}})
 	early, input, _ := strings.Cut(conf, "chain input {")
 	for _, want := range []string{
 		"type filter hook prerouting priority -300; policy accept;",
@@ -334,8 +335,138 @@ func TestRenderFlood(t *testing.T) {
 	// For a check by nft itself: MRSMITH_GUARD_OUT=/tmp/g.nft go test -run RenderFlood
 	if out := os.Getenv("MRSMITH_GUARD_OUT"); out != "" {
 		sp.Features, sp.ConnLimit = nodeproto.GuardFeatures, 1000
-		if err := os.WriteFile(out, []byte(renderGuard(sp, []int{22}, []int{80, 443})), 0o600); err != nil {
+		if err := os.WriteFile(out, []byte(renderGuard(sp, []int{22}, []portRange{{80, 80}, {443, 443}})), 0o600); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+// protectorAt is a protector over fake commands and a panel with one list.
+func protectorAt(t *testing.T, lists map[string]nodeproto.ListBody) (*Agent, *fakeNode) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var in nodeproto.ListRequest
+		json.NewDecoder(r.Body).Decode(&in)
+		b, ok := lists[in.ID]
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		json.NewEncoder(w).Encode(b)
+	}))
+	oldRoot, oldProc, oldRun, oldLook := rootDir, procRoot, runCmd, lookPath
+	rootDir = t.TempDir()
+	procRoot = rootDir + "/"
+	f := &fakeNode{}
+	runCmd = f.run
+	lookPath = func(string) (string, bool) { return "/usr/sbin/x", true }
+	t.Cleanup(func() {
+		srv.Close()
+		rootDir, procRoot, runCmd, lookPath = oldRoot, oldProc, oldRun, oldLook
+	})
+	return New(&Config{Panel: srv.URL, Token: "tok", Mode: "manage"}, slog.New(slog.NewTextHandler(io.Discard, nil))), f
+}
+
+func TestProtectorTimerAndRestart(t *testing.T) {
+	a, f := protectorAt(t, map[string]nodeproto.ListBody{"gov": {ID: "gov", Version: "g1", V4: []string{"95.173.0.0/16"}}})
+	p, ctx, sp := a.protect, context.Background(), testSpec()
+
+	// The timer took the table off before the panel answered: the next good
+	// sync must not call the protection applied.
+	p.handle(ctx, sp)
+	f.table = false
+	p.confirm(ctx)
+	p.handle(ctx, sp)
+	if p.applied != "" || p.failed != "v1" || !strings.Contains(p.err, "сейф-таймером") {
+		t.Fatalf("a table taken off counts as applied: %+v", p)
+	}
+
+	// The agent restarts between applying and the first good sync: it still
+	// stops the timer.
+	sp.Version = "v2"
+	p.handle(ctx, sp)
+	p = newProtector(a)
+	if p.pending != "v2" {
+		t.Fatalf("pending forgotten: %+v", p)
+	}
+	stops := f.count("systemctl stop mrsmith-guard-safety.timer")
+	p.confirm(ctx)
+	if p.applied != "v2" || p.pending != "" || f.count("systemctl stop mrsmith-guard-safety.timer") != stops+1 {
+		t.Fatalf("confirm after a restart: %+v", p)
+	}
+	p.handle(ctx, sp)
+
+	// nftables emptied by another program: put back once, then with a pause.
+	f.table = false
+	p.handle(ctx, sp)
+	if !f.table || p.pending != "v2" {
+		t.Fatalf("the table was not put back: %+v", p)
+	}
+	p.confirm(ctx)
+	f.table = false
+	loads := f.count("guard.nft")
+	p.handle(ctx, sp)
+	if f.table || f.count("guard.nft") != loads {
+		t.Fatal("put back again at once")
+	}
+	p.goneAt = time.Now().Add(-time.Hour)
+	p.handle(ctx, sp)
+	if !f.table {
+		t.Fatal("not put back later")
+	}
+
+	// nft does not answer: nothing is decided from that.
+	p.confirm(ctx)
+	f.failOn = "nft list tables"
+	p.handle(ctx, sp)
+	if p.applied != "v2" || !strings.Contains(p.err, "nft не отвечает") {
+		t.Fatalf("nft silent: %+v", p)
+	}
+	f.failOn = ""
+	p.handle(ctx, sp)
+	if p.err != "" {
+		t.Fatalf("the error stays: %q", p.err)
+	}
+}
+
+func TestProtectorListRetry(t *testing.T) {
+	a, f := protectorAt(t, map[string]nodeproto.ListBody{"gov": {ID: "gov", Version: "g1", V4: []string{"95.173.0.0/16"}}})
+	p, ctx, sp := a.protect, context.Background(), testSpec()
+	f.failOn = "mrsmith-list-"
+	p.handle(ctx, sp)
+	p.confirm(ctx)
+	p.handle(ctx, sp)
+	if p.applied != "v1" || !strings.Contains(p.err, "блок-лист gov") {
+		t.Fatalf("a list that failed is not told about: %+v", p)
+	}
+	f.failOn = ""
+	tries := f.count("mrsmith-list-")
+	p.handle(ctx, sp)
+	if f.count("mrsmith-list-") != tries {
+		t.Fatal("tried again at once")
+	}
+	p.listsAt = time.Time{}
+	p.handle(ctx, sp)
+	if f.count("mrsmith-list-") != tries+1 || p.err != "" || p.lists["gov"] != "g1" {
+		t.Fatalf("not loaded later: %+v", p)
+	}
+
+	// A code that is not one never becomes a path.
+	bad := testSpec()
+	bad.Version, bad.Lists = "v9", []nodeproto.GuardList{{ID: "../../x", Version: "1"}}
+	p.handle(ctx, bad)
+	if p.applied != "v1" || !strings.Contains(p.err, "неверный код списка") {
+		t.Fatalf("bad list: %+v", p)
+	}
+}
+
+func TestRestoreManyBans(t *testing.T) {
+	a, f := protectorAt(t, nil)
+	var bans []nodeproto.GuardEntry
+	for i := range 2500 {
+		bans = append(bans, nodeproto.GuardEntry{IP: "9.9." + strconv.Itoa(i/250) + "." + strconv.Itoa(i%250), Until: time.Now().Add(time.Hour)})
+	}
+	a.protect.restoreBans(context.Background(), bans)
+	if f.count("nft -f") != 1 || strings.Count(strings.Join(f.cmds, ""), "timeout") != 2500 {
+		t.Fatalf("%d runs of nft", f.count("nft -f"))
 	}
 }

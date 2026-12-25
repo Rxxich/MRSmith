@@ -1327,8 +1327,10 @@ export function WorldMap({ nodes, points, events, fresh, mode, liveFor, outFor, 
     let gl: GlobeGL | null = null
     try {
       gl = glCanvas.current ? GlobeGL.create(glCanvas.current) : null
-      gl?.bakeLines(world.land, world.borders)
-      gl?.setCities(CITIES)
+      gl?.first(() => {
+        gl!.bakeLines(world.land, world.borders)
+        gl!.setCities(CITIES)
+      })
     } catch {
       gl = null
     }
@@ -1405,6 +1407,11 @@ export function WorldMap({ nodes, points, events, fresh, mode, liveFor, outFor, 
       raf = requestAnimationFrame(frame)
       const s = st.current
       if (!s.visible || document.hidden) return
+      try {
+        if (gl && !gl.ready(ms)) return
+      } catch {
+        gl = null
+      }
       keepPace(ms)
       const c = s.colors
       const t = ms / 1000

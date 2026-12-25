@@ -74,6 +74,9 @@ func (s *Store) AddAlerts(node string, list []nodeproto.Alert) error {
 	if len(list) == 0 {
 		return nil
 	}
+	if err := s.room(); err != nil {
+		return err
+	}
 	now := s.now()
 	oldest := now.Add(-s.keep)
 	return s.db.Update(func(tx *bolt.Tx) error {

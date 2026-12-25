@@ -79,7 +79,7 @@ export function Certs() {
   const page = useAsync(() => api.get<CertsPage>('certs'), [])
   const nodes = useAsync(() => api.get<NodeList>('nodes'), [])
   const issuing = !!page.data?.certs.some((c) => c.status === 'issuing' || c.status === 'pending')
-  useInterval(() => void page.reload(), issuing ? 2000 : 30_000)
+  useInterval(() => page.poll(), issuing ? 2000 : 30_000)
   const [form, setForm] = useState(false)
   const [addAccount, setAddAccount] = useState(false)
   const d = page.data

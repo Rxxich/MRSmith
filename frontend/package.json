@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test:ui": "node e2e/run.mjs"
   },
   "dependencies": {
     "@fontsource-variable/golos-text": "5.3.1",

@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -17,11 +18,14 @@ import (
 )
 
 const (
-	xrayWindow   = 5 * time.Minute
-	xrayPoll     = 2 * time.Second
-	maxConnKeys  = 20000
-	maxDestKeys  = 50000
-	maxWindows   = 72 // six hours while the panel is away
+	xrayWindow  = 5 * time.Minute
+	xrayPoll    = 2 * time.Second
+	maxConnKeys = 20000
+	maxDestKeys = 50000
+	maxWindows  = 72 // six hours while the panel is away
+	// Rows of the finished windows kept for the panel: about 20 MB of memory
+	// and a report of 7 MB (the panel takes none over 32 MB).
+	maxReadyRows = 100_000
 	maxErrLines  = 200
 	maxLineBytes = 16 << 10
 )
@@ -146,6 +150,7 @@ func (c connSum) more(at time.Time) connSum { return connSum{c.n + 1, at} }
 // xrayWindowAcc gathers one window.
 type xrayWindowAcc struct {
 	from    time.Time
+	text    map[string]string     // each name once, apart from its log line
 	conns   map[[2]string]connSum // user, ip
 	dests   map[destKey]int
 	rejects map[string]connSum
@@ -153,26 +158,41 @@ type xrayWindowAcc struct {
 }
 
 func newWindow(from time.Time) *xrayWindowAcc {
-	return &xrayWindowAcc{from: from, conns: map[[2]string]connSum{}, dests: map[destKey]int{}, rejects: map[string]connSum{}}
+	return &xrayWindowAcc{from: from, text: map[string]string{}, conns: map[[2]string]connSum{}, dests: map[destKey]int{}, rejects: map[string]connSum{}}
+}
+
+// own returns the text without the log line it was cut from: a map key would
+// keep the whole line in memory.
+func (w *xrayWindowAcc) own(s string) string {
+	if v, ok := w.text[s]; ok {
+		return v
+	}
+	v := strings.Clone(s)
+	w.text[v] = v
+	return v
 }
 
 func (w *xrayWindowAcc) add(l xrayLine, at time.Time) {
 	if !l.Accepted {
 		if c, ok := w.rejects[l.IP]; ok || len(w.rejects) < maxConnKeys {
-			w.rejects[l.IP] = c.more(at)
+			w.rejects[w.own(l.IP)] = c.more(at)
 		} else {
 			w.dropped++
 		}
 		return
 	}
 	ck, dk := [2]string{l.User, l.IP}, destKey{User: l.User, IP: l.IP, Host: l.Host, Out: l.Out, Port: l.Port}
-	if c, ok := w.conns[ck]; ok || len(w.conns) < maxConnKeys {
+	if c, ok := w.conns[ck]; ok {
 		w.conns[ck] = c.more(at)
+	} else if len(w.conns) < maxConnKeys {
+		w.conns[[2]string{w.own(l.User), w.own(l.IP)}] = c.more(at)
 	} else {
 		w.dropped++
 	}
-	if _, ok := w.dests[dk]; ok || len(w.dests) < maxDestKeys {
-		w.dests[dk]++
+	if n, ok := w.dests[dk]; ok {
+		w.dests[dk] = n + 1
+	} else if len(w.dests) < maxDestKeys {
+		w.dests[destKey{User: w.own(l.User), IP: w.own(l.IP), Host: w.own(l.Host), Out: w.own(l.Out), Port: l.Port}] = 1
 	} else {
 		w.dropped++
 	}
@@ -201,11 +221,13 @@ func (w *xrayWindowAcc) done() nodeproto.XrayWindow {
 // tailer follows a log file that logrotate may truncate (copytruncate) or
 // replace. It starts at the end: old lines are not counted.
 type tailer struct {
-	path    string
-	f       *os.File
-	fi      os.FileInfo
-	off     int64
-	partial []byte
+	path string
+	f    *os.File
+	fi   os.FileInfo
+	off  int64
+	buf  []byte
+	have int  // bytes of a line not finished yet, at the start of buf
+	skip bool // inside a line too long to keep
 }
 
 func (t *tailer) open(fromStart bool) error {
@@ -221,7 +243,7 @@ func (t *tailer) open(fromStart bool) error {
 	if t.f != nil {
 		t.f.Close()
 	}
-	t.f, t.fi, t.partial = f, fi, nil
+	t.f, t.fi, t.have, t.skip = f, fi, 0, false
 	t.off = 0
 	if !fromStart {
 		t.off = fi.Size()
@@ -252,32 +274,38 @@ func (t *tailer) poll(fn func(string)) {
 	}
 	if fi, err := t.f.Stat(); err == nil && fi.Size() < t.off {
 		// Truncated (copytruncate): start over.
-		t.off, t.partial = 0, nil
+		t.off, t.have, t.skip = 0, 0, false
 	}
 	t.read(fn)
 }
 
 func (t *tailer) read(fn func(string)) {
-	buf := make([]byte, 256<<10)
+	if t.buf == nil {
+		t.buf = make([]byte, 4*maxLineBytes)
+	}
 	for {
-		n, err := t.f.ReadAt(buf, t.off)
+		room := t.buf[t.have:]
+		n, err := t.f.ReadAt(room, t.off)
 		if n > 0 {
 			t.off += int64(n)
-			data := append(t.partial, buf[:n]...)
+			data := t.buf[:t.have+n]
 			for {
 				i := bytes.IndexByte(data, '\n')
 				if i < 0 {
 					break
 				}
-				fn(string(bytes.TrimRight(data[:i], "\r")))
+				if !t.skip {
+					fn(string(bytes.TrimRight(data[:i], "\r")))
+				}
+				t.skip = false
 				data = data[i+1:]
 			}
 			if len(data) > maxLineBytes {
-				data = nil // an endless line: drop it
+				data, t.skip = nil, true // an endless line: drop it to its end
 			}
-			t.partial = append([]byte(nil), data...)
+			t.have = copy(t.buf, data)
 		}
-		if err != nil || n < len(buf) {
+		if err != nil || n < len(room) {
 			if err != nil && err != io.EOF {
 				t.f.Close()
 				t.f = nil
@@ -338,12 +366,38 @@ func (x *xrayLogs) line(s string) {
 
 func (x *xrayLogs) closeLocked() {
 	if x.cur != nil && !x.cur.empty() {
-		x.ready = append(x.ready, x.cur.done())
-		if over := len(x.ready) - maxWindows; over > 0 {
-			x.ready = x.ready[over:]
-		}
+		x.ready = trimWindows(append(x.ready, x.cur.done()))
 	}
 	x.cur = nil
+}
+
+// trimWindows bounds what waits for the panel. Where the clients went is the
+// long part: the oldest windows lose that first, then they go altogether.
+func trimWindows(list []nodeproto.XrayWindow) []nodeproto.XrayWindow {
+	rows := 0
+	for _, w := range list {
+		rows += len(w.Conns) + len(w.Dests) + len(w.Rejects)
+	}
+	for i := range list {
+		if w := &list[i]; rows > maxReadyRows && len(w.Dests) > 0 {
+			rows -= len(w.Dests)
+			for _, d := range w.Dests {
+				w.Dropped += d.N
+			}
+			w.Dests = nil
+		}
+	}
+	over := max(0, len(list)-maxWindows)
+	for _, w := range list[:over] {
+		rows -= len(w.Conns) + len(w.Rejects)
+	}
+	for ; rows > maxReadyRows && over < len(list); over++ {
+		rows -= len(list[over].Conns) + len(list[over].Rejects)
+	}
+	if over == 0 {
+		return list
+	}
+	return slices.Clone(list[over:]) // a mere reslice would keep the rest in memory
 }
 
 func (x *xrayLogs) errorLine(s string) {
@@ -382,10 +436,7 @@ func (x *xrayLogs) take() ([]nodeproto.XrayWindow, []nodeproto.LogLine) {
 func (x *xrayLogs) putBack(w []nodeproto.XrayWindow, e []nodeproto.LogLine) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	x.ready = append(w, x.ready...)
-	if over := len(x.ready) - maxWindows; over > 0 {
-		x.ready = x.ready[over:]
-	}
+	x.ready = trimWindows(append(w, x.ready...))
 	if len(x.errLine) < maxErrLines {
 		x.errLine = append(e, x.errLine...)
 		if len(x.errLine) > maxErrLines {

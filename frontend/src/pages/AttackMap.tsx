@@ -238,7 +238,7 @@ export default function AttackMap() {
   const data = useAsync(() => (qs ? api.get<MapData>(`security/map?${qs}`) : new Promise<MapData>(() => {})), [qs])
   // A tab in the background does not ask: the map is caught up when it is
   // looked at again.
-  useInterval(() => void (qs && !document.hidden && data.reload()), POLL_MS)
+  useInterval(() => { if (qs) data.poll() }, POLL_MS)
   const allNodes = useAsync(() => api.get<NodeList>('nodes'), [])
   // The heat changes slowly: it comes on its own every two minutes.
   const heatQS = cfg && visual.heat ? new URLSearchParams({ days: String(visual.heatDays), ...whose }).toString() : ''
@@ -246,7 +246,7 @@ export default function AttackMap() {
     () => (heatQS ? api.get<{ heat: HeatCell[] }>(`security/map/heat?${heatQS}`) : Promise.resolve({ heat: [] as HeatCell[] })),
     [heatQS],
   )
-  useInterval(() => void (heatQS && !document.hidden && heat.reload()), 120_000)
+  useInterval(() => { if (heatQS) heat.poll() }, 120_000)
   const reloadRef = useRef(() => {})
   reloadRef.current = () => {
     if (qs) data.reload()

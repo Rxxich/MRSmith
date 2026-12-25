@@ -73,7 +73,7 @@ func (s *Server) serveFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key, err := url.PathUnescape(escKey)
-	if err != nil {
+	if err != nil || len(key) > storage.MaxKey {
 		http.NotFound(w, r)
 		return
 	}

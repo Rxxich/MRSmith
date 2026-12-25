@@ -1,7 +1,7 @@
 import { type FormEvent, useState } from 'react'
 import { IconArrowLeft, IconLogin } from '@tabler/icons-react'
 import { useAuth } from '../app/auth'
-import { AnvilMark } from '../app/Shell'
+import { AnvilMark } from '../app/AnvilMark'
 import { ApiError, errorText } from '../lib/api'
 import { useTitle } from '../lib/hooks'
 import { Button, Field, Input, Notice } from '../ui/core'

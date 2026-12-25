@@ -25,10 +25,11 @@ func (e *env) waitBuilt(p, id string) []byte {
 	for i := 0; i < 100; i++ {
 		_, body = e.do("GET", p+"/rulesets/"+id, nil, nil)
 		var rs struct {
-			State struct{ Status string }
+			State   struct{ Status string }
+			Running bool // the state is written a moment before the build ends
 		}
 		json.Unmarshal(body, &rs)
-		if rs.State.Status != "pending" {
+		if rs.State.Status != "pending" && !rs.Running {
 			return body
 		}
 		time.Sleep(50 * time.Millisecond)

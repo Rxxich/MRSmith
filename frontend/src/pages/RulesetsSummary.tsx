@@ -11,7 +11,7 @@ import { EventList } from './parts'
 /** All sets at a glance: figures, what is broken, what changed lately. */
 export function RulesetsSummary({ list }: { list: Ruleset[] }) {
   const ov = useAsync(() => api.get<Overview>('overview'), [])
-  useInterval(() => void ov.reload(), 20_000)
+  useInterval(() => ov.poll(), 20_000)
   const o = ov.data
   const failing = list.filter((r) => r.state.status === 'error' || r.state.error || r.retry?.nextAt || r.retry?.gaveUp)
   const downloads = list.reduce((n, r) => n + rulesetDownloads(r).downloads, 0)

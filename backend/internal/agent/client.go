@@ -32,7 +32,12 @@ func NewClient(panel, token string) *Client {
 		MaxIdleConns:          4,
 		MaxIdleConnsPerHost:   4,
 	}
-	return &Client{Panel: panel, Token: token, http: &http.Client{Transport: tr, Timeout: 2 * time.Minute}}
+	return &Client{Panel: panel, Token: token, http: &http.Client{
+		Transport: tr, Timeout: 2 * time.Minute,
+		// A redirect could take the token and the certificates to another
+		// server: the panel's address is the one in the agent's settings.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}}
 }
 
 // StatusError is an answer of the panel other than 2xx.
@@ -45,7 +50,17 @@ func (e *StatusError) Error() string {
 	return fmt.Sprintf("панель ответила %d: %s", e.Status, e.Msg)
 }
 
+const (
+	maxAnswer = 4 << 20
+	maxList   = 32 << 20 // a block list of half a million networks
+)
+
 func (c *Client) post(ctx context.Context, path string, in, out any) error {
+	return c.postUpTo(ctx, path, maxAnswer, in, out)
+}
+
+// postUpTo is post for an answer of at most limit bytes.
+func (c *Client) postUpTo(ctx context.Context, path string, limit int64, in, out any) error {
 	body, err := json.Marshal(in)
 	if err != nil {
 		return err
@@ -64,9 +79,12 @@ func (c *Client) post(ctx context.Context, path string, in, out any) error {
 		return err
 	}
 	defer res.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(res.Body, 4<<20))
+	raw, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
 	if err != nil {
 		return err
+	}
+	if int64(len(raw)) > limit {
+		return fmt.Errorf("ответ панели больше %d МБ", limit>>20)
 	}
 	if res.StatusCode/100 != 2 {
 		var e nodeproto.Error
@@ -128,7 +146,7 @@ func (c *Client) Cert(ctx context.Context, id string) (*nodeproto.CertBundle, er
 // List fetches one block list from the panel.
 func (c *Client) List(ctx context.Context, id string) (*nodeproto.ListBody, error) {
 	var out nodeproto.ListBody
-	if err := c.post(ctx, nodeproto.PathList, nodeproto.ListRequest{ID: id}, &out); err != nil {
+	if err := c.postUpTo(ctx, nodeproto.PathList, maxList, nodeproto.ListRequest{ID: id}, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"strings"
@@ -36,6 +37,8 @@ const (
 type dockerCache struct {
 	at   time.Time
 	list []certTarget
+	// plain are the containers without nginx, by ID: not asked again.
+	plain map[string]bool
 }
 
 // dockerTargets returns the nginx containers' certificates, looked up at
@@ -53,8 +56,14 @@ func (a *Agent) dockerTargets() []certTarget {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	a.docker = &dockerCache{at: a.now(), list: discoverDocker(ctx, remnanodeBase())}
-	return a.docker.list
+	var plain map[string]bool
+	if a.docker != nil {
+		plain = a.docker.plain
+	}
+	c := &dockerCache{at: a.now(), plain: map[string]bool{}}
+	c.list = discoverDocker(ctx, remnanodeBase(), plain, c.plain)
+	a.docker = c
+	return c.list
 }
 
 type dockerMount struct {
@@ -63,25 +72,33 @@ type dockerMount struct {
 	Destination string `json:"Destination"`
 }
 
-func discoverDocker(ctx context.Context, base string) []certTarget {
-	out, err := runCmd(ctx, 15*time.Second, "docker", "ps", "--format", "{{.Names}}")
+func discoverDocker(ctx context.Context, base string, known, plain map[string]bool) []certTarget {
+	out, err := runCmd(ctx, 15*time.Second, "docker", "ps", "--no-trunc", "--format", "{{.ID}}|{{.Names}}")
 	if err != nil {
 		return nil
 	}
 	var list []certTarget
 	used := map[string]bool{}
 	checked := 0
-	for _, c := range strings.Fields(out) {
+	for _, line := range strings.Fields(out) {
+		id, c, _ := strings.Cut(line, "|")
 		// The node's own nginx has its target.
 		if c == base || c == base+"-proxy" || !containerNameRe.MatchString(c) {
+			continue
+		}
+		if known[id] {
+			plain[id] = true
 			continue
 		}
 		if checked++; checked > maxDockerChecked {
 			break
 		}
 		conf, err := runCmd(ctx, 15*time.Second, "docker", "exec", c, "nginx", "-T")
-		if err != nil {
-			continue // no nginx in it, or its config is broken
+		if err != nil { // no nginx in it, or its config is broken
+			if strings.Contains(conf, "executable file not found") {
+				plain[id] = true
+			}
+			continue
 		}
 		raw, err := runCmd(ctx, 15*time.Second, "docker", "inspect", "-f", "{{json .Mounts}}", c)
 		if err != nil {
@@ -163,6 +180,26 @@ func hostPath(p string, mounts []dockerMount) string {
 	return path.Join(m.Source, strings.TrimPrefix(p, path.Clean(m.Destination)))
 }
 
+// staysInMount: a container can put a link into the folder it was given; the
+// agent, which is root on the server, must not write where it points.
+func staysInMount(p string, mounts []dockerMount) bool {
+	host := hostPath(p, mounts)
+	real, err := filepath.EvalSymlinks(rooted(host))
+	if err != nil {
+		return !exists(rooted(host)) // no such file: told about below
+	}
+	for _, m := range mounts {
+		if m.Type != "bind" || !path.IsAbs(m.Source) {
+			continue
+		}
+		dir, err := filepath.EvalSymlinks(rooted(m.Source))
+		if err == nil && (real == dir || strings.HasPrefix(real, dir+string(filepath.Separator))) {
+			return true
+		}
+	}
+	return false
+}
+
 func dockerTarget(container string, i int, p certPair, mounts []dockerMount, used map[string]bool) certTarget {
 	name := "docker-" + strings.Trim(nonName.ReplaceAllString(strings.ToLower(container), "-"), "-")
 	if len(name) > 34 {
@@ -188,6 +225,8 @@ func dockerTarget(container string, i int, p certPair, mounts []dockerMount, use
 	switch {
 	case hc == "" || hk == "":
 		t.Note = fmt.Sprintf("%s лежит внутри контейнера: смонтируйте папку с сертификатом с сервера (-v), тогда агент сможет его менять", p.cert)
+	case !staysInMount(p.cert, mounts) || !staysInMount(p.key, mounts):
+		t.Note = p.cert + " — ссылка на файл вне папки, которую видит контейнер: агент не пойдёт по ней"
 	case !isCertFile(rooted(hc)):
 		t.Note = "в " + hc + " не сертификат PEM: агент не перезапишет такой файл"
 	case !isKeyFile(rooted(hk)):

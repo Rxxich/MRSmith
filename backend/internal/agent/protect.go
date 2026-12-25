@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -39,6 +38,9 @@ const (
 	portsSticky   = 24 * time.Hour
 	rntGuardUnit  = "/etc/systemd/system/remnanode-tools-guard.service"
 	listChunkSize = 1000
+	listsRetry    = 5 * time.Minute
+	goneRetry     = 5 * time.Minute
+	sshEvery      = 10 * time.Minute
 )
 
 type protector struct {
@@ -51,6 +53,13 @@ type protector struct {
 	err     string
 	portsAt time.Time
 	portsOn string
+	listsAt time.Time // no list is tried again before
+	goneAt  time.Time // when the table was last found missing
+	// ssh is what sshPorts found while the ports of sshOn were listening:
+	// sshd and ss are asked again when those change.
+	ssh   []int
+	sshOn string
+	sshAt time.Time
 	// refresh asks for the ports at the next sample (SSH moved).
 	refresh atomic.Bool
 	// started: lists were refilled after this agent started (the table
@@ -60,6 +69,7 @@ type protector struct {
 
 type protectorState struct {
 	Applied string            `json:"applied"`
+	Pending string            `json:"pending,omitempty"`
 	Shape   string            `json:"shape"`
 	Lists   map[string]string `json:"lists"`
 	Failed  string            `json:"failed,omitempty"`
@@ -70,7 +80,7 @@ func newProtector(a *Agent) *protector {
 	if raw, err := os.ReadFile(rooted(guardState)); err == nil {
 		var st protectorState
 		if json.Unmarshal(raw, &st) == nil {
-			p.applied, p.shape, p.failed = st.Applied, st.Shape, st.Failed
+			p.applied, p.pending, p.shape, p.failed = st.Applied, st.Pending, st.Shape, st.Failed
 			if st.Lists != nil {
 				p.lists = st.Lists
 			}
@@ -84,7 +94,7 @@ func (p *protector) save() {
 		_ = os.Remove(rooted(guardState))
 		return
 	}
-	raw, _ := json.Marshal(protectorState{Applied: p.applied, Shape: p.shape, Lists: p.lists, Failed: p.failed})
+	raw, _ := json.Marshal(protectorState{Applied: p.applied, Pending: p.pending, Shape: p.shape, Lists: p.lists, Failed: p.failed})
 	if err := os.MkdirAll(filepath.Dir(rooted(guardState)), 0o700); err == nil {
 		_ = os.WriteFile(rooted(guardState), raw, 0o600)
 	}
@@ -95,10 +105,10 @@ func (p *protector) table() (family, name string) {
 	return f, n
 }
 
-func (p *protector) tableExists(ctx context.Context) bool {
+// there says whether the table is loaded; an error means nft did not answer.
+func (p *protector) there(ctx context.Context) (bool, error) {
 	f, n := p.table()
-	_, err := runCmd(ctx, 10*time.Second, "nft", "list", "table", f, n)
-	return err == nil
+	return hasTable(ctx, f, n)
 }
 
 // foreign: remnanode-tools protects this server; two guards would fight.
@@ -106,8 +116,8 @@ func foreignGuard(ctx context.Context) bool {
 	if exists(rooted(rntGuardUnit)) {
 		return true
 	}
-	_, err := runCmd(ctx, 10*time.Second, "nft", "list", "table", "inet", "remnanode_tools")
-	return err == nil
+	have, _ := hasTable(ctx, "inet", "remnanode_tools")
+	return have
 }
 
 // state sums up what the panel is told, to notice a change.
@@ -126,6 +136,10 @@ func (p *protector) confirm(ctx context.Context) {
 		return
 	}
 	_, _ = runCmd(ctx, 15*time.Second, "systemctl", "stop", guardSafety+".timer")
+	// The timer may have fired before this sync: handle tells about it then.
+	if have, err := p.there(ctx); err != nil || !have {
+		return
+	}
 	p.applied, p.pending = p.pending, ""
 	p.save()
 }
@@ -135,8 +149,16 @@ func (p *protector) handle(ctx context.Context, sp *nodeproto.GuardSpec) {
 	if sp == nil {
 		return
 	}
+	have := false
+	if p.applied != "" || p.pending != "" {
+		var err error
+		if have, err = p.there(ctx); err != nil {
+			p.err = "nft не отвечает: " + err.Error()
+			return
+		}
+	}
 	// The safety timer took the table off after an apply: report it once.
-	if p.pending != "" && !p.tableExists(ctx) {
+	if p.pending != "" && !have {
 		p.failed, p.pending, p.applied = p.pending, "", ""
 		p.err = "защита снята сейф-таймером: после применения агент не смог связаться с панелью"
 		p.save()
@@ -152,26 +174,34 @@ func (p *protector) handle(ctx context.Context, sp *nodeproto.GuardSpec) {
 		p.err = "агент в режиме «только наблюдать»: защиту ставить нельзя"
 		return
 	}
-	// First word from the panel after a start: the table may be there with
-	// empty list sets (after a reboot) or gone.
-	if !p.started && p.applied != "" {
-		p.started = true
-		if !p.tableExists(ctx) {
-			p.applied, p.shape = "", ""
-		} else if sp.Version == p.applied && p.shape == shapeOf(sp) {
-			for _, l := range sp.Lists {
-				if b, err := p.listBody(ctx, l); err == nil {
-					_ = p.loadList(ctx, b)
-				}
-			}
-			p.portsAt = time.Time{}
+	if err := checkGuardSpec(sp); err != nil {
+		p.err = err.Error()
+		return
+	}
+	// Another program emptied nftables (a restart of its service does), or
+	// the server was rebooted: the table is put back. Not at every sync, for
+	// that program may do it again and again.
+	if p.applied != "" && !have {
+		if time.Since(p.goneAt) < goneRetry {
 			return
 		}
+		p.goneAt = time.Now()
+		p.a.log.Warn("таблицы защиты нет в nftables, ставлю её заново")
+		p.applied, p.shape = "", ""
 	}
+	first := !p.started
 	p.started = true
 	// The same profile is applied again only when this agent builds the
 	// table differently from the one in force.
-	if sp.Version == p.applied && p.shape == shapeOf(sp) || sp.Version == p.pending || sp.Version == p.failed {
+	if sp.Version == p.applied && p.shape == shapeOf(sp) {
+		if first { // after a reboot the table is there with empty lists
+			p.lists = map[string]string{}
+			p.portsAt = time.Time{}
+		}
+		p.fillLists(ctx, sp)
+		return
+	}
+	if sp.Version == p.pending || sp.Version == p.failed {
 		return
 	}
 	if err := p.apply(ctx, sp); err != nil {
@@ -180,6 +210,35 @@ func (p *protector) handle(ctx context.Context, sp *nodeproto.GuardSpec) {
 		return
 	}
 	p.err = ""
+}
+
+// fillLists loads the lists the table has not got in this version. One that
+// fails is tried again in a few minutes.
+func (p *protector) fillLists(ctx context.Context, sp *nodeproto.GuardSpec) {
+	if time.Now().Before(p.listsAt) {
+		return
+	}
+	p.err = ""
+	moved := false
+	for _, l := range sp.Lists {
+		if p.lists[l.ID] == l.Version {
+			continue
+		}
+		b, err := p.listBody(ctx, l)
+		if err == nil {
+			err = p.loadList(ctx, b)
+		}
+		if err != nil {
+			p.err = fmt.Sprintf("блок-лист %s не загружен: %v", l.ID, err)
+			p.a.log.Warn("блок-лист не загружен", "list", l.ID, "err", err)
+			p.listsAt = time.Now().Add(listsRetry)
+			continue
+		}
+		p.lists[l.ID], moved = l.Version, true
+	}
+	if moved {
+		p.save()
+	}
 }
 
 // guardRender changes when the agent builds the table differently: a node
@@ -210,9 +269,6 @@ func (p *protector) apply(ctx context.Context, sp *nodeproto.GuardSpec) error {
 			return fmt.Errorf("nftables не установился: %v", err)
 		}
 	}
-	if err := checkGuardSpec(sp); err != nil {
-		return err
-	}
 	// Lists first: a table must not wait for the network half-loaded.
 	bodies := map[string]*nodeproto.ListBody{}
 	for _, l := range sp.Lists {
@@ -223,7 +279,7 @@ func (p *protector) apply(ctx context.Context, sp *nodeproto.GuardSpec) error {
 		bodies[l.ID] = b
 	}
 	shape := shapeOf(sp)
-	if shape == p.shape && p.applied != "" && p.tableExists(ctx) {
+	if shape == p.shape && p.applied != "" { // handle has seen the table
 		// Only list contents changed: refill those sets.
 		for _, l := range sp.Lists {
 			if p.lists[l.ID] != l.Version {
@@ -238,7 +294,7 @@ func (p *protector) apply(ctx context.Context, sp *nodeproto.GuardSpec) error {
 		return nil
 	}
 
-	conf := renderGuard(sp, sshPorts(ctx), p.openPorts(ctx))
+	conf := renderGuard(sp, sshPorts(ctx), p.openPorts())
 	tmp := rooted(guardFile + ".new")
 	if err := putFile(guardFile+".new", []byte(conf), 0o600); err != nil {
 		return err
@@ -397,7 +453,7 @@ const (
 
 // renderGuard is the table of remnanode-tools' guard_render, with the
 // whitelist, exclusions and open ports filled in.
-func renderGuard(sp *nodeproto.GuardSpec, ssh, open []int) string {
+func renderGuard(sp *nodeproto.GuardSpec, ssh []int, open []portRange) string {
 	has := func(f string) bool { return slices.Contains(sp.Features, f) }
 	sr, sb := sp.SSHRate, sp.SSHRate+4
 	scr, syr, syb := sp.ScanRate, sp.SYNRate, sp.SYNRate*2
@@ -445,7 +501,7 @@ func renderGuard(sp *nodeproto.GuardSpec, ssh, open []int) string {
 	}
 	openEl := ""
 	if len(open) > 0 {
-		openEl = " elements = { " + portList(open) + " }"
+		openEl = " elements = { " + rangeList(open) + " }"
 	}
 	w("    set open_tcp { type inet_service; flags interval; auto-merge;%s }", openEl)
 	w("    set ssh_tcp { type inet_service; flags interval; auto-merge; elements = { %s } }", portList(ssh))
@@ -655,6 +711,7 @@ func (p *protector) currentBans(ctx context.Context) []nodeproto.GuardEntry {
 func (p *protector) restoreBans(ctx context.Context, bans []nodeproto.GuardEntry) {
 	f, n := p.table()
 	now := time.Now()
+	by := map[string][]string{}
 	for _, e := range bans {
 		left := int(e.Until.Sub(now).Seconds())
 		if left < 60 {
@@ -664,93 +721,89 @@ func (p *protector) restoreBans(ctx context.Context, bans []nodeproto.GuardEntry
 		if strings.Contains(e.IP, ":") {
 			set = "ban6"
 		}
-		_, _ = runCmd(ctx, 10*time.Second, "nft", "add", "element", f, n, set, fmt.Sprintf("{ %s timeout %ds }", e.IP, left))
+		by[set] = append(by[set], fmt.Sprintf("%s timeout %ds", e.IP, left))
+	}
+	for set, list := range by {
+		if err := nftScript(ctx, addElements(f, n, set, list)); err != nil {
+			p.a.log.Warn("прежние баны не перенесены в новую таблицу", "err", err)
+		}
 	}
 }
 
 // ---- open ports ------------------------------------------------------------
 
+// portRange is a run of ports; a single port has lo == hi.
+type portRange struct{ lo, hi int }
+
+// joinRanges sorts the ranges and joins those that overlap or touch.
+func joinRanges(list []portRange) []portRange {
+	slices.SortFunc(list, func(a, b portRange) int { return a.lo - b.lo })
+	var out []portRange
+	for _, r := range list {
+		if n := len(out); n > 0 && r.lo <= out[n-1].hi+1 {
+			out[n-1].hi = max(out[n-1].hi, r.hi)
+			continue
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+func rangeList(list []portRange) string {
+	s := make([]string, len(list))
+	for i, r := range list {
+		if s[i] = strconv.Itoa(r.lo); r.hi > r.lo {
+			s[i] += "-" + strconv.Itoa(r.hi)
+		}
+	}
+	return strings.Join(s, ", ")
+}
+
 // openPorts are the TCP ports clients use: listening ones (not on
-// loopback), 80, 443, the node port and those ufw allows, kept for a day
-// after they were last seen, so a restarting service is not taken for a
-// scan target.
-func (p *protector) openPorts(ctx context.Context) []int {
+// loopback), 80, 443, the node port, kept for a day after they were last
+// seen, so a restarting service is not taken for a scan target, and those
+// ufw allows.
+func (p *protector) openPorts() []portRange {
 	now := time.Now()
-	seen := map[int]time.Time{}
+	saved := map[int]time.Time{}
 	if raw, err := os.ReadFile(rooted(portsFile)); err == nil {
-		var saved map[string]time.Time
-		if json.Unmarshal(raw, &saved) == nil {
-			for k, t := range saved {
-				if port, err := strconv.Atoi(k); err == nil && now.Sub(t) < portsSticky {
-					seen[port] = t
-				}
-			}
+		_ = json.Unmarshal(raw, &saved)
+	}
+	moved := false
+	for port, t := range saved {
+		if port < 1 || port > 65535 || now.Sub(t) >= portsSticky {
+			delete(saved, port)
+			moved = true
 		}
 	}
-	cur := listeningPorts()
-	cur = append(cur, 80, 443)
+	cur := listeningPorts(false)
+	cur[80], cur[443] = true, true
 	if s := readNodeState(); s != nil && s.NodePort > 0 {
-		cur = append(cur, s.NodePort)
+		cur[s.NodePort] = true
 	}
-	cur = append(cur, ufwPorts()...)
-	for _, port := range cur {
-		seen[port] = now
-	}
-	saved := map[string]time.Time{}
-	var out []int
-	for port, t := range seen {
-		saved[strconv.Itoa(port)] = t
-		out = append(out, port)
-	}
-	raw, _ := json.Marshal(saved)
-	if err := os.MkdirAll(filepath.Dir(rooted(portsFile)), 0o700); err == nil {
-		_ = os.WriteFile(rooted(portsFile), raw, 0o600)
-	}
-	sortInts(out)
-	return out
-}
-
-// listeningPorts reads /proc/net/tcp{,6} for sockets in LISTEN.
-func listeningPorts() []int {
-	set := map[int]bool{}
-	for _, f := range []string{"/proc/net/tcp", "/proc/net/tcp6"} {
-		sc := bufio.NewScanner(bytes.NewReader(readProc(f)))
-		sc.Scan() // header
-		for sc.Scan() {
-			fields := strings.Fields(sc.Text())
-			if len(fields) < 4 || fields[3] != "0A" {
-				continue
-			}
-			addr, port, ok := strings.Cut(fields[1], ":")
-			if !ok || loopbackHex(addr) {
-				continue
-			}
-			if n, err := strconv.ParseUint(port, 16, 16); err == nil && n > 0 {
-				set[int(n)] = true
-			}
+	for port := range cur {
+		// Within the hour is close enough for a day: the file is not written
+		// again every minute.
+		if t, ok := saved[port]; !ok || now.Sub(t) > time.Hour {
+			saved[port], moved = now, true
 		}
 	}
-	var out []int
-	for port := range set {
-		out = append(out, port)
+	if moved {
+		raw, _ := json.Marshal(saved)
+		if err := os.MkdirAll(filepath.Dir(rooted(portsFile)), 0o700); err == nil {
+			_ = os.WriteFile(rooted(portsFile), raw, 0o600)
+		}
 	}
-	return out
-}
-
-// loopbackHex: 127.x.x.x (little-endian "xx00007F"), ::1, ::ffff:127.x.
-func loopbackHex(a string) bool {
-	switch len(a) {
-	case 8:
-		return strings.HasSuffix(a, "7F")
-	case 32:
-		return a == "00000000000000000000000001000000" || (strings.HasPrefix(a, "0000000000000000FFFF0000") && strings.HasSuffix(a, "7F"))
+	out := ufwPorts()
+	for port := range saved {
+		out = append(out, portRange{port, port})
 	}
-	return false
+	return joinRanges(out)
 }
 
 // ufwPorts are the TCP ports ufw allows ("### tuple ### allow tcp 443 ...").
-func ufwPorts() []int {
-	var out []int
+func ufwPorts() []portRange {
+	var out []portRange
 	for _, f := range []string{"/etc/ufw/user.rules", "/etc/ufw/user6.rules"} {
 		raw, err := os.ReadFile(rooted(f))
 		if err != nil {
@@ -763,23 +816,18 @@ func ufwPorts() []int {
 			}
 			for _, part := range strings.Split(fl[5], ",") {
 				lo, hi, rng := strings.Cut(part, ":")
+				if !rng {
+					hi = lo
+				}
 				a, err1 := strconv.Atoi(lo)
-				if err1 != nil {
-					continue
-				}
-				b := a
-				if rng {
-					if v, err := strconv.Atoi(hi); err == nil {
-						b = v
-					}
-				}
-				for p := a; p <= b && p-a < 100; p++ {
-					out = append(out, p)
+				b, err2 := strconv.Atoi(hi)
+				if err1 == nil && err2 == nil && a >= 1 && a <= b && b <= 65535 {
+					out = append(out, portRange{a, b})
 				}
 			}
 		}
 	}
-	return out
+	return joinRanges(out)
 }
 
 // syncPorts refreshes the open ports of a protection in force, once a minute.
@@ -787,29 +835,23 @@ func (p *protector) syncPorts(ctx context.Context) {
 	if p.applied == "" && p.pending == "" {
 		return
 	}
-	if !p.refresh.Swap(false) && time.Since(p.portsAt) < portsEvery {
+	moved := p.refresh.Swap(false)
+	if !moved && time.Since(p.portsAt) < portsEvery {
 		return
 	}
 	p.portsAt = time.Now()
-	open, ssh := p.openPorts(ctx), sshPorts(ctx)
-	key := portList(open) + "|" + portList(ssh)
+	if on := fmt.Sprint(listeningPorts(true)); moved || on != p.sshOn || time.Since(p.sshAt) > sshEvery {
+		p.ssh, p.sshOn, p.sshAt = sshPorts(ctx), on, time.Now()
+	}
+	open, ssh := rangeList(p.openPorts()), portList(p.ssh)
+	key := open + "|" + ssh
 	if key == p.portsOn {
 		return
 	}
 	f, n := p.table()
-	cmd := fmt.Sprintf("flush set %s %s open_tcp\n", f, n)
-	if len(open) > 0 {
-		cmd += fmt.Sprintf("add element %s %s open_tcp { %s }\n", f, n, portList(open))
-	}
-	cmd += fmt.Sprintf("flush set %s %s ssh_tcp\nadd element %s %s ssh_tcp { %s }\n", f, n, f, n, portList(ssh))
-	tmp, err := os.CreateTemp("", "mrsmith-ports-*.nft")
-	if err != nil {
-		return
-	}
-	defer os.Remove(tmp.Name())
-	tmp.WriteString(cmd)
-	tmp.Close()
-	if _, err := runCmd(ctx, 30*time.Second, "nft", "-f", tmp.Name()); err == nil {
+	script := fmt.Sprintf("flush set %s %s open_tcp\nadd element %s %s open_tcp { %s }\n", f, n, f, n, open)
+	script += fmt.Sprintf("flush set %s %s ssh_tcp\nadd element %s %s ssh_tcp { %s }\n", f, n, f, n, ssh)
+	if err := nftScript(ctx, script); err == nil {
 		p.portsOn = key
 	}
 }

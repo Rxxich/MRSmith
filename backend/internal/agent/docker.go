@@ -39,6 +39,8 @@ var dockerHTTP = &http.Client{Transport: &http.Transport{
 	MaxIdleConns: 2, IdleConnTimeout: 30 * time.Second,
 }}
 
+var errNoContainer = errors.New("Docker: такого контейнера нет")
+
 func dockerGet(ctx context.Context, path string, q url.Values) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://docker"+path+"?"+q.Encode(), nil)
 	if err != nil {
@@ -47,6 +49,10 @@ func dockerGet(ctx context.Context, path string, q url.Values) (*http.Response, 
 	res, err := dockerHTTP.Do(req)
 	if err != nil {
 		return nil, errors.New("Docker на этой ноде не отвечает: не установлен или не запущен")
+	}
+	if res.StatusCode == http.StatusNotFound {
+		res.Body.Close()
+		return nil, errNoContainer
 	}
 	if res.StatusCode != http.StatusOK {
 		defer res.Body.Close()
@@ -66,6 +72,35 @@ func dockerJSON(ctx context.Context, path string, q url.Values, out any) error {
 	}
 	defer res.Body.Close()
 	return json.NewDecoder(io.LimitReader(res.Body, 8<<20)).Decode(out)
+}
+
+// dockerInspect is what the agent reads of one container.
+type dockerInspect struct {
+	RestartCount int
+	Config       struct{ Image string }
+	State        struct{ Status, StartedAt string }
+}
+
+// inspect reads one container: through the socket, which costs next to
+// nothing, or with the docker program where the socket does not answer. An
+// empty state means there is no such container.
+func inspect(ctx context.Context, name string) dockerInspect {
+	var d dockerInspect
+	if !containerNameRe.MatchString(name) {
+		return d
+	}
+	ictx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	err := dockerJSON(ictx, "/containers/"+name+"/json", nil, &d)
+	if err == nil || err == errNoContainer {
+		return d
+	}
+	out, err := runCmd(ctx, 15*time.Second, "docker", "inspect", "-f", "{{.State.Status}}|{{.RestartCount}}|{{.State.StartedAt}}|{{.Config.Image}}", name)
+	if f := strings.Split(strings.TrimSpace(out), "|"); err == nil && len(f) == 4 {
+		d.State.Status, d.State.StartedAt, d.Config.Image = f[0], f[2], f[3]
+		d.RestartCount, _ = strconv.Atoi(f[1])
+	}
+	return d
 }
 
 type dockerItem struct {

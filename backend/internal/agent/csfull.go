@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/netip"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -21,6 +22,8 @@ import (
 const (
 	csFullFamily = "inet"
 	csFullTable  = "mrsmith_csfull"
+	// maxFullLifted bans are taken out in one round, the rest in the next.
+	maxFullLifted = 100
 )
 
 // fullBan says whether a decision closes every port even with the SSH scope.
@@ -75,8 +78,10 @@ func (c *crowdsec) syncFull(ctx context.Context) {
 			}
 		}
 	}
-	_, err := runCmd(ctx, 10*time.Second, "nft", "list", "table", csFullFamily, csFullTable)
-	have := err == nil
+	have, err := hasTable(ctx, csFullFamily, csFullTable)
+	if err != nil {
+		return
+	}
 	if len(want) == 0 {
 		if have {
 			_, _ = runCmd(ctx, 10*time.Second, "nft", "delete", "table", csFullFamily, csFullTable)
@@ -100,17 +105,25 @@ func (c *crowdsec) syncFull(ctx context.Context) {
 			cur[e.IP] = true
 		}
 	}
+	add, gone := map[string][]string{}, []string{}
 	for ip, until := range want {
-		left := int(until.Sub(now).Seconds())
-		if cur[ip] || left < 1 {
-			continue
+		if left := int(until.Sub(now).Seconds()); !cur[ip] && left > 0 {
+			add[fullSet(ip)] = append(add[fullSet(ip)], fmt.Sprintf("%s timeout %ds", ip, left))
 		}
-		_, _ = runCmd(ctx, 10*time.Second, "nft", "add", "element", csFullFamily, csFullTable, fullSet(ip), fmt.Sprintf("{ %s timeout %ds }", ip, left))
 	}
 	for ip := range cur {
 		if _, ok := want[ip]; !ok {
-			_, _ = runCmd(ctx, 10*time.Second, "nft", "delete", "element", csFullFamily, csFullTable, fullSet(ip), "{ "+ip+" }")
+			gone = append(gone, ip)
 		}
+	}
+	if script := addElements(csFullFamily, csFullTable, "full4", add["full4"]) + addElements(csFullFamily, csFullTable, "full6", add["full6"]); script != "" {
+		if err := nftScript(ctx, script); err != nil {
+			c.log.Warn("баны CrowdSec не добавлены в таблицу полных банов", "err", err)
+		}
+	}
+	// One at a time: nft refuses the lot when one has just run out by itself.
+	for _, ip := range firstN(gone, maxFullLifted) {
+		_, _ = runCmd(ctx, 10*time.Second, "nft", "delete", "element", csFullFamily, csFullTable, fullSet(ip), "{ "+ip+" }")
 	}
 }
 
@@ -121,9 +134,33 @@ func fullSet(ip string) string {
 	return "full4"
 }
 
+// addElements are the commands that put elements into a set.
+func addElements(family, table, set string, list []string) string {
+	var b strings.Builder
+	for chunk := range slices.Chunk(list, listChunkSize) {
+		fmt.Fprintf(&b, "add element %s %s %s { %s }\n", family, table, set, strings.Join(chunk, ", "))
+	}
+	return b.String()
+}
+
+// hasTable asks nft for the names of its tables: listing a table would print
+// every address in it.
+func hasTable(ctx context.Context, family, name string) (bool, error) {
+	out, err := runCmd(ctx, 10*time.Second, "nft", "list", "tables")
+	if err != nil {
+		return false, err
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if strings.TrimSpace(line) == "table "+family+" "+name {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // nftScript loads nft commands from a temporary file.
 func nftScript(ctx context.Context, script string) error {
-	tmp, err := os.CreateTemp("", "mrsmith-csfull-*.nft")
+	tmp, err := os.CreateTemp("", "mrsmith-*.nft")
 	if err != nil {
 		return err
 	}

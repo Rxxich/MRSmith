@@ -168,17 +168,19 @@ function useMark(on: string, value: string, count: number) {
         el.style.removeProperty('--thumb-n')
         return
       }
+      // All read before anything is written: each question after a change lays the page out anew.
+      const { offsetLeft: x, offsetTop: y, offsetWidth: w, offsetHeight: h } = b
       // The first time it is measured the mark appears in place; it only
       // slides from one choice to another.
       if (!el.style.getPropertyValue('--thumb-w')) {
         el.style.setProperty('--thumb-t', '0s')
         requestAnimationFrame(() => requestAnimationFrame(() => el.style.removeProperty('--thumb-t')))
       }
-      el.style.setProperty('--thumb-x', `${b.offsetLeft}px`)
-      el.style.setProperty('--thumb-y', `${b.offsetTop}px`)
-      el.style.setProperty('--thumb-w', `${b.offsetWidth}px`)
-      el.style.setProperty('--thumb-n', `${b.offsetWidth}`)
-      el.style.setProperty('--thumb-h', `${b.offsetHeight}px`)
+      el.style.setProperty('--thumb-x', `${x}px`)
+      el.style.setProperty('--thumb-y', `${y}px`)
+      el.style.setProperty('--thumb-w', `${w}px`)
+      el.style.setProperty('--thumb-n', `${w}`)
+      el.style.setProperty('--thumb-h', `${h}px`)
     }
     place()
     if (typeof ResizeObserver === 'undefined') return

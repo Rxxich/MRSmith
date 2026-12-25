@@ -1,5 +1,5 @@
 import { geoEquirectangular, geoGraticule10, geoPath, type GeoPermissibleObjects } from 'd3-geo'
-import { ArcsGL } from './arcsgl'
+import { ArcsGL, type Link, type Uniforms } from './arcsgl'
 
 /**
  * The still layer of the map on the video card: sea, land, borders, the
@@ -292,8 +292,8 @@ export class GlobeGL {
   private gl: WebGL2RenderingContext
   private prog: WebGLProgram
   private sprite: WebGLProgram
-  private u: Record<string, WebGLUniformLocation | null> = {}
-  private su: Record<string, WebGLUniformLocation | null> = {}
+  private u: Uniforms
+  private su: Uniforms
   private lines: WebGLTexture
   private quadVAO: WebGLVertexArrayObject
   private cityVAO: WebGLVertexArrayObject
@@ -304,6 +304,11 @@ export class GlobeGL {
   private heat = 0
   lost = false
   linesReady = false
+  private step: 'build' | 'fill' | 'wait' | 'on' = 'build'
+  private built: () => boolean
+  private fill1: (() => void) | null = null
+  private fence: WebGLSync | null = null
+  private since = 0
   /** What moves over the globe. */
   readonly arcs: ArcsGL
 
@@ -332,30 +337,33 @@ export class GlobeGL {
       e.preventDefault()
       this.lost = true
     })
-    const sh = (type: number, src: string) => {
-      const s = gl.createShader(type)!
-      gl.shaderSource(s, src)
-      gl.compileShader(s)
-      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s) || 'shader')
-      return s
-    }
-    const link = (vs: string, fs: string) => {
+    // The driver builds programs side by side, but any question about one
+    // waits until it is done: so all are started first and asked about later.
+    const aside = gl.getExtension('KHR_parallel_shader_compile')
+    const made: { prog: WebGLProgram; shaders: WebGLShader[]; names: string[]; u: Uniforms }[] = []
+    const link: Link = (vs, fs, names) => {
       const prog = gl.createProgram()!
-      gl.attachShader(prog, sh(gl.VERTEX_SHADER, vs))
-      gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, fs))
+      const shaders = [
+        [gl.VERTEX_SHADER, vs] as const,
+        [gl.FRAGMENT_SHADER, fs] as const,
+      ].map(([type, src]) => {
+        const s = gl.createShader(type)!
+        gl.shaderSource(s, src)
+        gl.compileShader(s)
+        gl.attachShader(prog, s)
+        return s
+      })
       gl.bindAttribLocation(prog, 0, 'p')
       gl.linkProgram(prog)
-      if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog) || 'program')
-      return prog
+      const u: Uniforms = {}
+      made.push({ prog, shaders, names, u })
+      return { prog, u }
     }
-    this.prog = link(VS, FS)
-    for (const n of ['uView', 'uDpr', 'uGlobe', 'uT', 'uK', 'uRot', 'uAnti', 'uSea', 'uLand', 'uBorder', 'uChalk', 'uLineK', 'uNight', 'uNear', 'uAtmo', 'uSun', 'uBreath', 'uLines']) {
-      this.u[n] = gl.getUniformLocation(this.prog, n)
-    }
-    this.sprite = link(SPRITE_VS, SPRITE_FS)
-    for (const n of ['uSize', 'uGlobe', 'uT', 'uK', 'uRotM', 'uLam', 'uAnti', 'uGlow', 'uZs', 'uDpr', 'uLimb']) {
-      this.su[n] = gl.getUniformLocation(this.sprite, n)
-    }
+    ;({ prog: this.prog, u: this.u } = link(VS, FS, [
+      'uView', 'uDpr', 'uGlobe', 'uT', 'uK', 'uRot', 'uAnti', 'uSea', 'uLand', 'uBorder', 'uChalk', 'uLineK', 'uNight', 'uNear', 'uAtmo', 'uSun', 'uBreath', 'uLines',
+    ]))
+    ;({ prog: this.sprite, u: this.su } = link(SPRITE_VS, SPRITE_FS, ['uSize', 'uGlobe', 'uT', 'uK', 'uRotM', 'uLam', 'uAnti', 'uGlow', 'uZs', 'uDpr', 'uLimb']))
+    this.arcs = new ArcsGL(gl, link)
     // one triangle over the whole canvas
     this.quadVAO = gl.createVertexArray()!
     gl.bindVertexArray(this.quadVAO)
@@ -394,8 +402,44 @@ export class GlobeGL {
     this.heatVAO = instanced(this.heatBuf)
     const ext = gl.getExtension('EXT_texture_filter_anisotropic')
     this.lines = this.texture()
-    this.arcs = new ArcsGL(gl, link)
     if (ext) gl.texParameterf(gl.TEXTURE_2D, ext.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(8, gl.getParameter(ext.MAX_TEXTURE_MAX_ANISOTROPY_EXT)))
+    this.built = () => {
+      if (aside && made.some((m) => !gl.getProgramParameter(m.prog, aside.COMPLETION_STATUS_KHR))) return false
+      for (const { prog, shaders, names, u } of made) {
+        if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(shaders.map((s) => gl.getShaderInfoLog(s)).find(Boolean) || gl.getProgramInfoLog(prog) || 'program')
+        for (const n of names) u[n] = gl.getUniformLocation(prog, n)
+      }
+      return true
+    }
+  }
+
+  /** What to put on the card once, when it has built the programs. */
+  first(fill: () => void) {
+    this.fill1 = fill
+  }
+
+  /**
+   * Asked each frame until true: the card builds the programs and takes the
+   * land in on its own, and the page moves on meanwhile. Drawing earlier would
+   * hold the page up for a fifth of a second. Throws when a program is wrong.
+   */
+  ready(ms: number): boolean {
+    if (this.step === 'on' || this.lost) return true
+    const gl = this.gl
+    this.since ||= ms
+    const late = ms - this.since > 3000
+    if (this.step === 'build') {
+      if (this.built()) this.step = 'fill'
+    } else if (this.step === 'fill') {
+      this.fill1?.()
+      this.fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0)
+      gl.flush()
+      this.step = 'wait'
+    } else if (!this.fence || late || gl.getSyncParameter(this.fence, gl.SYNC_STATUS) === gl.SIGNALED) {
+      gl.deleteSync(this.fence)
+      this.step = 'on'
+    }
+    return this.step === 'on'
   }
 
   /** The city lights: lon, lat, size (0..) each, once. */

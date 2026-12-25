@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -162,27 +161,6 @@ func renderSSHDropIn(sp *nodeproto.SSHSpec, eff map[string][]string, kbd string)
 	return b.String()
 }
 
-// tcpListening are the TCP ports in LISTEN, loopback included.
-func tcpListening() map[int]bool {
-	set := map[int]bool{}
-	for _, f := range []string{"/proc/net/tcp", "/proc/net/tcp6"} {
-		sc := bufio.NewScanner(bytes.NewReader(readProc(f)))
-		sc.Scan()
-		for sc.Scan() {
-			fl := strings.Fields(sc.Text())
-			if len(fl) < 4 || fl[3] != "0A" {
-				continue
-			}
-			if _, port, ok := strings.Cut(fl[1], ":"); ok {
-				if n, err := strconv.ParseUint(port, 16, 16); err == nil {
-					set[int(n)] = true
-				}
-			}
-		}
-	}
-	return set
-}
-
 // checkSSHSpec repeats the panel's checks against this server.
 func checkSSHSpec(sp *nodeproto.SSHSpec, current []int) error {
 	if len(sp.Ports) > nodeproto.MaxSSHPorts {
@@ -192,7 +170,7 @@ func checkSSHSpec(sp *nodeproto.SSHSpec, current []int) error {
 	if s := readNodeState(); s != nil {
 		nodePort = s.NodePort
 	}
-	busy := tcpListening()
+	busy := listeningPorts(true)
 	seen := map[int]bool{}
 	for _, p := range sp.Ports {
 		switch {
@@ -460,7 +438,7 @@ func reloadSSHD(ctx context.Context) (socket bool, err error) {
 func waitListening(ctx context.Context, ports []int) []int {
 	deadline := time.Now().Add(sshdWait)
 	for {
-		have := tcpListening()
+		have := listeningPorts(true)
 		var missing []int
 		for _, p := range ports {
 			if !have[p] {

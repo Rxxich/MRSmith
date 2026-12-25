@@ -56,9 +56,11 @@ func rooted(p string) string { return filepath.Join(rootDir, p) }
 func run(ctx context.Context, name string, args ...string) error {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, name, args...).CombinedOutput()
-	if err != nil {
-		msg := strings.TrimSpace(string(out))
+	cmd := exec.CommandContext(ctx, name, args...)
+	var out limited
+	cmd.Stdout, cmd.Stderr = &out, &out
+	if err := execute(cmd); err != nil {
+		msg := strings.TrimSpace(out.String())
 		if len(msg) > 300 {
 			msg = msg[len(msg)-300:]
 		}

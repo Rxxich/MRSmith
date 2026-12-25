@@ -24,6 +24,10 @@ import (
 )
 
 const (
+	// The pause between two questions about alerts is at least this many
+	// times what the answer took.
+	alertsShare      = 30
+	alertsPauseMax   = 5 * time.Minute
 	defaultCSMachine = "/etc/mrsmith-agent/crowdsec-machine.yaml"
 	machineName      = "mrsmith-agent"
 	// alertsBackfill is how far back the first pull after a start looks.
@@ -202,6 +206,17 @@ type lapiAlert struct {
 
 // pollAlerts pulls alerts newer than the ones already taken.
 func (c *crowdsec) pollAlerts(ctx context.Context) {
+	start := time.Now()
+	if start.Before(c.alertsNext) {
+		return
+	}
+	// The answer covers the last hour: under an attack it is long, and
+	// CrowdSec works on it far longer than the agent.
+	defer func() {
+		if pause := time.Since(start) * alertsShare; pause > 3*time.Second {
+			c.alertsNext = time.Now().Add(min(pause, alertsPauseMax))
+		}
+	}()
 	if err := c.ensureMachine(ctx); err != nil {
 		c.alertsOK, c.alertsNote = false, err.Error()
 		return

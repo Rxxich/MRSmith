@@ -74,6 +74,10 @@ export function shared<T>(load: () => Promise<T>, every: number) {
 
   return {
     reload,
+    /** The same on a timer: waits for the answer that is on its way instead of starting over. */
+    poll: () => {
+      if (!run) void reload()
+    },
     get: () => state.data,
     /** Puts in a known change at once, before the server says it too. */
     set: (f: (v: T) => T) => {

@@ -197,3 +197,17 @@ func TestHistorySurvivesRestart(t *testing.T) {
 		t.Fatalf("a deleted node keeps %d points", n)
 	}
 }
+
+func TestAfter(t *testing.T) {
+	t0 := time.Date(2026, 1, 2, 3, 4, 5, 678_000_000, time.UTC)
+	list := []nodeproto.Metrics{{At: t0}, {At: t0.Add(10 * time.Second)}, {At: t0.Add(20 * time.Second)}}
+	if more, ok := After(list, t0); !ok || len(more) != 2 || !more[0].At.Equal(list[1].At) {
+		t.Fatalf("after the first: %v %v", more, ok)
+	}
+	if more, ok := After(list, list[2].At); !ok || more == nil || len(more) != 0 {
+		t.Fatalf("after the last: %v %v", more, ok)
+	}
+	if _, ok := After(list, t0.Add(time.Second)); ok {
+		t.Fatal("found a moment without a sample")
+	}
+}

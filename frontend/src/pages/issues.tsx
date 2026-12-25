@@ -61,7 +61,7 @@ export function words(it: AttentionItem): { icon: ReactNode; title: string; line
     case 'memory':
       return { icon: <IconMemory {...ICON} />, title: `${it.name}: заканчивается память`, line: `Занято ${n}%` }
     case 'guard':
-      return { icon: <IconShieldX {...ICON} />, title: `${it.name}: защита не применилась`, line: it.error || '' }
+      return { icon: <IconShieldX {...ICON} />, title: `${it.name}: защита ${n ? 'действует не полностью' : 'не применилась'}`, line: it.error || '' }
     case 'crowdsec':
       return { icon: <IconShieldX {...ICON} />, title: `${it.name}: CrowdSec не отвечает`, line: it.error || 'Агент не может прочитать баны и срабатывания' }
     case 'clientban': {
@@ -106,6 +106,8 @@ export function words(it: AttentionItem): { icon: ReactNode; title: string; line
       return { icon: <IconCertificate {...ICON} />, title: `Сертификат ${it.name}`, line: `Не лёг на ${count(it.list?.length || 0, ['ноду', 'ноды', 'нод'])}` }
     case 'backup':
       return { icon: <IconBox {...ICON} />, title: 'Резервная копия не сделана', line: it.error || '' }
+    case 'paneldisk':
+      return { icon: <IconDatabase {...ICON} />, title: 'На диске панели мало места', line: `Свободно ${n} МБ` }
     case 'password':
       return { icon: <IconKey {...ICON} />, title: 'Смените пароль', line: 'Вы вошли с паролем, созданным при установке' }
   }

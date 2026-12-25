@@ -1,4 +1,4 @@
-import { StrictMode, Suspense, lazy } from 'react'
+import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 import '@fontsource-variable/golos-text'
@@ -20,64 +20,40 @@ import { AuthProvider, useAuth } from './app/auth'
 import { Shell } from './app/Shell'
 import { Hints } from './ui/hint'
 import { OverlayProvider } from './ui/overlay'
+import { Crash } from './app/Crash'
 import { Loading } from './ui/core'
 import { Login } from './pages/Login'
-import { Attention } from './pages/Attention'
-import { Rulesets } from './pages/Rulesets'
-import { RulesetForm } from './pages/RulesetForm'
-import { Converter } from './pages/Converter'
-import { Audit } from './pages/Audit'
-import { Buckets } from './pages/Buckets'
-import { BucketBrowser } from './pages/BucketBrowser'
-import { Settings } from './pages/Settings'
-import { Journal } from './pages/Journal'
-import { Mirrors } from './pages/Mirrors'
-import { Nodes } from './pages/Nodes'
-import { Certs } from './pages/Certs'
-import { CertDetail } from './pages/CertDetail'
-import { XrayLogs } from './pages/XrayLogs'
-import { Security } from './pages/Security'
-import { Protect } from './pages/Protect'
-
-// The map brings d3-geo and the world outline: it loads only when opened.
-const AttackMap = lazy(() => import('./pages/AttackMap'))
+import * as P from './app/pages'
 
 // The server rewrites <base href> to the panel path; routes hang off it.
 const basename = new URL(document.baseURI).pathname.replace(/\/$/, '') || '/'
 
 function App() {
-  const { me, ready } = useAuth()
-  if (!ready) return null
+  const { me, ready, offline } = useAuth()
+  if (!ready) return offline ? <Loading>Панель не отвечает, пробую снова…</Loading> : null
   if (!me) return <Login />
   return (
     <Routes>
       <Route element={<Shell />}>
-        <Route index element={<Attention />} />
-        <Route path="rulesets/new" element={<RulesetForm />} />
-        <Route path="rulesets/:id/edit" element={<RulesetForm />} />
-        <Route path="rulesets/:id?" element={<Rulesets />} />
-        <Route path="convert" element={<Converter />} />
-        <Route path="audit" element={<Audit />} />
-        <Route path="storage" element={<Buckets />} />
-        <Route path="mirror" element={<Mirrors />} />
-        <Route path="storage/:bucket" element={<BucketBrowser />} />
-        <Route path="settings" element={<Settings />} />
-        <Route path="downloads" element={<Journal />} />
+        <Route index element={<P.Attention />} />
+        <Route path="rulesets/new" element={<P.RulesetForm />} />
+        <Route path="rulesets/:id/edit" element={<P.RulesetForm />} />
+        <Route path="rulesets/:id?" element={<P.Rulesets />} />
+        <Route path="convert" element={<P.Converter />} />
+        <Route path="audit" element={<P.Audit />} />
+        <Route path="storage" element={<P.Buckets />} />
+        <Route path="mirror" element={<P.Mirrors />} />
+        <Route path="storage/:bucket" element={<P.BucketBrowser />} />
+        <Route path="settings" element={<P.Settings />} />
+        <Route path="downloads" element={<P.Journal />} />
         <Route path="infra" element={<Navigate to="/infra/nodes" replace />} />
-        <Route path="infra/nodes/:id?" element={<Nodes />} />
-        <Route path="infra/certs" element={<Certs />} />
-        <Route path="infra/certs/:id" element={<CertDetail />} />
-        <Route path="infra/xray" element={<XrayLogs />} />
-        <Route path="infra/security" element={<Security />} />
-        <Route path="infra/protect" element={<Protect />} />
-        <Route
-          path="infra/map"
-          element={
-            <Suspense fallback={<Loading />}>
-              <AttackMap />
-            </Suspense>
-          }
-        />
+        <Route path="infra/nodes/:id?" element={<P.Nodes />} />
+        <Route path="infra/certs" element={<P.Certs />} />
+        <Route path="infra/certs/:id" element={<P.CertDetail />} />
+        <Route path="infra/xray" element={<P.XrayLogs />} />
+        <Route path="infra/security" element={<P.Security />} />
+        <Route path="infra/protect" element={<P.Protect />} />
+        <Route path="infra/map" element={<P.AttackMap />} />
         <Route path="infra/settings" element={<Navigate to="/settings?tab=nodes" replace />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Route>
@@ -89,9 +65,11 @@ createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <BrowserRouter basename={basename}>
       <OverlayProvider>
-        <AuthProvider>
-          <App />
-        </AuthProvider>
+        <Crash>
+          <AuthProvider>
+            <App />
+          </AuthProvider>
+        </Crash>
         <Hints />
       </OverlayProvider>
     </BrowserRouter>

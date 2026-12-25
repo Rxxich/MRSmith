@@ -10,3 +10,4 @@ backend/internal/webui/dist/
 .claude/
 *.tgz
 *.tsbuildinfo
+frontend/e2e/failed/

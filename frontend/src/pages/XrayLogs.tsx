@@ -53,8 +53,8 @@ export function XrayLogs() {
   const rep = useAsync(() => api.get<{ report: XrayReport; keepDays: number }>(`xray?${qs}`), [qs])
   const errs = useAsync(() => api.get<Paged<LogLine>>(`xray/errors?size=1${node ? `&node=${node}` : ''}`), [node])
   useInterval(() => {
-    void rep.reload()
-    void errs.reload()
+    rep.poll()
+    errs.poll()
   }, 60_000)
 
   const nodeName = (id: string) => nodes.data?.nodes.find((n) => n.id === id)?.name || '—'
@@ -256,7 +256,7 @@ function Errors({ node, nodeName }: { node: string; nodeName: (id: string) => st
   const at = usePages('xray-errors', list)
   const qs = `${list}&page=${at.page}&size=${at.size}`
   const res = useAsync(() => api.get<Paged<LogLine>>(`xray/errors?${qs}`), [qs])
-  useInterval(() => void res.reload(), 60_000)
+  useInterval(() => res.poll(), 60_000)
   const r = res.data
   return (
     <section className="panel">
@@ -313,7 +313,7 @@ function Rejects({ filter, nodeName }: { filter: string; nodeName: (id: string) 
   const at = usePages('rejects', filter)
   const qs = `${filter}&page=${at.page}&size=${at.size}`
   const res = useAsync(() => api.get<Paged<XrayIPRow>>(`xray/rejects?${qs}`), [qs])
-  useInterval(() => void res.reload(), 60_000)
+  useInterval(() => res.poll(), 60_000)
   const r = res.data
   const info = useIPInfo(r?.rows.map((x) => x.ip))
   return (

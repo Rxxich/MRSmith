@@ -349,7 +349,7 @@ export function IPInfoPanel() {
   const { toast } = useOverlay()
   const st = useAsync(() => api.get<IPInfoStatus>('ipinfo'), [])
   const [busy, setBusy] = useState(false)
-  useInterval(() => void st.reload(), st.data?.updating ? 2000 : 60_000)
+  useInterval(() => st.poll(), st.data?.updating ? 2000 : 60_000)
   const d = st.data
   const depth: Depth = d?.precise ? 'precise' : d?.cities ? 'city' : 'country'
   const save = async (enabled: boolean, to: Depth) => {

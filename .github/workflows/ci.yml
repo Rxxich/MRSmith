@@ -53,6 +53,16 @@ jobs:
               while IFS= read -r line; do echo "::error title=go test::${line}"; done
           fi
           exit "$status"
+      - name: Interface tests
+        working-directory: frontend
+        run: npm run test:ui
+      - name: Pictures of what failed
+        if: failure()
+        uses: actions/upload-artifact@v5
+        with:
+          name: ui-failed
+          path: frontend/e2e/failed
+          if-no-files-found: ignore
       - name: govulncheck
         working-directory: backend
         run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...

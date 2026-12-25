@@ -692,6 +692,24 @@ button.wm-layer:hover {
   }
 }
 
+/* On a phone the list of servers takes the width of the page: beside the
+   heading its eyes would stand past the edge. */
+@media (max-width: 520px) {
+  .wm-head {
+    position: relative;
+  }
+
+  .map-nodes {
+    position: static;
+  }
+
+  .map-nodes-menu {
+    top: 42px;
+    right: 0;
+    width: auto;
+  }
+}
+
 @media (max-width: 860px) {
   .wm {
     height: 420px;

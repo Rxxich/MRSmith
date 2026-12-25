@@ -50,12 +50,12 @@ func TestDockerTargets(t *testing.T) {
 		cmd := name + " " + strings.Join(args, " ")
 		calls = append(calls, cmd)
 		switch {
-		case cmd == "docker ps --format {{.Names}}":
-			return "remnanode\nremnanode-proxy\nshop-nginx\npostgres\n", nil
+		case cmd == "docker ps --no-trunc --format {{.ID}}|{{.Names}}":
+			return "a1|remnanode\na2|remnanode-proxy\na3|shop-nginx\na4|postgres\n", nil
 		case cmd == "docker exec shop-nginx nginx -T":
 			return nginxT, nil
 		case strings.HasPrefix(cmd, "docker exec postgres"):
-			return "", os.ErrNotExist
+			return `exec: "nginx": executable file not found in $PATH`, os.ErrNotExist
 		case cmd == "docker inspect -f {{json .Mounts}} shop-nginx":
 			return `[{"Type":"bind","Source":"/srv/shop/certs","Destination":"/etc/nginx/ssl/live"},{"Type":"volume","Source":"/var/lib/docker/volumes/x","Destination":"/etc/ssl"}]`, nil
 		case strings.HasPrefix(cmd, "docker exec shop-nginx nginx -"):
@@ -104,5 +104,29 @@ func TestDockerTargets(t *testing.T) {
 	a.targets()
 	if len(calls) != 0 {
 		t.Fatalf("docker asked again at once: %v", calls)
+	}
+}
+
+func TestStaysInMount(t *testing.T) {
+	old := rootDir
+	rootDir = t.TempDir()
+	defer func() { rootDir = old }()
+	put := func(p string) {
+		os.MkdirAll(filepath.Dir(rooted(p)), 0o755)
+		os.WriteFile(rooted(p), []byte("x"), 0o600)
+	}
+	put("/srv/site/archive/a.pem")
+	put("/etc/ssl/panel.pem")
+	os.MkdirAll(rooted("/srv/site/live"), 0o755)
+	if err := os.Symlink(rooted("/srv/site/archive/a.pem"), rooted("/srv/site/live/a.pem")); err != nil {
+		t.Skip("no symlinks here: ", err)
+	}
+	os.Symlink(rooted("/etc/ssl/panel.pem"), rooted("/srv/site/live/b.pem"))
+	mounts := []dockerMount{{Type: "bind", Source: "/srv/site", Destination: "/certs"}}
+	if !staysInMount("/certs/live/a.pem", mounts) {
+		t.Error("a link within the folder is fine: Let's Encrypt keeps its files so")
+	}
+	if staysInMount("/certs/live/b.pem", mounts) {
+		t.Error("a link out of the folder was followed")
 	}
 }

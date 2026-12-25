@@ -55,7 +55,7 @@ export function Containers({ node, jobs }: { node: NodeView; jobs: NodeJobs }) {
   const manage = node.info.mode === 'manage'
   const res = useAsync(() => (node.online ? api.get<{ containers: NodeContainer[] }>(`nodes/${node.id}/containers`) : Promise.resolve(undefined)), [node.id, node.online])
   const old = /обновите его/.test(res.error?.message || '')
-  useInterval(() => void res.reload(), 10_000, node.online && !old)
+  useInterval(() => res.poll(), 10_000, node.online && !old)
   const list = res.data?.containers
   const [picked, setPicked] = useState('')
   const cur = list?.find((c) => c.name === picked) || list?.[0]

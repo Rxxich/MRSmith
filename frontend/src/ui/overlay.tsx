@@ -127,7 +127,7 @@ const OverlayContext = createContext<Overlay | null>(null)
 
 export function OverlayProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([])
-  const [ask, setAsk] = useState<(ConfirmOptions & { resolve: (v: boolean) => void }) | null>(null)
+  const [ask, setAsk] = useState<ConfirmOptions | null>(null)
   const seq = useRef(0)
   const layer = useRef<HTMLDivElement>(null)
 
@@ -155,13 +155,21 @@ export function OverlayProvider({ children }: { children: ReactNode }) {
     if (last !== undefined) el.showPopover()
   }, [last])
 
+  // A question asked over another one answers the first with a no.
+  const waiting = useRef<((v: boolean) => void) | null>(null)
   const confirm = useCallback(
-    (opts: ConfirmOptions) => new Promise<boolean>((resolve) => setAsk({ ...opts, resolve })),
+    (opts: ConfirmOptions) =>
+      new Promise<boolean>((resolve) => {
+        waiting.current?.(false)
+        waiting.current = resolve
+        setAsk(opts)
+      }),
     [],
   )
 
   const answer = (v: boolean) => {
-    ask?.resolve(v)
+    waiting.current?.(v)
+    waiting.current = null
     setAsk(null)
   }
 

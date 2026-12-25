@@ -1,10 +1,14 @@
 package agent
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+
+	"mrsmith/internal/nodeproto"
 )
 
 func TestParseXray(t *testing.T) {
@@ -75,5 +79,64 @@ func TestXrayTailAndWindows(t *testing.T) {
 	x.putBack(w, nil)
 	if w2, _ := x.take(); len(w2) != 1 {
 		t.Fatal("put back lost the window")
+	}
+}
+
+// Hours without the panel: what waits for it stays within bounds, and the
+// clients of the older windows outlive the places they went to.
+func TestXrayAwayIsBounded(t *testing.T) {
+	now := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
+	x := &xrayLogs{now: func() time.Time { return now }}
+	for range 100 {
+		for i := range 4000 {
+			x.line(fmt.Sprintf("2026/12/16 10:00:01.1 from 9.9.%d.%d:1 accepted tcp:h%d.example:443 [A >> B] email: %d", i%20, i%250, i, i%100))
+		}
+		now = now.Add(5 * time.Minute)
+	}
+	w, _ := x.take()
+	rows, dests, dropped := 0, 0, 0
+	for _, v := range w {
+		rows += len(v.Conns) + len(v.Dests)
+		dests += len(v.Dests)
+		dropped += v.Dropped
+		if len(v.Conns) == 0 {
+			t.Fatal("a window lost its clients")
+		}
+	}
+	if len(w) != maxWindows || rows > maxReadyRows || dests == 0 || dropped == 0 {
+		t.Fatalf("%d windows, %d rows, %d places, %d dropped", len(w), rows, dests, dropped)
+	}
+	if last := w[len(w)-1]; len(last.Dests) != 4000 {
+		t.Fatalf("the newest window lost its places: %d", len(last.Dests))
+	}
+	x.putBack(w, nil)
+	if w2, _ := x.take(); len(w2) != maxWindows {
+		t.Fatalf("put back: %d", len(w2))
+	}
+	// Rows of clients alone over the limit: the oldest windows go.
+	list := []nodeproto.XrayWindow{{Conns: make([]nodeproto.XrayConn, maxReadyRows)}, {Conns: make([]nodeproto.XrayConn, 5)}}
+	if got := trimWindows(list); len(got) != 1 || len(got[0].Conns) != 5 {
+		t.Fatalf("oldest first: %d", len(got))
+	}
+}
+
+func TestTailerLongLines(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "a.log")
+	os.WriteFile(path, nil, 0o644)
+	tl := &tailer{path: path}
+	defer tl.close()
+	var got []string
+	keep := func(s string) { got = append(got, s) }
+	tl.poll(keep)
+	f, _ := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o644)
+	defer f.Close()
+	f.WriteString("one\r\ntw")
+	tl.poll(keep)
+	f.WriteString("o\n" + strings.Repeat("x", 10*maxLineBytes))
+	tl.poll(keep)
+	f.WriteString("still the long one\nthree\n" + strings.Repeat("y\n", 5*maxLineBytes))
+	tl.poll(keep)
+	if len(got) != 3+5*maxLineBytes || strings.Join(got[:4], ",") != "one,two,three,y" {
+		t.Fatalf("%d lines, first %.80q", len(got), got[:min(4, len(got))])
 	}
 }

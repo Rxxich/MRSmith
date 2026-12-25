@@ -14,7 +14,9 @@ export default defineConfig({
     emptyOutDir: true,
     assetsInlineLimit: 0, // CSP forbids data: fonts and scripts
     sourcemap: false,
-    chunkSizeWarningLimit: 900,
+    // A file per page, and one for what several of them share: by itself
+    // the bundler makes a file of every icon.
+    rolldownOptions: { output: { codeSplitting: { groups: [{ name: 'shared', minShareCount: 2 }] } } },
   },
   server: {
     port: 5173,

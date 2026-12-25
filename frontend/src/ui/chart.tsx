@@ -13,7 +13,7 @@ import {
   useState,
 } from 'react'
 import { IconArrowsMaximize } from '@tabler/icons-react'
-import { fmtBytes } from '../lib/format'
+import { fmtBytes, fmtNum1, fmtNum2 } from '../lib/format'
 import type { Part } from '../lib/period'
 
 /** Series colours in fixed order (checked for colour-blind separation on the panel surface). */
@@ -167,8 +167,8 @@ export function fmtStretch(from: number, to: number) {
 export function fmtSpan(ms: number) {
   if (ms < 2 * M && ms !== M) return `${Math.round(ms / S)} с`
   if (ms < 2 * H) return `${Math.round(ms / M)} мин`
-  if (ms < 2 * D) return `${(ms / H).toLocaleString('ru', { maximumFractionDigits: 1 })} ч`
-  return `${(ms / D).toLocaleString('ru', { maximumFractionDigits: 1 })} д`
+  if (ms < 2 * D) return `${fmtNum1(ms / H)} ч`
+  return `${fmtNum1(ms / D)} д`
 }
 
 // ---- shapes -----------------------------------------------------------------------
@@ -872,7 +872,7 @@ export function SpentChart({ title, value, sub, names, parts, colors = SERIES_CO
   const pow = Math.min(5, Math.floor(Math.log(Math.max(1, total)) / Math.log(1024)))
   const unit = Math.pow(1024, pow)
   const st = niceStep(Math.max(1, total) / unit, 4) * unit
-  const axis = (v: number) => (v ? `${(v / unit).toLocaleString('ru', { maximumFractionDigits: 2 })}${['', 'K', 'M', 'G', 'T', 'P'][pow]}` : '0')
+  const axis = (v: number) => (v ? `${fmtNum2(v / unit)}${['', 'K', 'M', 'G', 'T', 'P'][pow]}` : '0')
   const top = Math.ceil(Math.max(1, total) / st) * st
   const ticks: number[] = []
   for (let v = 0; v <= top + st / 1000; v += st) ticks.push(v)

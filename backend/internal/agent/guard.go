@@ -3,7 +3,6 @@ package agent
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/netip"
 	"os/exec"
@@ -22,8 +21,12 @@ import (
 const (
 	defaultGuardTable = "inet remnanode_tools"
 	guardPollEvery    = time.Minute
-	guardFullEvery    = 30 * time.Minute
-	maxGuardEntries   = 5000
+	// Under an attack the sets hold tens of thousands of addresses and take
+	// long to read: the pause grows to keep it near one percent of a core.
+	guardPollMax    = 5 * time.Minute
+	guardPollShare  = 100
+	guardFullEvery  = 30 * time.Minute
+	maxGuardEntries = 5000
 	// An entry whose end moved less than this is not sent again.
 	guardSlack = 90 * time.Second
 )
@@ -56,6 +59,7 @@ type guard struct {
 	lists    []string
 	current  map[string]nodeproto.GuardEntry // "kind|ip" → entry, from the last poll
 	polledAt time.Time
+	pause    time.Duration        // until the next poll
 	known    map[string]time.Time // "kind|ip" → end the panel has
 	lastFull time.Time
 	tryFull  bool // the last report was meant to be full
@@ -89,15 +93,7 @@ func newGuard(cfg *Config, now func() time.Time) *guard {
 func runNft(ctx context.Context, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "nft", args...).Output()
-	if err != nil {
-		var ee *exec.ExitError
-		if errors.As(err, &ee) && len(ee.Stderr) > 0 {
-			return nil, fmt.Errorf("%s", strings.TrimSpace(string(ee.Stderr)))
-		}
-		return nil, err
-	}
-	return out, nil
+	return stdoutOf(ctx, "nft", args...)
 }
 
 func (g *guard) name() string { return g.family + " " + g.table }
@@ -190,13 +186,22 @@ func (g *guard) poll(ctx context.Context) {
 		return
 	}
 	now := g.now()
-	if g.current != nil && now.Sub(g.polledAt) < guardPollEvery {
+	if g.current != nil && now.Sub(g.polledAt) < g.pause {
 		return
 	}
+	start := time.Now()
 	cur := map[string]nodeproto.GuardEntry{}
 	read := func(set, kind string) {
 		out, err := g.nft(ctx, "-j", "list", "set", g.family, g.table, set)
 		if err != nil {
+			// Not there, or nft did not answer: a failure is no reason to say
+			// that the bans were lifted.
+			six := strings.HasSuffix(set, "6")
+			for k, e := range g.current {
+				if e.Kind == kind && strings.Contains(e.IP, ":") == six && (e.Until.IsZero() || e.Until.After(now)) {
+					cur[k] = e
+				}
+			}
 			return
 		}
 		for _, e := range parseSetElems(out, now) {
@@ -211,6 +216,13 @@ func (g *guard) poll(ctx context.Context) {
 		read("hit_"+id+"_6", id)
 	}
 	g.current, g.polledAt = cur, now
+	g.pause = min(max(time.Since(start)*guardPollShare, guardPollEvery), guardPollMax)
+	// What left the sets is news again when it comes back.
+	for k := range g.known {
+		if _, ok := cur[k]; !ok {
+			delete(g.known, k)
+		}
+	}
 }
 
 // parseSetElems reads the elements of a set with timeouts. The timeout

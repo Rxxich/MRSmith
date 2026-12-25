@@ -1,4 +1,4 @@
-import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import {
   IconActivityHeartbeat,
@@ -51,7 +51,7 @@ import { PackagesPanel } from './NodePackages'
 import { SystemPanel } from './NodeSystem'
 import { stretch, toParts } from '../lib/period'
 import { CalendarButton } from '../ui/period'
-import { NodeCharts, RANGE_OPTIONS, type Range, type Spent, type Zoom, ZoomBar, cpuLine, useLive } from './NodeCharts'
+import { NodeCharts, RANGE_OPTIONS, RANGE_SPAN, type Range, type Spent, type Zoom, ZoomBar, cpuLine, useLive } from './NodeCharts'
 import { issueTab, words } from './issues'
 
 const TABS: { id: NodeTab; label: string; icon: ReactNode }[] = [
@@ -264,7 +264,21 @@ function NodePage({
   const live = useLive(n.id, tab === 'charts' && range === 'minute' && n.online)
   // The minute lives on its own; its charts still open from the last hour.
   const query = zoom ? `?from=${Math.round(zoom.from)}&to=${Math.round(zoom.to)}` : range === 'hour' || range === 'minute' ? '' : `?range=${range}`
-  const hist = useAsync(() => api.get<NodeHistory>(`nodes/${n.id}/metrics${query}`), [n.id, query])
+  const held = useRef<{ of: string; hist: NodeHistory } | null>(null)
+  const hist = useAsync(async () => {
+    const of = n.id + query
+    const have = held.current?.of === of && !query ? held.current.hist.samples : []
+    // The last hour comes whole once, then only what was added to it.
+    const last = have.length ? have[have.length - 1].at : ''
+    let h = await api.get<NodeHistory>(`nodes/${n.id}/metrics${query}${last ? `?after=${encodeURIComponent(last)}` : ''}`)
+    if (h.after) {
+      const all = [...have, ...h.samples]
+      const hourAgo = new Date(all[all.length - 1].at).getTime() - RANGE_SPAN.hour
+      h = { ...h, samples: all.filter((s) => new Date(s.at).getTime() > hourAgo) }
+    }
+    held.current = { of, hist: h }
+    return h
+  }, [n.id, query])
   const near = range === 'hour' || range === 'minute'
   const spentKey = zoom ? `${zoom.from}-${zoom.to}` : range
   const spent = useAsync(async (): Promise<(Spent & { since?: string }) | undefined> => {
@@ -275,8 +289,8 @@ function NodePage({
     return { rx: sum?.rx || 0, tx: sum?.tx || 0, since: f.since, parts: toParts(f.points, f.step, at, (p) => [p.rxSum, p.txSum]) }
   }, [n.id, spentKey])
   const fresh = tab === 'charts' && range !== 'minute' && (!zoom || zoom.to > Date.now() - 60_000)
-  useInterval(() => void hist.reload(), near ? 10_000 : 60_000, fresh)
-  useInterval(() => void spent.reload(), 60_000, fresh)
+  useInterval(() => hist.poll(), near ? 10_000 : 60_000, fresh)
+  useInterval(() => spent.poll(), 60_000, fresh)
   const attacks = useAttacks(n, tab === 'charts')
   const changed = useCallback(() => {
     void nodeList.reload()
@@ -379,6 +393,8 @@ function NodePage({
                 <span className="muted small node-period-hint">Потяните по графику, чтобы приблизить отрезок</span>
               )}
             </div>
+            {/* The charts stay the same element in every branch: what is open in them stays open. */}
+            {hist.error && hist.data && range !== 'minute' && <Notice tone="error">{hist.error.message}</Notice>}
             {range === 'minute' && !n.online ? (
               <Notice>Нода не на связи: смотреть по секундам нечего. Прошлое — в «Час» и дальше.</Notice>
             ) : range === 'minute' ? (
@@ -394,10 +410,10 @@ function NodePage({
                 live={live.state}
                 attacks={attacks}
               />
-            ) : hist.error ? (
-              <Notice tone="error">{hist.error.message}</Notice>
             ) : hist.data ? (
               <NodeCharts node={n} samples={hist.data.samples} step={hist.data.step} range={range} onRange={setRange} zoom={zoom} onZoom={setZoom} attacks={attacks} spent={spent.data} />
+            ) : hist.error ? (
+              <Notice tone="error">{hist.error.message}</Notice>
             ) : (
               <Loading />
             )}

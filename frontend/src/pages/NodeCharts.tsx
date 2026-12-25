@@ -1,7 +1,7 @@
 import { type ReactNode, useEffect, useMemo, useState } from 'react'
 import { IconChevronLeft, IconChevronRight, IconX, IconZoomOut } from '@tabler/icons-react'
 import { api } from '../lib/api'
-import { fmtBits, fmtBytes, fmtCompact, fmtPercent, fmtSince } from '../lib/format'
+import { count, fmtBits, fmtBytes, fmtCompact, fmtPercent, fmtSince } from '../lib/format'
 import type { NodeAttack, NodeLive, NodeMetrics, NodeView } from '../lib/types'
 import { Button, Notice, Segmented } from '../ui/core'
 import { Modal } from '../ui/overlay'
@@ -35,26 +35,28 @@ const byteAxis = (v: number) => fmtBytes(Math.round(v)).replace(/ (Б|КБ|МБ|
 const perSec = (v: number) => `${fmtCompact(v)}/с`
 
 /** What every chart of one period shares. */
-interface Ctx {
-  node: NodeView
+interface Figures {
   samples: NodeMetrics[]
   times: number[]
   cur?: NodeMetrics
   common: { times: number[]; from: number; to: number; step: number }
   pick: (f: (s: NodeMetrics) => number | null | undefined) => (number | null)[]
 }
+type Ctx = Figures & { node: NodeView }
 
-function useCtx(node: NodeView, samples: NodeMetrics[], step: number, range: Range, zoom: Zoom | null, clock?: LiveClock): Ctx {
-  const times = useMemo(() => samples.map((s) => new Date(s.at).getTime()), [samples])
-  const to = zoom ? zoom.to : clock ? clock.right() : Date.now()
-  return {
-    node,
-    samples,
-    times,
-    cur: samples.length ? samples[samples.length - 1] : undefined,
-    common: { times, from: zoom ? zoom.from : to - RANGE_SPAN[range], to, step },
-    pick: (f) => samples.map((s) => f(s) ?? null),
-  }
+/** The right edge moves on with every answer; the charts stay as drawn until then. */
+function useFigures(samples: NodeMetrics[], step: number, range: Range, zoom: Zoom | null, clock?: LiveClock): Figures {
+  return useMemo(() => {
+    const times = samples.map((s) => new Date(s.at).getTime())
+    const to = zoom ? zoom.to : clock ? clock.right() : Date.now()
+    return {
+      samples,
+      times,
+      cur: samples.length ? samples[samples.length - 1] : undefined,
+      common: { times, from: zoom ? zoom.from : to - RANGE_SPAN[range], to, step },
+      pick: (f: (s: NodeMetrics) => number | null | undefined) => samples.map((s) => f(s) ?? null),
+    }
+  }, [samples, step, range, zoom, clock])
 }
 
 const LIVE_KEEP = 80e3
@@ -161,10 +163,9 @@ export function ZoomBar({ zoom, step, onZoom }: { zoom: Zoom; step: number; onZo
 /** "AMD EPYC 7543 · 2 ядра, 4 потока" from what the agent knows. */
 export function cpuLine(n: NodeView): string {
   const i = n.info
-  const threads = i.cpus ? `${i.cpus} ${i.cpus === 1 ? 'поток' : i.cpus < 5 ? 'потока' : 'потоков'}` : ''
-  const cores = i.cpuCores ? `${i.cpuCores} ${i.cpuCores === 1 ? 'ядро' : i.cpuCores < 5 ? 'ядра' : 'ядер'}` : ''
-  const count = cores && threads && i.cpuCores !== i.cpus ? `${cores}, ${threads}` : cores || (i.cpus ? `${i.cpus} ${i.cpus === 1 ? 'ядро' : i.cpus < 5 ? 'ядра' : 'ядер'}` : '')
-  return [i.cpuModel, count].filter(Boolean).join(' · ')
+  const threads = i.cpus ? count(i.cpus, ['поток', 'потока', 'потоков']) : ''
+  const cores = i.cpuCores || i.cpus ? count(i.cpuCores || i.cpus || 0, ['ядро', 'ядра', 'ядер']) : ''
+  return [i.cpuModel, i.cpuCores && threads && i.cpuCores !== i.cpus ? `${cores}, ${threads}` : cores].filter(Boolean).join(' · ')
 }
 
 /** What went through a node: bytes in all and by hours or days. */
@@ -202,41 +203,48 @@ export function NodeCharts({
   /** Traffic by hours and days over the same time. */
   spent?: Spent
 }) {
-  const c = useCtx(node, samples, step, range, zoom, clock)
+  const data = useFigures(samples, step, range, zoom, clock)
+  const c: Ctx = { ...data, node }
   const pickStretch = useMemo(() => (from: number, to: number) => onZoom({ from, to }), [onZoom])
   const marks = useMemo(
     () => attacks?.map((a) => ({ from: new Date(a.start).getTime(), to: a.end ? new Date(a.end).getTime() : Date.now() + 60e3 })),
     [attacks],
   )
   const [open, setOpen] = useState<Sheet | null>(null)
-  const { cur, pick, common } = c
 
-  if (clock && live === 'old') {
-    return <Notice tone="warn">Посекундный режим умеет агент версии 1.1.1 и новее. Обновите агента — кнопка вверху страницы.</Notice>
-  }
-  if (samples.length === 0) {
-    if (clock) return <p className="muted">{live === 'lost' ? 'Нет связи с панелью, пробую снова…' : 'Жду первые данные от агента…'}</p>
-    return <p className="muted">{zoom ? 'За этот отрезок данных нет.' : 'Данных за этот период пока нет: они появятся через полминуты после подключения агента.'}</p>
-  }
-  const hasIO = samples.some((s) => s.diskRead !== undefined || s.diskWrite !== undefined || !!s.cpuParts)
-  // An HTTP flood on kept-alive connections shows only here: nftables sees few new connections.
-  const hasHTTP = samples.some((s) => s.http)
-  // What the nftables guard dropped: block lists apart from the rest.
-  const hasGuard = samples.some((s) => s.guard)
-  const guardSum = (s: NodeMetrics, lists: boolean) => {
-    if (!s.guard) return null
-    let v = 0
-    for (const [k, r] of Object.entries(s.guard)) if (k.startsWith('c_bl_') === lists) v += r
-    return v
-  }
-  const memSub = cur ? `${fmtBytes(cur.memUsed)} из ${fmtBytes(cur.memTotal)}` : undefined
+  // Said in place of the charts, and in the window too: it stays open while the next period loads.
+  const note =
+    clock && live === 'old' ? (
+      <Notice tone="warn">Посекундный режим умеет агент версии 1.1.1 и новее. Обновите агента — кнопка вверху страницы.</Notice>
+    ) : samples.length > 0 ? null : clock ? (
+      <p className="muted">{live === 'lost' ? 'Нет связи с панелью, пробую снова…' : 'Жду первые данные от агента…'}</p>
+    ) : (
+      <p className="muted">{zoom ? 'За этот отрезок данных нет.' : 'Данных за этот период пока нет: они появятся через полминуты после подключения агента.'}</p>
+    )
+  // Drawn again when the figures change, not when a window opens over them.
+  const cpu = cpuLine(node)
+  const addrs = node.info.addrs?.join(', ')
+  const grid = useMemo(() => {
+    const { samples, cur, pick, common } = data
+    if (samples.length === 0) return null
+    const hasIO = samples.some((s) => s.diskRead !== undefined || s.diskWrite !== undefined || !!s.cpuParts)
+    // An HTTP flood on kept-alive connections shows only here: nftables sees few new connections.
+    const hasHTTP = samples.some((s) => s.http)
+    // What the nftables guard dropped: block lists apart from the rest.
+    const hasGuard = samples.some((s) => s.guard)
+    const guardSum = (s: NodeMetrics, lists: boolean) => {
+      if (!s.guard) return null
+      let v = 0
+      for (const [k, r] of Object.entries(s.guard)) if (k.startsWith('c_bl_') === lists) v += r
+      return v
+    }
+    const memSub = cur ? `${fmtBytes(cur.memUsed)} из ${fmtBytes(cur.memTotal)}` : undefined
 
-  return (
-    <ChartGroup onZoom={pickStretch} clock={clock} marks={marks}>
+    return (
       <div className="chart-grid-2">
         <LineChart
           title="CPU"
-          sub={cpuLine(node) || undefined}
+          sub={cpu || undefined}
           value={cur ? pct(cur.cpu) : undefined}
           series={[{ name: 'CPU', values: pick((s) => s.cpu) }]}
           format={pct}
@@ -256,7 +264,7 @@ export function NodeCharts({
         />
         <LineChart
           title="Трафик"
-          sub={node.info.addrs?.length ? node.info.addrs.join(', ') : undefined}
+          sub={addrs || undefined}
           value={cur ? `↓ ${fmtBits(cur.rxBps)}  ↑ ${fmtBits(cur.txBps)}` : undefined}
           series={[
             { name: 'Входящий', values: pick((s) => s.rxBps) },
@@ -352,6 +360,12 @@ export function NodeCharts({
           />
         )}
       </div>
+    )
+  }, [data, cpu, addrs, spent, onZoom])
+
+  return (
+    <ChartGroup onZoom={pickStretch} clock={clock} marks={marks}>
+      {note || grid}
       <Modal
         open={!!open}
         onClose={() => setOpen(null)}
@@ -364,19 +378,20 @@ export function NodeCharts({
           </div>
         }
       >
-        {open === 'cpu' && <CPUSheet c={c} />}
-        {open === 'mem' && <MemSheet c={c} />}
-        {open === 'disk' && <DiskSheet c={c} />}
-        {open === 'net' && <NetSheet c={c} />}
-        {open === 'conn' && <ConnSheet c={c} />}
+        {note}
+        {!note && open === 'cpu' && <CPUSheet c={c} />}
+        {!note && open === 'mem' && <MemSheet c={c} />}
+        {!note && open === 'disk' && <DiskSheet c={c} />}
+        {!note && open === 'net' && <NetSheet c={c} />}
+        {!note && open === 'conn' && <ConnSheet c={c} />}
       </Modal>
     </ChartGroup>
   )
 }
 
 /** The four that say most, for places where a node is not the only thing. */
-export function FewCharts({ node, samples, step, range, attacks }: { node: NodeView; samples: NodeMetrics[]; step: number; range: Range; attacks?: NodeAttack[] }) {
-  const { cur, pick, common } = useCtx(node, samples, step, range, null)
+export function FewCharts({ samples, step, range, attacks }: { samples: NodeMetrics[]; step: number; range: Range; attacks?: NodeAttack[] }) {
+  const { cur, pick, common } = useFigures(samples, step, range, null)
   const marks = useMemo(
     () => attacks?.map((a) => ({ from: new Date(a.start).getTime(), to: a.end ? new Date(a.end).getTime() : Date.now() + 60e3 })),
     [attacks],

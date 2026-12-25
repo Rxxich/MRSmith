@@ -1,0 +1,355 @@
+// Walks through the panel as a person would, on an empty panel started for it:
+//   npm run test:ui                     builds the panel from ../backend
+//   npm run test:ui -- path/to/mrsmith  takes a built one
+// The interface must be built first (npm run build). Nothing outside is asked.
+import { execFileSync, spawn } from 'node:child_process'
+import fs from 'node:fs'
+import net from 'node:net'
+import os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { openBrowser, wait } from './browser.mjs'
+import { startNode } from './node.mjs'
+
+const here = path.dirname(fileURLToPath(import.meta.url))
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mrsmith-test-'))
+const shots = path.join(here, 'failed')
+
+// ---- the panel ---------------------------------------------------------------------
+
+let bin = process.argv[2] && path.resolve(process.argv[2])
+if (!bin) {
+  bin = path.join(tmp, process.platform === 'win32' ? 'mrsmith.exe' : 'mrsmith')
+  execFileSync('go', ['build', '-o', bin, './cmd/mrsmith'], { cwd: path.join(here, '../../backend'), stdio: 'inherit' })
+}
+fs.mkdirSync(path.join(tmp, 'backup')) // the panel makes none itself: it may be a folder of the host
+const port = await new Promise((r) => {
+  const s = net.createServer().listen(0, '127.0.0.1', () => {
+    const { port: free } = s.address()
+    s.close(() => r(free))
+  })
+})
+const base = `http://127.0.0.1:${port}`
+let log = ''
+const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(MRSMITH_|TELEGRAM_|ADMIN_ID)/.test(k)))
+const panel = spawn(bin, [], {
+  cwd: tmp,
+  env: {
+    ...env,
+    MRSMITH_LISTEN: `127.0.0.1:${port}`,
+    MRSMITH_DATA_DIR: path.join(tmp, 'data'),
+    MRSMITH_BACKUP_DIR: path.join(tmp, 'backup'),
+    MRSMITH_PUBLIC_URL: base,
+    MRSMITH_COOKIE_SECURE: 'false',
+    MRSMITH_FETCH_TIMEOUT: '1ms',
+  },
+})
+for (const s of [panel.stdout, panel.stderr]) s.on('data', (b) => (log += b))
+
+let page
+let node
+const failed = []
+
+async function tidy() {
+  node?.stop()
+  await page?.close().catch(() => {})
+  const gone = new Promise((r) => panel.once('exit', r))
+  if (panel.exitCode === null) {
+    panel.kill()
+    await Promise.race([gone, wait(5000)])
+  }
+  fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
+}
+
+/** One thing a person does. The next ones go on from where it ended. */
+async function step(name, run, expected) {
+  const began = Date.now()
+  try {
+    await run()
+    const bad = page.troubles(expected)
+    if (bad.length) throw new Error(`Errors in the browser:\n    ${bad.join('\n    ')}`)
+    console.log(`  ok    ${name} (${((Date.now() - began) / 1000).toFixed(1)} s)`)
+  } catch (e) {
+    failed.push(name)
+    console.log(`  FAIL  ${name}\n    ${e.message}`)
+    if (process.env.CI) console.log(`::error title=${name}::${e.message.replaceAll('\n', '%0A')}`)
+    fs.mkdirSync(shots, { recursive: true })
+    const file = path.join(shots, `${failed.length}.png`)
+    await page.shot(file).then(() => console.log(`    picture: ${file}`), () => {})
+    // The next one starts from a clean page, not from an open window.
+    await page.go(base).catch(() => {})
+    page.troubles()
+  }
+}
+
+// ---- what is checked -----------------------------------------------------------------
+
+async function run() {
+  const login = await (async () => {
+    for (let i = 0; i < 200; i++) {
+      const name = /логин:\s*(\S+)/.exec(log)?.[1]
+      const password = /пароль:\s*(\S+)/.exec(log)?.[1]
+      if (password && (await fetch(`${base}/healthz`).then((r) => r.ok, () => false))) return { name, password }
+      if (panel.exitCode !== null) break
+      await wait(50)
+    }
+    throw new Error(`The panel did not start:\n${log}`)
+  })()
+  page = await openBrowser()
+  const api = (p) => page.get(`fetch('/api/${p}').then((r) => r.json())`)
+  const send = async (method, p, body) => {
+    const { csrf } = await api('auth/me')
+    const init = { method, headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'MRSmith', 'X-CSRF-Token': csrf }, body: body && JSON.stringify(body) }
+    const status = await page.get(`fetch('/api/${p}', ${JSON.stringify(init)}).then((r) => r.status)`)
+    if (status >= 400) throw new Error(`${method} ${p}: ${status}`)
+  }
+  const sets = async () => {
+    const r = await api('rulesets')
+    return Array.isArray(r) ? r : r.rulesets
+  }
+  const side = (name) => page.click('.side a', name)
+
+  await step(
+    'A wrong password is refused, the right one lets in',
+    async () => {
+      await page.go(base)
+      await page.type('Логин', login.name)
+      await page.type('Пароль', 'not-the-password')
+      await page.click('button', 'Войти')
+      await page.text('неверный логин или пароль')
+      await page.type('Пароль', login.password)
+      await page.click('button', 'Войти')
+      await page.text('Требует внимания')
+    },
+    /401/,
+  )
+
+  await step('A rule set from typed rules is built and served', async () => {
+    await side('Наборы правил')
+    await page.click('a', 'Новый набор')
+    await page.type('Название', 'Проверка набора')
+    await page.type('Добавить', '+.example.com\nexample.org')
+    await page.click('button', 'Создать набор')
+    await page.until('the page of the set', `/\\/rulesets\\/[0-9a-f]+$/.test(location.pathname)`)
+    await page.text('2 правила')
+    const [{ slug }] = await sets()
+    const link = `${base}/r/${slug}.mrs`
+    const got = await fetch(link)
+    const file = new Uint8Array(await got.arrayBuffer())
+    if (!got.ok || file.length < 20) throw new Error(`${link}: ${got.status}, ${file.length} bytes`)
+  })
+
+  await step('A set whose source does not open says so in «Внимание»', async () => {
+    const set = { name: 'Недоступный', behavior: 'domain', formats: ['mrs'], intervalMin: 60, sources: [{ type: 'url', url: 'https://127.0.0.1/a-rather-long-address-without-a-single-space/that-has-to-wrap-somewhere/list.txt' }] }
+    await send('POST', 'rulesets', set)
+    await side('Внимание')
+    await page.click('row', 'Недоступный', 20_000)
+    await page.until('its reason', `document.querySelector('.issue')?.innerText.length > 20`)
+  })
+
+  await step('A new server joins while the window is open', async () => {
+    await side('Ноды')
+    await page.click('button', 'Добавить ноду')
+    const command = await page.until('the command', `document.querySelector('.node-command code')?.innerText`)
+    const code = /-s -- '?([\w-]+)/.exec(command)?.[1]
+    if (!code) throw new Error(`No code in the command: ${command}`)
+    node = await startNode(base, code, (await api('auth/me')).version)
+    await page.text('подключилась', 15_000)
+    await page.click('dialog[open] button', 'Готово')
+    await page.until('the row', `__see.find('row', 'test-1')`)
+  })
+
+  // Answers as they should be: this server says nothing of Docker, and nothing outside is asked where the ISS flies.
+  const usual = /HTTP 409 .*\/containers|HTTP 502 .*\/iss/
+  await step('The server slides out, its tabs open, Esc closes it', async () => {
+    await page.click('row', 'test-1')
+    await page.until('the panel', `document.querySelector('.drawer')?.getBoundingClientRect().right <= innerWidth + 1`)
+    await page.until('charts', `document.querySelectorAll('.drawer .chart').length >= 4`)
+    for (const t of ['Docker', 'Защита', 'Сервер', 'Обновления', 'Проверка', 'Сертификаты', 'Мониторинг']) {
+      await page.click('.drawer [role=tab]', t)
+      await page.until(`tab «${t}»`, `[...document.querySelectorAll('.drawer [role=tab][aria-selected=true]')].some((x) => x.innerText.includes('${t}')) && !document.querySelector('.drawer .loading')`)
+    }
+    // The window of a chart stays while its period changes.
+    await page.click('.drawer .chart button', 'CPU')
+    await page.until('the window of the chart', `document.querySelector('dialog[open] .chart')`)
+    await page.get(`(() => { const d = document.querySelector('dialog[open]'); window.__gone = 0; const look = () => { if (!d.open || !d.isConnected) window.__gone++; else requestAnimationFrame(look) }; look() })()`)
+    await page.click('dialog[open] .segmented button', '1 мин')
+    await wait(700)
+    await page.click('dialog[open] .segmented button', '24 часа')
+    await wait(300)
+    if (await page.get('window.__gone')) throw new Error('The window closed when another period was chosen')
+    await page.key('Escape', 27)
+    await page.until('the window to close', `!document.querySelector('dialog[open]')`)
+    await page.key('Escape', 27)
+    await page.until('the panel to close', `!document.querySelector('.drawer') && location.pathname === '/infra/nodes'`)
+  }, usual)
+
+  await step('A server gets another name', async () => {
+    await page.click('row', 'test-1')
+    await page.click('.drawer button', 'Ещё')
+    await page.click('item', 'Переименовать')
+    await page.type('Название', 'Испытание')
+    await page.click('dialog[open] button', 'Сохранить')
+    await page.until('the new name', `document.querySelector('.drawer h2, .drawer h1')?.innerText.includes('Испытание')`)
+    await page.click('.drawer button', 'Закрыть')
+    await page.until('the row', `__see.find('row', 'Испытание')`)
+  })
+
+  await step('A full disk comes to «Внимание» and can be put off', async () => {
+    node.disk = 0.97
+    await node.sync()
+    await side('Внимание')
+    await page.click('row', 'Испытание')
+    await page.text('97')
+    await page.click('button', 'Отложить на день')
+    await page.text('Отложено: 1')
+    await page.until('the row to go', `!__see.find('row', 'Испытание')`)
+    node.disk = 0.4
+  })
+
+  await step('A notice stays switched after a reload', async () => {
+    const read = () => page.get(`__see.find('switch', 'Нода не отвечает').control.checked`)
+    await page.go(`${base}/settings?tab=notify`)
+    await page.until('the switch', `__see.find('switch', 'Нода не отвечает')`)
+    const was = await read()
+    await page.click('switch', 'Нода не отвечает')
+    await page.until('the answer', `__see.find('switch', 'Нода не отвечает').control.checked === ${!was} && !__see.find('switch', 'Нода не отвечает').control.disabled`)
+    await page.go(`${base}/settings?tab=notify`)
+    await page.until('the switch', `__see.find('switch', 'Нода не отвечает')`)
+    if ((await read()) === was) throw new Error('The switch went back')
+  })
+
+  await step('Changes of «Защита» wait for «Сохранить», also on another page', async () => {
+    await side('Защита')
+    await page.click('tab', 'Профиль')
+    await page.type('Белый список', '198.51.100.7')
+    await page.until('the bar', `document.querySelector('.save-bar.is-in')`)
+    if ((await api('guard')).settings.whitelist.length) throw new Error('Sent before «Сохранить»')
+    await side('Ноды')
+    await page.until('the servers', `__see.find('row', 'Испытание')`)
+    await side('Защита')
+    await page.click('.save-bar.is-in button', 'Сохранить')
+    await page.until('the bar to go', `!document.querySelector('.save-bar.is-in')`)
+    const kept = (await api('guard')).settings.whitelist
+    if (kept.join() !== '198.51.100.7') throw new Error(`Kept: ${kept}`)
+  })
+
+  await step('A backup is made with the servers in it, under a password', async () => {
+    await page.go(`${base}/settings?tab=backup`)
+    await page.click('button', 'Задать пароль')
+    await page.type('Пароль', 'long-enough-word')
+    await page.type('Повторите пароль', 'long-enough-word')
+    await page.click('dialog[open] button', 'Сохранить')
+    await page.until('the window to close', `!document.querySelector('dialog[open]')`)
+    await page.click('button', 'Создать бэкап')
+    await page.until('the file', `__see.find('button', 'Восстановить')`)
+    await page.text('1 нода')
+  })
+
+  await step('What was deleted comes back from the backup', async () => {
+    const lost = (await sets()).find((s) => s.name === 'Проверка набора')
+    await send('DELETE', `rulesets/${lost.id}`)
+    await page.click('button', 'Восстановить')
+    await page.until('the question', `document.querySelector('dialog[open]')?.innerText.includes('Вместе с нодами')`)
+    await page.click('dialog[open] button', 'Восстановить')
+    await page.text('Восстановлено из', 20_000)
+    const back = (await sets()).find((s) => s.name === lost.name)
+    if (back?.slug !== lost.slug) throw new Error(`Sets now: ${(await sets()).map((s) => s.name)}`)
+  })
+
+  await step('The search finds a server and a page', async () => {
+    await page.key('k', 75, { code: 'KeyK', modifiers: 2 })
+    await page.until('the search', `document.activeElement?.closest('dialog, .finder')`)
+    await page.cmd('Input.insertText', { text: 'испыт' })
+    await page.until('the server', `document.querySelector('dialog[open]').innerText.includes('Испытание')`)
+    await page.key('Enter', 13)
+    await page.until('its panel', `/nodes\\/\\w+/.test(location.pathname) && document.querySelector('.drawer')`)
+  })
+
+  // Every page, wide and as on a phone: something on it, nothing broken, nothing past the edge.
+  const [set, bad] = (await sets()).sort((a) => (a.name === 'Недоступный' ? 1 : -1)).map((r) => r.id)
+  const pages = [
+    '/', '/infra/nodes', `/infra/nodes/${node.id}`, ...['docker', 'protect', 'server', 'updates', 'check', 'certs'].map((t) => `/infra/nodes/${node.id}?tab=${t}`),
+    '/infra/map', '/infra/protect', '/infra/protect?tab=profile', '/infra/protect?tab=lists', '/infra/security', '/infra/security?tab=bans', '/infra/security?tab=lists',
+    '/infra/xray', '/infra/xray?tab=users', '/infra/xray?tab=errors', '/infra/certs', '/rulesets', '/rulesets/new', `/rulesets/${set}`, `/rulesets/${set}/edit`, `/rulesets/${bad}`,
+    '/audit', '/convert', '/storage', '/mirror', '/downloads', ...['access', 'nodes', 'notify', 'ip', 'backup', 'server'].map((t) => `/settings?tab=${t}`),
+  ]
+  for (const [w, h, name] of [[1366, 860, 'on a computer'], [390, 844, 'on a phone']]) {
+    await step(
+      `All ${pages.length} pages open ${name}`,
+      async () => {
+        await page.size(w, h)
+        const wrong = []
+        for (const p of pages) {
+          await page.go(base + p)
+          await page.until(`${p}: something on it`, `(document.querySelector('.drawer') || document.querySelector('main'))?.innerText.trim().length > 20 && !document.querySelector('main .loading, .drawer .loading')`)
+          await wait(120)
+          const bad = await page.get(`(() => {
+            const text = document.body.innerText, out = []
+            const odd = /\\b(undefined|NaN|Invalid Date)\\b|\\[object /.exec(text)
+            if (odd) out.push('says ' + odd[0])
+            if (text.includes('Страница не открылась')) out.push('fell over')
+            const over = document.documentElement.scrollWidth - innerWidth
+            if (over > 1) out.push('goes ' + over + ' px past the edge')
+            return out
+          })()`)
+          wrong.push(...bad.map((b) => `${p} ${b}`), ...page.troubles(usual).map((t) => `${p} ${t}`))
+        }
+        if (wrong.length) throw new Error(wrong.join('\n    '))
+      },
+    )
+  }
+  await step('The list of servers on the map fits on a phone', async () => {
+    await page.go(`${base}/infra/map`)
+    await page.click('button', 'Ноды на карте')
+    await page.click('.map-nodes-menu button', 'Скрыть')
+    const over = await page.get('document.documentElement.scrollWidth - innerWidth')
+    if (over > 1) throw new Error(`The page goes ${over} px past the edge`)
+  }, usual)
+  await step('Dates chosen in the calendar fit on a phone', async () => {
+    await page.go(`${base}/infra/nodes`)
+    await page.click('button', 'Выбрать даты')
+    await page.click('button', 'Весь месяц')
+    await page.until('the calendar to close', `!document.querySelector('.cal-pop:popover-open')`)
+    await wait(200)
+    const over = await page.get('document.documentElement.scrollWidth - innerWidth')
+    if (over > 1) throw new Error(`The page goes ${over} px past the edge`)
+  })
+  await page.size(1366, 860)
+
+  await step(
+    'A tab left open over an update takes the new version',
+    async () => {
+      await page.go(`${base}/`)
+      // The file of the page is gone, as after an update; the reload finds the new one.
+      let lost = 0
+      await page.cmd('Network.setCacheDisabled', { cacheDisabled: true })
+      await page.cmd('Fetch.enable', { patterns: [{ urlPattern: '*/assets/Converter-*.js' }] })
+      page.onPaused((requestId) => (lost++ ? page.cmd('Fetch.continueRequest', { requestId }) : page.cmd('Fetch.failRequest', { requestId, errorReason: 'Failed' })))
+      await page.go(`${base}/convert`)
+      await page.until('the page', `document.querySelector('main h1')?.innerText.includes('Конвертер')`)
+      await page.cmd('Fetch.disable')
+      await page.cmd('Network.setCacheDisabled', { cacheDisabled: false })
+      if (lost < 2) throw new Error(`The file was asked for ${lost} times, not twice`)
+    },
+    /Failed|ERR_|module/i,
+  )
+}
+
+console.log(`Interface tests, ${base}`)
+const began = Date.now()
+// About a minute is usual. Far beyond that something hangs.
+setTimeout(() => {
+  console.log('  FAIL  not finished in 4 minutes')
+  void tidy().finally(() => process.exit(1))
+}, 240_000).unref()
+try {
+  await run()
+} catch (e) {
+  failed.push('run')
+  console.log(`  FAIL  ${e.stack}`)
+} finally {
+  await tidy()
+}
+console.log(failed.length ? `\n${failed.length} failed` : `\nAll passed in ${Math.round((Date.now() - began) / 1000)} s`)
+process.exit(failed.length ? 1 : 0)

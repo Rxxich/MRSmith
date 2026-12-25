@@ -19,6 +19,7 @@ import { api, errorText } from '../lib/api'
 import { attackKinds } from '../lib/attacks'
 import { type Attention as Page, type AttentionBan, type AttentionBlock, type AttentionItem, type AttentionNews, attention, putOff } from '../lib/attention'
 import { count, dateTime, fmtBits, fmtClock, fmtCompact, fmtNum, plural, relTime, RULES } from '../lib/format'
+import { guardDraft } from '../lib/guarddraft'
 import { useAsync, useInterval, useNow, useTitle } from '../lib/hooks'
 import { JOB_NAMES, jobTitle } from '../lib/jobs'
 import { rulesetList } from '../lib/lists'
@@ -234,7 +235,7 @@ function Head({ title, to, tools }: { title: string; to?: { href: string; label:
 
 function NodeIssue({ it, page, tools }: { it: AttentionItem; page: Page; tools: ReactNode }) {
   const node = useAsync(() => api.get<NodeView>(`nodes/${it.ref}`), [it.ref])
-  useInterval(() => void node.reload(), 10_000)
+  useInterval(() => node.poll(), 10_000)
   if (node.error && !node.data) return <Notice tone="error">{node.error.message}</Notice>
   if (!node.data) return <Loading />
   return <NodeFix it={it} n={node.data} page={page} tools={tools} reload={node.reload} />
@@ -243,7 +244,7 @@ function NodeIssue({ it, page, tools }: { it: AttentionItem; page: Page; tools: 
 function NodeFix({ it, n, page, tools, reload }: { it: AttentionItem; n: NodeView; page: Page; tools: ReactNode; reload: () => Promise<void> }) {
   const [range, setRange] = useState<'hour' | 'day'>(it.kind === 'offline' ? 'day' : 'hour')
   const hist = useAsync(() => api.get<NodeHistory>(`nodes/${n.id}/metrics${range === 'day' ? '?range=day' : ''}`), [n.id, range])
-  useInterval(() => void hist.reload(), range === 'hour' ? 10_000 : 60_000)
+  useInterval(() => hist.poll(), range === 'hour' ? 10_000 : 60_000)
   const attacks = useAttacks(n, true)
   const [agent, setAgent] = useState(false)
   const jobs = useNodeJobs(n, () => {
@@ -345,7 +346,7 @@ function NodeFix({ it, n, page, tools, reload }: { it: AttentionItem; n: NodeVie
             ]}
           />
         </div>
-        {hist.data ? <FewCharts node={n} samples={hist.data.samples} step={hist.data.step} range={range} attacks={attacks} /> : <Loading />}
+        {hist.data ? <FewCharts samples={hist.data.samples} step={hist.data.step} range={range} attacks={attacks} /> : <Loading />}
       </section>
       <News news={page.news.filter((x) => x.node === n.id).slice(0, 12)} title="Что было на этой ноде" short />
       {jobs.modal}
@@ -428,7 +429,7 @@ function ClientBans({ it, tools }: { it: AttentionItem; tools: ReactNode }) {
   const [asked, setAsked] = useState<Record<string, number>>({})
   const lifts = (b: AttentionBan) => b.lifting || Date.now() - (asked[b.ip + b.seen] || 0) < 30_000
   const left = bans.filter((b) => !lifts(b))
-  useInterval(() => void attention.reload(), 3_000, left.length < bans.length)
+  useInterval(() => attention.poll(), 3_000, left.length < bans.length)
   const info = useIPInfo(bans.map((b) => b.ip))
   const w = words(it)
   const mark = (list: AttentionBan[], at: number) => setAsked((s) => ({ ...s, ...Object.fromEntries(list.map((b) => [b.ip + b.seen, at])) }))
@@ -525,6 +526,7 @@ function ClientBlocks({ it, tools }: { it: AttentionItem; tools: ReactNode }) {
     setBusy(key)
     try {
       await api.post('guard/pass', { ips: list.map((b) => b.ip) })
+      guardDraft.pass(list.map((b) => b.ip))
       toast(one ? 'Адрес в исключениях, ноды получат их в течение минуты' : 'Адреса в исключениях, ноды получат их в течение минуты')
       await attention.reload()
     } catch (e) {
@@ -666,6 +668,10 @@ function PlainIssue({ it, tools }: { it: AttentionItem; tools: ReactNode }) {
       why = `Без свежей копии после поломки сервера панель придётся настраивать заново.${it.next ? ` Следующая попытка ${relTime(it.next)}.` : ''}`
       actions = link('/settings?tab=backup', 'Открыть резервные копии')
       break
+    case 'paneldisk':
+      why = 'Пока места мало, логи Xray, баны и срабатывания с нод не записываются. Ноды и их защита работают как обычно. Освободите место на сервере панели, например удалите старые бэкапы.'
+      actions = link('/settings?tab=backup', 'Открыть резервные копии')
+      break
     case 'password':
       why = 'Этот пароль остался в логах установки. Задайте свой, а заодно и логин.'
       actions = link('/settings', 'Сменить пароль')
@@ -701,7 +707,7 @@ function Summary({ page }: { page: Page }) {
       <div className="page-head issue-head">
         <div>
           <h1>{wait ? 'Сводка' : 'Всё спокойно'}</h1>
-          <p>{wait ? `Внимания ждёт ${count(wait, ['дело', 'дела', 'дел'])}.` : 'Ничего делать не нужно. Если что-то сломается, оно появится здесь.'}</p>
+          <p>{wait ? `Внимания ${plural(wait, ['ждёт', 'ждут', 'ждут'])} ${count(wait, ['дело', 'дела', 'дел'])}.` : 'Ничего делать не нужно. Если что-то сломается, оно появится здесь.'}</p>
         </div>
       </div>
       <div className="now-grid">

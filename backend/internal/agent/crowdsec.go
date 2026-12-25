@@ -63,6 +63,7 @@ type crowdsec struct {
 	jwt           string
 	jwtUntil      time.Time
 	alertsMax     int64     // the newest alert id taken
+	alertsNext    time.Time // not asked again before
 	alertsAt      time.Time // the last good pull
 	alertsPending []nodeproto.Alert
 	alertsOK      bool
@@ -106,8 +107,8 @@ func (c *crowdsec) ensureKey(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	// A key from an earlier install is unknown here: replace the bouncer.
-	_ = exec.CommandContext(ctx, "cscli", "bouncers", "delete", bouncerName).Run()
-	out, err := exec.CommandContext(ctx, "cscli", "bouncers", "add", bouncerName, "-o", "raw").Output()
+	_, _ = stdoutOf(ctx, "cscli", "bouncers", "delete", bouncerName)
+	out, err := stdoutOf(ctx, "cscli", "bouncers", "add", bouncerName, "-o", "raw")
 	if err != nil {
 		return fmt.Errorf("cscli bouncers add: %v", err)
 	}

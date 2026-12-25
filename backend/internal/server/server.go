@@ -94,6 +94,7 @@ type Server struct {
 	laterMu sync.Mutex     // what is put off in «Внимание»
 	rep     repCache       // block list checks of node addresses
 	owners  sync.Map       // ruleset ID -> ownersCache
+	taking  sync.Map       // node ID -> chan: its report is being taken
 }
 
 func New(d Deps) (*Server, error) {

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
@@ -228,15 +227,10 @@ func (w *nodeWatch) status(ctx context.Context) *nodeproto.RemnanodeStatus {
 	if state != nil {
 		st.ByAgent, st.Domain, st.Stealth = true, state.Domain, state.Stealth
 	}
-	out, err := runCmd(ctx, 15*time.Second, "docker", "inspect", "-f", "{{.State.Status}}|{{.RestartCount}}|{{.State.StartedAt}}|{{.Config.Image}}", l.NodeName)
-	if err == nil {
-		f := strings.Split(strings.TrimSpace(out), "|")
-		if len(f) == 4 {
-			st.Installed, st.State, st.Image = true, f[0], f[3]
-			st.Restarts, _ = strconv.Atoi(f[1])
-			if t, err := time.Parse(time.RFC3339Nano, f[2]); err == nil && t.Year() > 2000 {
-				st.StartedAt = t.UTC()
-			}
+	if d := inspect(ctx, l.NodeName); d.State.Status != "" {
+		st.Installed, st.State, st.Image, st.Restarts = true, d.State.Status, d.Config.Image, d.RestartCount
+		if t, err := time.Parse(time.RFC3339Nano, d.State.StartedAt); err == nil && t.Year() > 2000 {
+			st.StartedAt = t.UTC()
 		}
 	} else if exists(composeFile(l.NodeDir)) {
 		st.Installed, st.State = true, "нет контейнера"
@@ -244,7 +238,7 @@ func (w *nodeWatch) status(ctx context.Context) *nodeproto.RemnanodeStatus {
 	if !st.Installed {
 		return nil
 	}
-	st.Proxy = containerState(ctx, l.NginxName)
+	st.Proxy = inspect(ctx, l.NginxName).State.Status
 	now := time.Now()
 	if st.State == "running" && now.Sub(w.coreAt) > 10*time.Minute {
 		if v, err := runCmd(ctx, 15*time.Second, "docker", "exec", l.NodeName, "xray", "version"); err == nil {

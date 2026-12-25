@@ -77,7 +77,7 @@ export function Dests({
   const at = usePages('dests', list)
   const qs = `${list}&page=${at.page}&size=${at.size}`
   const res = useAsync(() => api.get<{ report: DestReport; owners: boolean }>(`xray/dests?${qs}`), [qs])
-  useInterval(() => void res.reload(), 60_000)
+  useInterval(() => res.poll(), 60_000)
   const r = res.data?.report
   const top = Math.max(1, ...(r?.rows || []).map((x) => x.conns))
   const n = (v?: number) => (v === undefined ? '' : ` ${fmtNum(v)}`)

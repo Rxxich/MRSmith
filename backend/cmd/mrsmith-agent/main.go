@@ -104,6 +104,7 @@ func run(args []string) error {
 	}))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	agent.GoEasy()
 	return agent.New(cfg, log).Run(ctx)
 }
 

@@ -1,4 +1,4 @@
-import { type FormEvent, useState } from 'react'
+import { type FormEvent, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { IconArchive, IconBrandTelegram, IconDeviceDesktop, IconInfoCircle, IconKey, IconLogout, IconSend, IconServer2, IconWorld } from '@tabler/icons-react'
 import { useAuth, useMe } from '../app/auth'
@@ -11,6 +11,7 @@ import { Button, Field, Input, Loading, Notice, Switch, type TabItem, Tabs } fro
 import { useOverlay } from '../ui/overlay'
 import { BackupsPanel } from './Backups'
 import { IPInfoPanel } from '../ui/ipinfo'
+import { Pager, usePages } from '../ui/pager'
 import { RemnawaveSettings } from './NodeSettings'
 import { TOTPPanel } from './TOTPPanel'
 
@@ -109,7 +110,7 @@ const NOTICES: { title: string; items: { kind: string; label: string; hint?: str
       { kind: 'offline', label: 'Нода не отвечает', hint: 'Через три минуты без связи и ещё раз, когда связь вернулась. Если об этом уже пишет Remnawave, можно выключить.' },
       { kind: 'attack', label: 'Атака на ноду', hint: 'Когда похоже на DDoS и когда он закончился. Об одной ноде не чаще раза в 15 минут.' },
       { kind: 'remnanode', label: 'Remnanode остановился', hint: 'И когда снова заработал.' },
-      { kind: 'space', label: 'Заканчивается диск или память', hint: 'Диск занят на 85% и ещё раз на 93%, память на 95%.' },
+      { kind: 'space', label: 'Заканчивается диск или память', hint: 'Диск ноды занят на 85% и ещё раз на 93%, память на 95%, или на диске панели мало места.' },
       { kind: 'protect', label: 'Не работает защита или CrowdSec' },
       { kind: 'clientban', label: 'Забанен адрес клиента', hint: 'С ID клиента и его адресом.' },
       { kind: 'clientlist', label: 'Адрес клиента в блок-листе', hint: 'Клиент стучится, а блок-лист его не пускает.' },
@@ -354,6 +355,8 @@ function Sessions() {
       toast(errorText(e), 'error')
     }
   }
+  const pages = usePages('sessions', '')
+  const all = useMemo(() => [...(list.data || [])].sort((a, b) => Number(b.current) - Number(a.current) || b.lastSeen.localeCompare(a.lastSeen)), [list.data])
   return (
     <section className="panel">
       <div className="panel-head">
@@ -377,37 +380,36 @@ function Sessions() {
               </tr>
             </thead>
             <tbody>
-              {list.data
-                .sort((a, b) => Number(b.current) - Number(a.current) || b.lastSeen.localeCompare(a.lastSeen))
-                .map((s) => (
-                  <tr key={s.id}>
-                    <td>
-                      <div className="name-cell">
-                        <span className="file-icon">
-                          <IconDeviceDesktop size={16} />
-                        </span>
-                        <span className="truncate" title={s.userAgent}>
-                          {describeBrowser(s.userAgent)}
-                        </span>
-                        {s.current && <span className="tag tag-ok">эта сессия</span>}
-                      </div>
-                    </td>
-                    <td className="mono">{s.ip}</td>
-                    <td className="muted nowrap">{dateTime(s.createdAt)}</td>
-                    <td className="muted nowrap">{relTime(s.lastSeen)}</td>
-                    <td className="actions">
-                      {!s.current && (
-                        <Button size="sm" variant="ghost" icon={<IconLogout size={15} />} onClick={() => revoke(s)}>
-                          Завершить
-                        </Button>
-                      )}
-                    </td>
-                  </tr>
-                ))}
+              {all.slice(pages.offset, pages.offset + pages.size).map((s) => (
+                <tr key={s.id}>
+                  <td>
+                    <div className="name-cell">
+                      <span className="file-icon">
+                        <IconDeviceDesktop size={16} />
+                      </span>
+                      <span className="truncate" title={s.userAgent}>
+                        {describeBrowser(s.userAgent)}
+                      </span>
+                      {s.current && <span className="tag tag-ok">эта сессия</span>}
+                    </div>
+                  </td>
+                  <td className="mono">{s.ip}</td>
+                  <td className="muted nowrap">{dateTime(s.createdAt)}</td>
+                  <td className="muted nowrap">{relTime(s.lastSeen)}</td>
+                  <td className="actions">
+                    {!s.current && (
+                      <Button size="sm" variant="ghost" icon={<IconLogout size={15} />} onClick={() => revoke(s)}>
+                        Завершить
+                      </Button>
+                    )}
+                  </td>
+                </tr>
+              ))}
             </tbody>
           </table>
         </div>
       )}
+      <Pager at={pages} total={all.length} />
     </section>
   )
 }

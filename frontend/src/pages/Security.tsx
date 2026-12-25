@@ -32,11 +32,12 @@ export function Security() {
   useTitle('Безопасность')
   useNow()
   const [params, setParams] = useSearchParams()
-  const tab = (params.get('tab') as Tab) || 'alerts'
+  const asked = params.get('tab')
+  const tab: Tab = asked === 'bans' || asked === 'lists' ? asked : 'alerts'
   const node = params.get('node') || ''
   const nodes = useAsync(() => api.get<NodeList>('nodes'), [])
   const list = nodes.data?.nodes || []
-  const nodeName = (id: string) => list.find((n) => n.id === id)?.name || 'нода удалена'
+  const nodeName = (id: string) => list.find((n) => n.id === id)?.name || (nodes.data ? 'нода удалена' : '…')
   // A new tab keeps only the node: periods and filters differ per tab.
   const switchTab = (t: Tab) => {
     const next = new URLSearchParams()
@@ -153,7 +154,7 @@ function AlertsTab({ nodes, nodeName }: TabProps) {
   const at = usePages('alerts', filter)
   const qs = `${filter}&page=${at.page}&size=${at.size}`
   const page = useAsync(() => api.get<AlertsPage>(`security/alerts?${qs}`), [qs])
-  useInterval(() => void page.reload(), 30_000)
+  useInterval(() => page.poll(), 30_000)
   const r = page.data?.report
   const info = useIPInfo(r?.items.map((a) => a.value))
 
@@ -332,7 +333,7 @@ function BansTab({ nodes, nodeName }: TabProps) {
   const bansRef = useListMotion<HTMLDivElement>()
   // While a node lifts a ban the list is asked for often, to show it gone.
   const waiting = !!r?.items.some(isLifting)
-  useInterval(() => void rep.reload(), waiting ? 3_000 : 30_000)
+  useInterval(() => rep.poll(), waiting ? 3_000 : 30_000)
   const info = useIPInfo(r?.items.map((d) => d.value))
   const [unbanErr, setUnbanErr] = useState('')
   const manage = (id: string) => nodes.find((n) => n.id === id)?.info.mode === 'manage'
@@ -530,7 +531,7 @@ function ListsTab({ nodes, nodeName }: TabProps) {
   const at = usePages('lists', filter)
   const qs = `${filter}&page=${at.page}&size=${at.size}`
   const page = useAsync(() => api.get<BlockListsPage>(`security/lists?${qs}`), [qs])
-  useInterval(() => void page.reload(), 30_000)
+  useInterval(() => page.poll(), 30_000)
   const d = page.data
   const info = useIPInfo(d?.report.items.map((h) => h.ip))
   const counters = (d?.counters || []).filter((c) => c.total > 0 || c.now > 0)

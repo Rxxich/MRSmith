@@ -87,21 +87,35 @@ function lengths(el: HTMLElement): Lengths {
 }
 
 interface Col {
+  el: HTMLElement
+  /** The drum: ten digits, here only while it turns. At rest one is enough. */
   cells: HTMLElement[]
   digit: number
   from: number
+  /** Which digit of the number it is: they start one after another. */
+  order: number
   done?: boolean
   landAt?: number
   landFrom?: { angle: number; scale: number; back: number }
 }
 
-function rest(col: Col, digit: number) {
-  col.cells.forEach((cell, d) => {
-    cell.style.transform = 'none'
-    cell.style.filter = 'none'
-    cell.style.zIndex = ''
-    cell.style.opacity = d === digit ? '1' : '0'
+/** The drum comes in place of the digit, with `from` in sight. */
+function mount(col: Col) {
+  col.cells = DIGITS.map((n, d) => {
+    const cell = document.createElement('span')
+    cell.className = 'ctr-cell'
+    cell.textContent = n
+    if (d === col.from) cell.style.opacity = '1'
+    return cell
   })
+  col.el.classList.add('is-turning')
+  col.el.append(...col.cells)
+}
+
+function unmount(col: Col) {
+  col.el.classList.remove('is-turning')
+  col.cells.forEach((c) => c.remove())
+  col.cells = []
 }
 
 function look(dist: number, middle: number) {
@@ -153,21 +167,18 @@ function place(col: Col, pos: number, spread: number, middle: number, o: Lengths
   })
 }
 
-/** Rolls the columns from their `from` digits to their own. Returns a cancel. */
+/** Rolls the columns from their `from` digits to their own. Returns a cancel, which leaves them at rest. */
 function roll(el: HTMLElement, cols: Col[]): () => void {
   const o = lengths(el)
-  cols.forEach((c) => {
-    rest(c, c.from)
-    if (c.from === c.digit) c.done = true // nothing to do
-  })
+  cols.forEach(mount)
   const t0 = performance.now()
   let raf = 0
   const tick = () => {
     const t = performance.now() - t0
     let running = false
-    cols.forEach((c, i) => {
+    cols.forEach((c) => {
       if (c.done) return
-      const local = t - i * T.stagger
+      const local = t - c.order * T.stagger
       if (local <= 0) {
         running = true
         return
@@ -179,7 +190,7 @@ function roll(el: HTMLElement, cols: Col[]): () => void {
       if (c.landAt === undefined && c.from + total - pos < LAND_AT) c.landAt = t
       const since = c.landAt === undefined ? -1 : t - c.landAt
       if (since >= T.anticDur + T.landDur) {
-        rest(c, c.digit)
+        unmount(c)
         c.done = true
         return
       }
@@ -219,7 +230,10 @@ function roll(el: HTMLElement, cols: Col[]): () => void {
     if (running) raf = requestAnimationFrame(tick)
   }
   tick()
-  return () => cancelAnimationFrame(raf)
+  return () => {
+    cancelAnimationFrame(raf)
+    cols.forEach(unmount)
+  }
 }
 
 /** The page lies under an open drawer: nobody watches its numbers. */
@@ -245,19 +259,12 @@ export function Roll({ text, className = '' }: { text: string; className?: strin
     const before = prev.current
     prev.current = text
     cancel.current()
-    const cols: Col[] = [...el.querySelectorAll<HTMLElement>('.ctr-col')].map((col) => ({
-      cells: [...col.querySelectorAll<HTMLElement>('.ctr-cell')],
-      digit: Number(col.dataset.d),
-      from: Number(col.dataset.d),
-    }))
-    if (before === null || before === text || reduced() || covered(el)) {
-      cols.forEach((c) => rest(c, c.digit))
-      cancel.current = () => {}
-      return
-    }
-    const old = before.replace(/\D/g, '').padStart(cols.length, '0').slice(-cols.length)
-    cols.forEach((c, i) => (c.from = Number(old[i])))
-    cancel.current = roll(el, cols)
+    cancel.current = () => {}
+    if (before === null || before === text || reduced() || covered(el)) return
+    const all = [...el.querySelectorAll<HTMLElement>('.ctr-col')]
+    const old = before.replace(/\D/g, '').padStart(all.length, '0').slice(-all.length)
+    const cols = all.map((col, i): Col => ({ el: col, cells: [], digit: Number(col.dataset.d), from: Number(old[i]), order: i })).filter((c) => c.from !== c.digit)
+    if (cols.length) cancel.current = roll(el, cols)
   }, [text])
 
   useLayoutEffect(() => () => cancel.current(), [])
@@ -277,12 +284,7 @@ export function Roll({ text, className = '' }: { text: string; className?: strin
         }
         return (
           <span key={`d${key}`} className="ctr-col" data-d={d} aria-hidden>
-            <span className="ctr-sizer">0</span>
-            {DIGITS.map((n) => (
-              <span key={n} className="ctr-cell">
-                {n}
-              </span>
-            ))}
+            <span className="ctr-digit">{ch}</span>
           </span>
         )
       })}

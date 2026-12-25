@@ -26,7 +26,13 @@ const tcp6Table = `  sl  local_address                         remote_address   
 `
 
 func TestOutgoing(t *testing.T) {
-	got := outgoing([]byte(tcpTable), []byte(tcp6Table), map[netip.Addr]bool{netip.MustParseAddr("1.2.3.4"): true})
+	old := procRoot
+	procRoot = t.TempDir() + "/"
+	defer func() { procRoot = old }()
+	os.MkdirAll(filepath.Join(procRoot, "proc/net"), 0o755)
+	os.WriteFile(filepath.Join(procRoot, "proc/net/tcp"), []byte(tcpTable), 0o644)
+	os.WriteFile(filepath.Join(procRoot, "proc/net/tcp6"), []byte(tcp6Table), 0o644)
+	got := outgoing(nil, map[netip.Addr]bool{netip.MustParseAddr("1.2.3.4"): true})
 	want := []string{"8.8.8.8:443", "8.8.8.8:443", "8.8.8.8:80", "[2a01:6800:4815::208c]:443", "8.8.4.4:443"}
 	if len(got) != len(want) {
 		t.Fatalf("got %d: %v", len(got), got)

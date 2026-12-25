@@ -107,7 +107,10 @@ func one(s State) string {
 		return fmt.Sprintf("%s: память занята на %d%%.", name, s.N)
 	case "guard":
 		if s.Fixed {
-			return name + ": защита снова применяется."
+			return name + ": с защитой снова всё в порядке."
+		}
+		if s.N > 0 {
+			return fmt.Sprintf("%s: защита действует не полностью.%s", name, why)
 		}
 		return fmt.Sprintf("%s: защита не применилась.%s", name, why)
 	case "crowdsec":
@@ -142,6 +145,11 @@ func one(s State) string {
 			return fmt.Sprintf("Зеркало %s снова обновляется.", name)
 		}
 		return fmt.Sprintf("Зеркало %s не обновляется, по ссылкам отдаётся прежнее.%s", name, why)
+	case "paneldisk":
+		if s.Fixed {
+			return "<b>На диске панели</b> снова есть место."
+		}
+		return fmt.Sprintf("<b>На диске панели мало места</b>, свободно %s МБ. Логи Xray, баны и срабатывания с нод не записываются.", num(s.N))
 	case "backup":
 		if s.Fixed {
 			return "<b>Бэкапы</b> снова создаются."

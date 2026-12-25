@@ -115,6 +115,18 @@ func TestGuard(t *testing.T) {
 		t.Fatalf("no full report: %+v", rep)
 	}
 
+	g.sent(rep)
+	// nft fails for one set: its bans are not lifted
+	now = now.Add(31 * time.Minute)
+	bans := f.sets["ban4"]
+	delete(f.sets, "ban4")
+	f.sets["hit_skipa_4"] = ""
+	g.poll(context.Background())
+	if rep = g.report(); rep == nil || !rep.Full || len(rep.Entries) != 4 || g.current["ban|6.6.6.6"].IP == "" || g.current["skipa|1.1.1.1"].IP != "" {
+		t.Fatalf("a failed read lost bans: %+v", g.current)
+	}
+	f.sets["ban4"] = bans
+
 	// no table: a note, no data
 	f.missing = true
 	if g.rates(context.Background()) != nil || g.status.Table != "" || g.status.Note == "" {

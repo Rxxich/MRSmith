@@ -84,7 +84,7 @@ export function Nodes() {
     return { ...(await api.get<FleetHistory>(`nodes/fleet?from=${Math.round(at.from)}&to=${Math.round(at.to)}`)), at, period }
   }, [period])
   // While a server is open, its own charts are what one looks at.
-  useInterval(() => void fleet.reload(), period === 'hour' ? 20_000 : 60_000, !id && !isPast(period))
+  useInterval(() => fleet.poll(), period === 'hour' ? 20_000 : 60_000, !id && !isPast(period))
   const over = overText(fleet.data?.period ?? period)
   // A year in the head of a column would run over the next one.
   const overShort = over.length > 13 ? 'за эти дни' : over
@@ -478,7 +478,7 @@ function AddNode({ open, onClose, known, onJoined }: { open: boolean; onClose: (
             />
             <p className="small muted">
               {mode === 'manage'
-                ? 'Агент присылает состояние сервера, а позже панель сможет ставить на него Remnawave-ноду, сертификаты и защиту. Произвольные команды панель не выполняет.'
+                ? 'Агент присылает состояние сервера и делает то, что вы нажмёте в панели: обновления, защита, сертификаты, Remnanode. Произвольные команды он не выполняет.'
                 : 'Агент только присылает состояние сервера. Расширить права из панели нельзя: для этого агента подключают заново.'}
             </p>
             <span className="field-label">Выполните на сервере от root</span>

@@ -499,8 +499,32 @@ func cleanGuard(m map[string]float64) map[string]float64 {
 	return out
 }
 
-// saneMetrics drops counters no server can have.
+const (
+	maxCores  = 1024
+	maxIfaces = 32
+	maxRate   = 1e13 // bytes or packets a second
+)
+
+// saneMetrics drops counters no server can have; false: the sample is no good.
 func saneMetrics(m *nodeproto.Metrics) bool {
+	for _, v := range []*float64{&m.RxBps, &m.TxBps, &m.RxPps, &m.TxPps, &m.SynCookies, &m.ListenDrops, &m.NewConns, &m.UDPIn, &m.UDPClosed,
+		&m.DiskRead, &m.DiskWrite, &m.Load[0], &m.Load[1], &m.Load[2]} {
+		if *v < 0 || *v > maxRate {
+			*v = 0
+		}
+	}
+	m.Secs = 0 // the panel counts it itself
+	if len(m.Cores) > maxCores {
+		m.Cores = nil
+	}
+	if len(m.Ifaces) > maxIfaces {
+		m.Ifaces = nil
+	}
+	for k, v := range m.Ifaces {
+		if len(k) > 32 || v.Rx < 0 || v.Rx > maxRate || v.Tx < 0 || v.Tx > maxRate {
+			delete(m.Ifaces, k)
+		}
+	}
 	m.Guard = cleanGuard(m.Guard)
 	if h := m.HTTP; h != nil && (h.Req < 0 || h.Req > 1e8 || h.Conns > 1e8) {
 		m.HTTP = nil
@@ -537,7 +561,9 @@ func (s *Service) Sync(id string, req nodeproto.SyncRequest, ip string) (*nodepr
 		if m.At.After(now.Add(5*time.Minute)) || m.At.Before(now.Add(-recentKeep)) || !m.At.After(l.lastAt) {
 			continue
 		}
-		saneMetrics(&m)
+		if !saneMetrics(&m) {
+			continue
+		}
 		pts = append(pts, l.add(m)...)
 		b, e := l.watch.add(m, busy, channel)
 		if b != nil && (l.watch.told.IsZero() || m.At.Sub(l.watch.told) >= attackNotice) {
@@ -1021,6 +1047,17 @@ func (s *Service) Delete(id string) error {
 	_ = s.db.Delete(store.Meta, packagesKey(id))
 	s.log.Info("node deleted", "node", id, "name", n.Name)
 	return nil
+}
+
+// After returns the samples that came after the one taken at that moment;
+// ok is false when there is no such sample.
+func After(list []nodeproto.Metrics, at time.Time) (more []nodeproto.Metrics, ok bool) {
+	for i := len(list) - 1; i >= 0; i-- {
+		if list[i].At.Equal(at) {
+			return list[i+1:], true
+		}
+	}
+	return nil, false
 }
 
 // History returns the points of a range: raw samples of the last hour, or

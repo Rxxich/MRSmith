@@ -79,7 +79,7 @@ export function Rulesets() {
   useTitle(id ? all?.find((r) => r.id === id)?.name || 'Набор' : 'Наборы правил')
 
   const busy = !!all?.some((r) => r.running || r.queued || r.state.status === 'pending')
-  useInterval(() => void rulesetList.reload(), 1500, busy)
+  useInterval(() => rulesetList.poll(), 1500, busy)
   // A set made a moment ago is not in the list that was kept.
   const missing = !!id && !!all && !all.some((r) => r.id === id)
   useEffect(() => {

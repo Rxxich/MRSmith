@@ -385,7 +385,8 @@ summary:hover::before {
   line-height: 1.2em;
 }
 
-.ctr-sizer {
+/* The drum of digits lies over it while the number turns. */
+.ctr-col.is-turning .ctr-digit {
   visibility: hidden;
 }
 

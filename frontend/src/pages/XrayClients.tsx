@@ -31,7 +31,7 @@ export function Clients({ filter, empty, nodeName, onUser, onIP }: Props) {
   const shown = open.list === list ? open.user : null
   const qs = `${list}&page=${at.page}&size=${at.size}`
   const res = useAsync(() => api.get<Paged<XrayUserRow>>(`xray/clients?${qs}`), [qs])
-  useInterval(() => void res.reload(), 60_000)
+  useInterval(() => res.poll(), 60_000)
   const r = res.data
   const info = useIPInfo(r?.rows.flatMap((u) => u.addrs.slice(0, 1).map((a) => a.ip)))
   const top = Math.max(1, ...(r?.rows || []).map((u) => u.conns))

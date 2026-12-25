@@ -593,8 +593,6 @@ func (s *Service) writeContent(f *zip.File, o *storage.Object) (string, error) {
 	return id, nil
 }
 
-// checkBuckets validates buckets from an archive and makes sure the ones the
-// panel relies on are there with their usual flags.
 // checkMirrors keys mirror records by their folder name.
 func checkMirrors(list []json.RawMessage) ([]store.Record, error) {
 	out := make([]store.Record, 0, len(list))
@@ -612,6 +610,8 @@ func checkMirrors(list []json.RawMessage) ([]store.Record, error) {
 	return out, nil
 }
 
+// checkBuckets validates buckets from an archive and makes sure the ones the
+// panel relies on are there with their usual flags.
 func checkBuckets(list []storage.Bucket) ([]storage.Bucket, error) {
 	seen := map[string]bool{}
 	out := make([]storage.Bucket, 0, len(list)+2)

@@ -12,6 +12,12 @@ export function plural(n: number, forms: [string, string, string]): string {
 
 const num = new Intl.NumberFormat('ru')
 export const fmtNum = (n: number) => num.format(n)
+// Kept ready: toLocaleString makes a new one for every number.
+const num0 = new Intl.NumberFormat('ru', { maximumFractionDigits: 0 })
+const num1 = new Intl.NumberFormat('ru', { maximumFractionDigits: 1 })
+const num2 = new Intl.NumberFormat('ru', { maximumFractionDigits: 2 })
+export const fmtNum1 = (n: number) => num1.format(n)
+export const fmtNum2 = (n: number) => num2.format(n)
 
 export function count(n: number, forms: [string, string, string]): string {
   return `${fmtNum(n)} ${plural(n, forms)}`
@@ -97,7 +103,7 @@ export function fmtBytes(n: number): string {
     v /= 1024
     i++
   }
-  return `${v.toLocaleString('ru', { maximumFractionDigits: v < 10 ? 1 : 0 })} ${units[i]}`
+  return `${(v < 10 ? num1 : num0).format(v)} ${units[i]}`
 }
 
 const rtf = new Intl.RelativeTimeFormat('ru', { numeric: 'auto' })

@@ -46,6 +46,7 @@ var noticeRules = map[string]noticeRule{
 	"packages":   {prefs.TellPackages, 0, 24 * time.Hour, false},
 	"mirror":     {prefs.TellErrors, 0, 0, true},
 	"backup":     {prefs.TellBackup, 0, 0, true},
+	"paneldisk":  {prefs.TellSpace, 0, 10 * time.Minute, true},
 }
 
 // toldNotice is a trouble that has been dealt with: told, or passed over
@@ -259,7 +260,7 @@ func (s *Server) lookForNotices(now time.Time) (noticeInput, error) {
 	}
 	in.gone = func(kind, ref string) bool {
 		switch kind {
-		case "russian", "backup", "clientlist":
+		case "russian", "backup", "clientlist", "paneldisk":
 			return false
 		case "mirror":
 			return !mirrors[ref]

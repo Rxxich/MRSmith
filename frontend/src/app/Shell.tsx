@@ -1,22 +1,16 @@
-import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { type ReactNode, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom'
 import { IconBrandGithub, IconLogout, IconMenu2, IconSearch } from '@tabler/icons-react'
 import { attention, waiting } from '../lib/attention'
 import { fmtNum } from '../lib/format'
 import { JOB_NAMES } from '../lib/jobs'
+import { AnvilMark } from './AnvilMark'
 import { useAuth } from './auth'
+import { Crash } from './Crash'
 import { Finder } from './Finder'
+import { fetchPages } from './pages'
 import { HOME, REPO, RULES, SERVERS, SETTINGS, type Section } from './sections'
-
-export function AnvilMark({ size = 26 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 32 32" fill="currentColor" aria-hidden>
-      <path d="M3 10h20c0 3.6-2.7 6.1-6.3 6.6V19h3v3.5H9.3V19h3v-2.4C7.6 16 4.6 13.6 3 10Z" />
-      <path d="M23 10h6c-.8 2-2.8 3.2-6.2 3.4.2-1.1.2-2.2.2-3.4Z" opacity=".62" />
-      <rect x="7" y="24.5" width="15.3" height="2.5" rx="1" opacity=".62" />
-    </svg>
-  )
-}
+import { Loading } from '../ui/core'
 
 const MAC = /Mac|iPhone|iPad/.test(navigator.platform)
 
@@ -116,6 +110,7 @@ export function Shell() {
     window.scrollTo(0, 0)
   }, [page])
   useEffect(() => setMenu(false), [pathname])
+  useEffect(fetchPages, [])
   const same = useCallback(() => setEpoch((n) => n + 1), [])
 
   return (
@@ -194,7 +189,11 @@ export function Shell() {
       </aside>
       <main className="main" id="main">
         <div key={`${page}#${epoch}`} className="page">
-          <Outlet />
+          <Crash>
+            <Suspense fallback={<Loading />}>
+              <Outlet />
+            </Suspense>
+          </Crash>
         </div>
       </main>
       <Finder open={finding} onClose={() => setFinding(false)} onSame={same} />

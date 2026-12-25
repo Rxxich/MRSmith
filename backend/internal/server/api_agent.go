@@ -3,6 +3,7 @@ package server
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -14,6 +15,7 @@ import (
 
 	"mrsmith/internal/apperr"
 	"mrsmith/internal/nodeproto"
+	"mrsmith/internal/telemetry"
 )
 
 // agentArches are the builds the panel hands out.
@@ -222,11 +224,29 @@ func (s *Server) agentNode(r *http.Request) (string, error) {
 	return s.nodes.Authenticate(strings.TrimSpace(token))
 }
 
+// oneAtATime lets in one big request of a node at a time: a report takes up to
+// 32 MB, and a node broken into could send hundreds side by side.
+func (s *Server) oneAtATime(r *http.Request, key string) (done func(), err error) {
+	v, _ := s.taking.LoadOrStore(key, make(chan struct{}, 1))
+	ch := v.(chan struct{})
+	select {
+	case ch <- struct{}{}:
+		return func() { <-ch }, nil
+	case <-r.Context().Done():
+		return nil, r.Context().Err()
+	}
+}
+
 func (s *Server) agentSync(w http.ResponseWriter, r *http.Request) error {
 	id, err := s.agentNode(r)
 	if err != nil {
 		return err
 	}
+	done, err := s.oneAtATime(r, id)
+	if err != nil {
+		return err
+	}
+	defer done()
 	var in nodeproto.SyncRequest
 	if err := decodeJSON(w, r, &in, 32<<20); err != nil {
 		return err
@@ -236,41 +256,35 @@ func (s *Server) agentSync(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	if s.tm != nil {
-		if len(in.Xray) > 0 {
-			if err := s.tm.AddXray(id, in.Xray); err != nil {
-				s.log.Warn("xray summary not saved", "node", id, "err", err)
+		saved := func(what string, err error) {
+			// A full disk is told once, in «Внимание», not with every report.
+			if err != nil && !errors.Is(err, telemetry.ErrNoRoom) {
+				s.log.Warn(what+" not saved", "node", id, "err", err)
 			}
 		}
+		if len(in.Xray) > 0 {
+			saved("xray summary", s.tm.AddXray(id, telemetry.CleanXray(in.Xray)))
+		}
 		if len(in.Out) > 0 {
-			if err := s.tm.AddOut(id, in.Out[:min(len(in.Out), 50)]); err != nil {
-				s.log.Warn("outgoing connections not saved", "node", id, "err", err)
-			}
+			saved("outgoing connections", s.tm.AddOut(id, in.Out[:min(len(in.Out), 50)]))
 		}
 		if len(in.XrayErrors) > 0 {
 			if len(in.XrayErrors) > 500 {
 				in.XrayErrors = in.XrayErrors[:500]
 			}
-			if err := s.tm.AddXrayErrors(id, in.XrayErrors); err != nil {
-				s.log.Warn("xray errors not saved", "node", id, "err", err)
-			}
+			saved("xray errors", s.tm.AddXrayErrors(id, in.XrayErrors))
 		}
 		if len(in.CrowdSec) > 0 || in.CrowdSecEmpty {
-			if err := s.tm.SetDecisions(id, in.CrowdSec); err != nil {
-				s.log.Warn("crowdsec decisions not saved", "node", id, "err", err)
-			}
+			saved("crowdsec decisions", s.tm.SetDecisions(id, in.CrowdSec))
 		}
 		if len(in.CrowdSecAlerts) > 0 {
 			if len(in.CrowdSecAlerts) > 1000 {
 				in.CrowdSecAlerts = in.CrowdSecAlerts[:1000]
 			}
-			if err := s.tm.AddAlerts(id, in.CrowdSecAlerts); err != nil {
-				s.log.Warn("crowdsec alerts not saved", "node", id, "err", err)
-			}
+			saved("crowdsec alerts", s.tm.AddAlerts(id, in.CrowdSecAlerts))
 		}
 		if in.Guard != nil {
-			if err := s.tm.SetGuard(id, in.Guard); err != nil {
-				s.log.Warn("guard report not saved", "node", id, "err", err)
-			}
+			saved("guard report", s.tm.SetGuard(id, in.Guard))
 		}
 		if n := len(in.Unbanned); n > 0 {
 			if n > nodeproto.MaxUnban {
@@ -352,6 +366,11 @@ func (s *Server) agentAnswer(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	done, err := s.oneAtATime(r, "answer/"+id)
+	if err != nil {
+		return err
+	}
+	defer done()
 	var in nodeproto.Answer
 	if err := decodeJSON(w, r, &in, 8<<20); err != nil {
 		return err

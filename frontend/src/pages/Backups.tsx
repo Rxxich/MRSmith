@@ -60,10 +60,10 @@ export function BackupsPanel() {
       toast(errorText(e), 'error')
     }
   }
-  useInterval(() => void status.reload(), 1500, !!running)
+  useInterval(() => status.poll(), 1500, !!running)
   // Pick up an automatic backup that is about to be made.
   const dueSoon = !!st?.settings.everyHours && !!st.nextAutoAt && new Date(st.nextAutoAt).getTime() - Date.now() < 90_000
-  useInterval(() => void status.reload(), 20_000, dueSoon && !running)
+  useInterval(() => status.poll(), 20_000, dueSoon && !running)
 
   const save = async (next: BackupSettings) => {
     setSaving(true)
@@ -147,17 +147,18 @@ export function BackupsPanel() {
           <p>Наборы правил с ручными правками, файлы хранилища, а под паролем ещё ноды и сертификаты. Логин, графики и журналы не входят.</p>
         </div>
         {st && (
-          <Button size="sm" variant="ghost" icon={<IconFolderSearch size={15} />} onClick={check} disabled={status.loading}>
+          <Button size="sm" variant="ghost" icon={<IconFolderSearch size={15} />} onClick={check} disabled={status.loading && !running}>
             Проверить папку
           </Button>
         )}
       </div>
-      {status.error ? (
+      {status.error && (
         <div className="panel-body">
           <Notice tone="error">{status.error.message}</Notice>
         </div>
-      ) : !st ? (
-        <Loading />
+      )}
+      {!st ? (
+        !status.error && <Loading />
       ) : (
         <>
           <div className="panel-body stack">

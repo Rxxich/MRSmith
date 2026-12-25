@@ -26,6 +26,9 @@ func (s *Store) AddOut(node string, ws []nodeproto.OutWindow) error {
 	if len(ws) == 0 {
 		return nil
 	}
+	if err := s.room(); err != nil {
+		return err
+	}
 	now := s.now()
 	return s.db.Update(func(tx *bolt.Tx) error {
 		for _, w := range ws {

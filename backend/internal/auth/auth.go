@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -71,6 +72,7 @@ type Service struct {
 	ttl, idle time.Duration
 	byIP      *limiter
 	byUser    *limiter
+	confirms  *limiter // wrong current passwords in the settings, by user
 	hashSem   chan struct{}
 	dummyHash string
 }
@@ -86,6 +88,7 @@ func New(db *store.DB, ttl, idle time.Duration) *Service {
 		// 20 failures per username from anywhere -> 5 min block, up to 1 h.
 		// Kept short so an attacker cannot lock the owner out for long.
 		byUser:    newLimiter(20, 15*time.Minute, 5*time.Minute, time.Hour),
+		confirms:  newLimiter(5, 15*time.Minute, 5*time.Minute, time.Hour),
 		hashSem:   make(chan struct{}, 2),
 		dummyHash: dummy,
 	}
@@ -147,40 +150,71 @@ func (s *Service) createUser(username, password string, mustChange bool) error {
 	return nil
 }
 
-func (s *Service) verify(ctx context.Context, hash, password string) (bool, error) {
+// turn waits for one of the few places to check a password in. The limits on
+// attempts are looked at and counted inside it: requests sent all at once
+// would otherwise pass them before the first one fails.
+func (s *Service) turn(ctx context.Context) (done func(), err error) {
 	select {
 	case s.hashSem <- struct{}{}:
+		return func() { <-s.hashSem }, nil
 	case <-ctx.Done():
-		return false, ctx.Err()
+		return nil, ctx.Err()
 	}
-	defer func() { <-s.hashSem }()
-	return VerifyPassword(hash, password)
+}
+
+// confirm checks the current password before a change of the account.
+func (s *Service) confirm(ctx context.Context, user *User, password string) error {
+	done, err := s.turn(ctx)
+	if err != nil {
+		return err
+	}
+	defer done()
+	if wait := s.confirms.blocked(user.ID, time.Now()); wait > 0 {
+		return &BlockedError{wait}
+	}
+	if ok, err := VerifyPassword(user.PassHash, password); err != nil || !ok {
+		s.confirms.fail(user.ID, time.Now())
+		return ErrWrongPassword
+	}
+	s.confirms.success(user.ID)
+	return nil
 }
 
 // Login checks credentials and opens a session. The returned token is only
 // ever stored hashed.
 func (s *Service) Login(ctx context.Context, username, password, code, ip, ua string) (string, *Session, *User, error) {
 	displayIP := ip
-	now := time.Now()
 	key := userKey(username)
 	ip = ipKey(ip)
-	if wait := s.byIP.blocked(ip, now); wait > 0 {
-		return "", nil, nil, &BlockedError{wait}
+	blocked := func(now time.Time) error {
+		if wait := max(s.byIP.blocked(ip, now), s.byUser.blocked(key, now)); wait > 0 {
+			return &BlockedError{wait}
+		}
+		return nil
 	}
-	if wait := s.byUser.blocked(key, now); wait > 0 {
-		return "", nil, nil, &BlockedError{wait}
+	if err := blocked(time.Now()); err != nil {
+		return "", nil, nil, err
+	}
+	done, err := s.turn(ctx)
+	if err != nil {
+		return "", nil, nil, err
+	}
+	defer done()
+	now := time.Now()
+	if err := blocked(now); err != nil {
+		return "", nil, nil, err
 	}
 	if len(password) > MaxPasswordLen*4 || len(username) > 128 {
 		s.byIP.fail(ip, now)
 		return "", nil, nil, ErrInvalidCredentials
 	}
 	var u User
-	err := s.db.Get(store.Users, key, &u)
+	err = s.db.Get(store.Users, key, &u)
 	hash := u.PassHash
 	if err != nil {
 		hash = s.dummyHash // equalise timing for unknown users
 	}
-	ok, verr := s.verify(ctx, hash, password)
+	ok, verr := VerifyPassword(hash, password)
 	if err != nil || verr != nil || !ok {
 		s.byIP.fail(ip, now)
 		s.byUser.fail(key, now)
@@ -191,17 +225,22 @@ func (s *Service) Login(ctx context.Context, username, password, code, ip, ua st
 		if strings.TrimSpace(code) == "" {
 			return "", nil, nil, ErrCodeRequired
 		}
-		if len(code) > 64 || !checkCode(&u, code, now) {
+		// Checked and crossed out in one go: of two sign-ins with the same
+		// code only one gets in.
+		cur, err := store.Modify(s.db, store.Users, key, func(cur *User) error {
+			if len(code) > 64 || !checkCode(cur, code, now) {
+				return ErrBadCode
+			}
+			return nil
+		})
+		if errors.Is(err, ErrBadCode) {
 			s.byIP.fail(ip, now)
 			s.byUser.fail(key, now)
-			return "", nil, nil, ErrBadCode
 		}
-		if _, err := store.Modify(s.db, store.Users, key, func(cur *User) error {
-			cur.TOTPLastStep, cur.TOTPRecovery = u.TOTPLastStep, u.TOTPRecovery
-			return nil
-		}); err != nil {
+		if err != nil {
 			return "", nil, nil, err
 		}
+		u = *cur
 	}
 	s.byIP.success(ip)
 	s.byUser.success(key)
@@ -318,9 +357,8 @@ func (s *Service) Logout(token string) {
 }
 
 func (s *Service) ChangePassword(ctx context.Context, user *User, current, next string, keepSession string) error {
-	ok, err := s.verify(ctx, user.PassHash, current)
-	if err != nil || !ok {
-		return ErrWrongPassword
+	if err := s.confirm(ctx, user, current); err != nil {
+		return err
 	}
 	if err := CheckPasswordPolicy(next); err != nil {
 		return err
@@ -350,9 +388,8 @@ func (s *Service) ChangeUsername(ctx context.Context, user *User, next, password
 	if !usernameRe.MatchString(next) {
 		return apperr.Bad("логин: от 3 до 64 символов — латиница, цифры, точка, дефис, подчёркивание")
 	}
-	ok, err := s.verify(ctx, user.PassHash, password)
-	if err != nil || !ok {
-		return ErrWrongPassword
+	if err := s.confirm(ctx, user, password); err != nil {
+		return err
 	}
 	if userKey(next) == userKey(user.Username) {
 		_, err := store.Modify(s.db, store.Users, userKey(user.Username), func(u *User) error {
@@ -455,6 +492,7 @@ func (s *Service) Cleanup() {
 	}
 	s.byIP.sweep(now)
 	s.byUser.sweep(now)
+	s.confirms.sweep(now)
 }
 
 func randomToken() string {
@@ -472,7 +510,7 @@ func hashToken(t string) string {
 
 func truncate(s string, n int) string {
 	if len(s) > n {
-		return s[:n]
+		return strings.ToValidUTF8(s[:n], "")
 	}
 	return s
 }

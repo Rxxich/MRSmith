@@ -5,6 +5,8 @@ export interface AsyncState<T> {
   error: Error | undefined
   loading: boolean
   reload: () => Promise<void>
+  /** The same on a timer: waits for the answer that is on its way instead of starting over. */
+  poll: () => void
   setData: (v: T | undefined | ((prev: T | undefined) => T | undefined)) => void
 }
 
@@ -14,11 +16,13 @@ export function useAsync<T>(load: () => Promise<T>, deps: unknown[]): AsyncState
   const [error, setError] = useState<Error>()
   const [loading, setLoading] = useState(true)
   const seq = useRef(0)
+  const running = useRef(false)
   const loader = useRef(load)
   loader.current = load
 
   const reload = useCallback(async () => {
     const my = ++seq.current
+    running.current = true
     setLoading(true)
     try {
       const v = await loader.current()
@@ -29,26 +33,47 @@ export function useAsync<T>(load: () => Promise<T>, deps: unknown[]): AsyncState
     } catch (e) {
       if (my === seq.current) setError(e as Error)
     } finally {
-      if (my === seq.current) setLoading(false)
+      if (my === seq.current) {
+        running.current = false
+        setLoading(false)
+      }
     }
   }, [])
+  // On a slow line answers may take longer than the pause between them: asked
+  // anew each time, none would ever be the last one, and the page would stand still.
+  const poll = useCallback(() => {
+    if (!running.current) void reload()
+  }, [reload])
 
   useEffect(() => {
     void reload()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, deps)
 
-  return { data, error, loading, reload, setData }
+  return { data, error, loading, reload, poll, setData }
 }
 
-/** Calls fn every `ms` while `active` is true. */
+/** Calls fn every `ms` while `active` is true. Nobody looks at a hidden tab: it catches up when shown. */
 export function useInterval(fn: () => void, ms: number, active = true) {
   const ref = useRef(fn)
   ref.current = fn
   useEffect(() => {
     if (!active) return
-    const id = window.setInterval(() => ref.current(), ms)
-    return () => window.clearInterval(id)
+    let missed = false
+    const id = window.setInterval(() => {
+      if (document.hidden) missed = true
+      else ref.current()
+    }, ms)
+    const shown = () => {
+      if (document.hidden || !missed) return
+      missed = false
+      ref.current()
+    }
+    document.addEventListener('visibilitychange', shown)
+    return () => {
+      window.clearInterval(id)
+      document.removeEventListener('visibilitychange', shown)
+    }
   }, [ms, active])
 }
 

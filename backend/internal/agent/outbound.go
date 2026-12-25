@@ -1,14 +1,11 @@
 package agent
 
 import (
-	"bytes"
 	"context"
-	"encoding/hex"
 	"net"
 	"net/netip"
 	"net/url"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -40,7 +37,8 @@ type outConn struct {
 
 type outbound struct {
 	now   func() time.Time
-	panel string // host of the panel: talking to it is not the node's work
+	panel string    // host of the panel: talking to it is not the node's work
+	conns []outConn // of the last look, the memory is used again
 
 	mu     sync.Mutex
 	from   time.Time
@@ -93,7 +91,7 @@ func (o *outbound) look(ctx context.Context) time.Duration {
 		o.skip, o.skipAt = skip, now
 	}
 	start := time.Now()
-	conns := outgoing(readProc("/proc/net/tcp"), readProc("/proc/net/tcp6"), o.skip)
+	o.conns = outgoing(o.conns[:0], o.skip)
 	took := time.Since(start)
 
 	o.mu.Lock()
@@ -108,7 +106,7 @@ func (o *outbound) look(ctx context.Context) time.Duration {
 		o.from, o.seen = from, map[outConn]int{}
 	}
 	o.at = now
-	for _, c := range conns {
+	for _, c := range o.conns {
 		if _, ok := o.seen[c]; !ok && len(o.seen) >= maxOutSeen {
 			continue
 		}
@@ -180,63 +178,22 @@ func (o *outbound) sent(ws []nodeproto.OutWindow) {
 	})
 }
 
-// outgoing picks the connections this server opened to the internet: their
-// local port is not one it listens on.
-func outgoing(tcp, tcp6 []byte, skip map[netip.Addr]bool) []outConn {
-	type row struct {
-		outConn
-		state string
-	}
-	var rows []row
+// outgoing adds to out the connections this server opened to the internet:
+// their local port is not one it listens on.
+func outgoing(out []outConn, skip map[netip.Addr]bool) []outConn {
 	listen := map[uint16]bool{}
-	for _, raw := range [][]byte{tcp, tcp6} {
-		for i, line := range bytes.Split(raw, []byte("\n")) {
-			f := bytes.Fields(line)
-			if i == 0 || len(f) < 4 {
-				continue
-			}
-			local, ok1 := hexAddrPort(string(f[1]))
-			peer, ok2 := hexAddrPort(string(f[2]))
-			if !ok1 || !ok2 {
-				continue
-			}
-			state := string(f[3])
-			switch state {
-			case "0A":
-				listen[local.Port()] = true
-			case "02", "03", "07": // still being opened, or closed
-			default:
-				rows = append(rows, row{outConn{local.Port(), peer}, state})
+	eachSocket(func(local, peer netip.AddrPort, state byte) {
+		switch state {
+		case tcpListen:
+			listen[local.Port()] = true
+		case tcpSynSent, tcpSynRecv, tcpClose: // still being opened, or closed
+		default:
+			// Listening sockets come first in the table, so most connections
+			// of clients are left out right here.
+			if a := peer.Addr(); !listen[local.Port()] && publicPeer(a) && !skip[a] {
+				out = append(out, outConn{local.Port(), peer})
 			}
 		}
-	}
-	var out []outConn
-	for _, r := range rows {
-		if a := r.peer.Addr(); !listen[r.local] && publicPeer(a) && !skip[a] {
-			out = append(out, r.outConn)
-		}
-	}
-	return out
-}
-
-// hexAddrPort reads "0100007F:0016" of /proc/net/tcp: the address in 32-bit
-// words, each with its bytes reversed (all servers here are little-endian).
-func hexAddrPort(s string) (netip.AddrPort, bool) {
-	h, p, ok := strings.Cut(s, ":")
-	if !ok {
-		return netip.AddrPort{}, false
-	}
-	port, err := strconv.ParseUint(p, 16, 16)
-	if err != nil {
-		return netip.AddrPort{}, false
-	}
-	b, err := hex.DecodeString(h)
-	if err != nil || len(b) != 4 && len(b) != 16 {
-		return netip.AddrPort{}, false
-	}
-	for i := 0; i < len(b); i += 4 {
-		slices.Reverse(b[i : i+4])
-	}
-	a, _ := netip.AddrFromSlice(b)
-	return netip.AddrPortFrom(a.Unmap(), uint16(port)), true
+	})
+	return slices.DeleteFunc(out, func(c outConn) bool { return listen[c.local] })
 }
