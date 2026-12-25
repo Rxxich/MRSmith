@@ -155,7 +155,7 @@ export function Shell() {
               <SideLink key={s.to} s={s}>
                 {s.to === '/infra/nodes' && !!now?.nodes && (
                   <em className="side-count" style={{ fontStyle: 'normal' }}>
-                    {now.online < now.nodes ? `${now.online} из ${now.nodes}` : now.nodes}
+                    {now.online + (now.waiting || 0) < now.nodes ? `${now.online} из ${now.nodes}` : now.nodes}
                   </em>
                 )}
                 {s.to === '/infra/xray' && ru && <i className="side-alert" role="img" aria-label="Клиенты ходили на российские адреса" title="Клиенты ходили на российские адреса" />}

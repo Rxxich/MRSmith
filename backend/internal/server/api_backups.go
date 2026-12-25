@@ -38,6 +38,26 @@ func (s *Server) handleBackupSettings(w http.ResponseWriter, r *http.Request) er
 	return nil
 }
 
+// handleBackupPassword sets the password nodes and certificates go into
+// archives with; an empty one leaves them out.
+func (s *Server) handleBackupPassword(w http.ResponseWriter, r *http.Request) error {
+	if s.bk == nil {
+		return errNoBackups
+	}
+	var in struct {
+		Password string `json:"password"`
+	}
+	if err := decodeJSON(w, r, &in, 4<<10); err != nil {
+		return err
+	}
+	if err := s.bk.SetPassword(in.Password); err != nil {
+		return err
+	}
+	s.log.Info("backup password changed", "username", userFrom(r).Username, "on", in.Password != "")
+	writeJSON(w, http.StatusOK, s.bk.Status())
+	return nil
+}
+
 func (s *Server) handleCreateBackup(w http.ResponseWriter, r *http.Request) error {
 	if s.bk == nil {
 		return errNoBackups
@@ -71,11 +91,14 @@ func (s *Server) handleRestoreBackup(w http.ResponseWriter, r *http.Request) err
 	var in struct {
 		Name     string `json:"name"`
 		LinkBase string `json:"linkBase"`
+		// Servers: nodes, certificates and settings too.
+		Servers  bool   `json:"servers"`
+		Password string `json:"password"`
 	}
 	if err := decodeJSON(w, r, &in, 4<<10); err != nil {
 		return err
 	}
-	if err := s.bk.Restore(in.Name, in.LinkBase); err != nil {
+	if err := s.bk.Restore(in.Name, in.LinkBase, backup.Servers{Want: in.Servers, Password: in.Password}); err != nil {
 		return err
 	}
 	writeJSON(w, http.StatusAccepted, s.bk.Status())

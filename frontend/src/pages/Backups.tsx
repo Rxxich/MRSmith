@@ -1,12 +1,12 @@
-import { useEffect, useRef, useState } from 'react'
-import { IconArchive, IconDownload, IconFolderSearch, IconRestore, IconTrash, IconUpload } from '@tabler/icons-react'
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
+import { IconArchive, IconDownload, IconFolderSearch, IconLock, IconLockOpen, IconRestore, IconTrash, IconUpload } from '@tabler/icons-react'
 import { useMe } from '../app/auth'
 import { api, errorText, upload } from '../lib/api'
 import { count, dateTime, fmtBytes, publicBase, relTime } from '../lib/format'
 import { useAsync, useInterval, useNow } from '../lib/hooks'
 import type { BackupFile, BackupJob, BackupSettings, BackupStatus } from '../lib/types'
-import { Button, Field, Loading, Notice, Select, Switch } from '../ui/core'
-import { useOverlay } from '../ui/overlay'
+import { Button, Field, Input, Loading, Notice, Select, Switch } from '../ui/core'
+import { Modal, useOverlay } from '../ui/overlay'
 
 const EVERY: { value: number; label: string }[] = [
   { value: 0, label: 'Выключено' },
@@ -19,8 +19,15 @@ const KEEP = [3, 5, 7, 10]
 const SETS: [string, string, string] = ['набор правил', 'набора правил', 'наборов правил']
 const FILES: [string, string, string] = ['файл', 'файла', 'файлов']
 
+const NODES: [string, string, string] = ['нода', 'ноды', 'нод']
+const CERTS: [string, string, string] = ['сертификат', 'сертификата', 'сертификатов']
+
 function contents(m: { rulesets: number; objects: number }) {
   return `${count(m.rulesets, SETS)}, ${count(m.objects, FILES)} в хранилище`
+}
+
+function servers(m: { nodes: number; certs: number }) {
+  return `${count(m.nodes, NODES)}, ${count(m.certs, CERTS)}`
 }
 
 export function BackupsPanel() {
@@ -78,32 +85,18 @@ export function BackupsPanel() {
     }
   }
 
-  const restore = async (f: BackupFile) => {
-    const m = f.manifest!
-    const moved = !!m.linkBase && m.linkBase !== base
+  const [picked, setPicked] = useState<BackupFile | null>(null)
+  const [asking, setAsking] = useState(false)
+  const exclude = async () => {
     const ok = await confirm({
-      title: 'Восстановить из бэкапа?',
-      body: (
-        <div className="stack-s">
-          <span>
-            Наборы правил и файлы хранилища заменятся содержимым бэкапа от {dateTime(m.createdAt)}. В нём {contents(m)}.
-          </span>
-          {m.names && m.names.length > 0 && <span className="small">Наборы: {m.names.join(', ')}.</span>}
-          <span>Перед этим панель сохранит нынешние данные в отдельный бэкап, к ним можно будет вернуться. Логин, пароль и журнал скачиваний не меняются.</span>
-          {moved && (
-            <span>
-              Бэкап сделан на {m.linkBase}. Здесь ссылки будут начинаться с {base}. Имена файлов и токены приватных наборов останутся
-              прежними, поэтому в конфигах mihomo нужно заменить только адрес.
-            </span>
-          )}
-        </div>
-      ),
-      confirm: 'Восстановить',
-      danger: true,
+      title: 'Не класть ноды в бэкап?',
+      body: 'Ноды, сертификаты и настройки перестанут попадать в новые бэкапы. Прежние архивы останутся как есть, их пароль не изменится.',
+      confirm: 'Не класть',
     })
     if (!ok) return
     try {
-      status.setData(await api.post<BackupStatus>('backups/restore', { name: f.name, linkBase: base }))
+      status.setData(await api.put<BackupStatus>('backups/password', { password: '' }))
+      toast('Ноды больше не входят в бэкап')
     } catch (e) {
       toast(errorText(e), 'error')
     }
@@ -151,7 +144,7 @@ export function BackupsPanel() {
       <div className="panel-head">
         <div>
           <h2>Бэкапы</h2>
-          <p>Наборы правил вместе с ручными правками и все файлы хранилища. Логин, пароль, сессии и журнал скачиваний в бэкап не входят.</p>
+          <p>Наборы правил с ручными правками, файлы хранилища, а под паролем ещё ноды и сертификаты. Логин, графики и журналы не входят.</p>
         </div>
         {st && (
           <Button size="sm" variant="ghost" icon={<IconFolderSearch size={15} />} onClick={check} disabled={status.loading}>
@@ -209,6 +202,27 @@ export function BackupsPanel() {
               </div>
             </div>
             {st.settings.everyHours > 0 && <Schedule st={st} />}
+            <div className={st.locked ? 'backup-lock is-on' : 'backup-lock'}>
+              {st.locked ? <IconLock size={20} aria-hidden /> : <IconLockOpen size={20} aria-hidden />}
+              <div>
+                <b>{st.locked ? 'Ноды и сертификаты входят в бэкап' : 'Ноды и сертификаты в бэкап не входят'}</b>
+                <span>
+                  {st.locked
+                    ? `Они зашифрованы паролем, он задан ${dateTime(st.locked)}. Без него эту часть не восстановить.`
+                    : 'Если сервер с панелью сломается, ноды, сертификаты, доступы к DNS и настройки защиты придётся заводить заново. Задайте пароль, и они начнут попадать в бэкап: внутри ключи, поэтому без пароля нельзя.'}
+                </span>
+              </div>
+              <div className="backup-lock-do">
+                {st.locked && (
+                  <Button size="sm" variant="ghost" onClick={exclude}>
+                    Не класть
+                  </Button>
+                )}
+                <Button size="sm" onClick={() => setAsking(true)}>
+                  {st.locked ? 'Сменить пароль' : 'Задать пароль'}
+                </Button>
+              </div>
+            </div>
             {st.lastError && <Notice tone="warn">{st.lastError}</Notice>}
             <p className="small muted">
               Архивы лежат в папке backup рядом с docker-compose.yml. Чтобы перенести панель на другой сервер, положите архив в такую же
@@ -240,10 +254,159 @@ export function BackupsPanel() {
               Создать бэкап
             </Button>
           </div>
-          <FileList files={st.files} running={running} onRestore={restore} onDelete={remove} />
+          <FileList files={st.files} running={running} onRestore={setPicked} onDelete={remove} />
+          <PasswordDialog open={asking} changing={!!st.locked} onClose={() => setAsking(false)} onDone={status.setData} />
+          <RestoreDialog file={picked} base={base} onClose={() => setPicked(null)} onDone={status.setData} />
         </>
       )}
     </section>
+  )
+}
+
+/** The password nodes and certificates are locked with. */
+function PasswordDialog({ open, changing, onClose, onDone }: { open: boolean; changing: boolean; onClose: () => void; onDone: (st: BackupStatus) => void }) {
+  const { toast } = useOverlay()
+  const [password, setPassword] = useState('')
+  const [repeat, setRepeat] = useState('')
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const form = useId()
+  useEffect(() => {
+    if (!open) return
+    setPassword('')
+    setRepeat('')
+    setError('')
+  }, [open])
+  const save = async (e: FormEvent) => {
+    e.preventDefault()
+    if (password !== repeat) {
+      setError('Пароль и повтор не совпадают')
+      return
+    }
+    setError('')
+    setBusy(true)
+    try {
+      onDone(await api.put<BackupStatus>('backups/password', { password }))
+      toast('Пароль задан, ноды попадут в следующий бэкап')
+      onClose()
+    } catch (err) {
+      setError(errorText(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      title={changing ? 'Новый пароль бэкапа' : 'Пароль бэкапа'}
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>
+            Отмена
+          </Button>
+          <Button type="submit" form={form} variant="primary" busy={busy}>
+            Сохранить
+          </Button>
+        </>
+      }
+    >
+      <form id={form} className="stack" onSubmit={save}>
+        {error && <Notice tone="error">{error}</Notice>}
+        <p>
+          Сохраните пароль отдельно от сервера: панель его не покажет, а без него ноды из бэкапа не достать.
+          {changing && ' У прежних архивов останется старый пароль.'}
+        </p>
+        <Field label="Пароль" hint="Не короче 10 символов. Не берите тот, с которым входите в панель.">
+          {(id) => <Input id={id} type="password" autoComplete="new-password" minLength={10} maxLength={256} value={password} onChange={(e) => setPassword(e.target.value)} required autoFocus />}
+        </Field>
+        <Field label="Повторите пароль">
+          {(id) => <Input id={id} type="password" autoComplete="new-password" minLength={10} maxLength={256} value={repeat} onChange={(e) => setRepeat(e.target.value)} required />}
+        </Field>
+      </form>
+    </Modal>
+  )
+}
+
+/** What a restore will change, and the password when nodes are inside. */
+function RestoreDialog({ file, base, onClose, onDone }: { file: BackupFile | null; base: string; onClose: () => void; onDone: (st: BackupStatus) => void }) {
+  const [withNodes, setWithNodes] = useState(true)
+  const [password, setPassword] = useState('')
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const form = useId()
+  useEffect(() => {
+    if (!file) return
+    setWithNodes(true)
+    setPassword('')
+    setError('')
+  }, [file])
+  const m = file?.manifest
+  const locked = m?.locked
+  const moved = !!m?.linkBase && m.linkBase !== base
+  const ask = !!locked && withNodes && !file?.opens
+  const go = async (e: FormEvent) => {
+    e.preventDefault()
+    if (!file) return
+    setError('')
+    setBusy(true)
+    try {
+      onDone(await api.post<BackupStatus>('backups/restore', { name: file.name, linkBase: base, servers: !!locked && withNodes, password: ask ? password : '' }))
+      onClose()
+    } catch (err) {
+      setError(errorText(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <Modal
+      open={!!m}
+      onClose={onClose}
+      title="Восстановить из бэкапа?"
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>
+            Отмена
+          </Button>
+          <Button type="submit" form={form} variant="danger" busy={busy}>
+            Восстановить
+          </Button>
+        </>
+      }
+    >
+      {m && (
+        <form id={form} className="stack" onSubmit={go}>
+          {error && <Notice tone="error">{error}</Notice>}
+          <p>
+            Наборы правил и файлы хранилища заменятся содержимым бэкапа от {dateTime(m.createdAt)}. В нём {contents(m)}.
+          </p>
+          {m.names && m.names.length > 0 && <p className="small muted">Наборы: {m.names.join(', ')}.</p>}
+          {locked ? (
+            <Switch
+              checked={withNodes}
+              onChange={setWithNodes}
+              label="Вместе с нодами и сертификатами"
+              hint={`В бэкапе ${servers(locked)}, доступы к DNS, настройки защиты и панели. Они заменят нынешние.`}
+            />
+          ) : (
+            <p className="small muted">Нод и сертификатов в этом бэкапе нет, нынешние останутся как есть.</p>
+          )}
+          {ask && (
+            <Field label="Пароль этого бэкапа">
+              {(id) => <Input id={id} type="password" autoComplete="off" value={password} onChange={(e) => setPassword(e.target.value)} required autoFocus />}
+            </Field>
+          )}
+          {moved && (
+            <p>
+              Бэкап сделан на {m.linkBase}. Здесь ссылки будут начинаться с {base}, поэтому в конфигах mihomo нужно заменить адрес.
+              {locked && withNodes && ' Агенты на нодах знают прежний адрес панели. Чтобы они подключились сами, направьте этот домен на новый сервер.'}
+            </p>
+          )}
+          <p>Перед этим панель сохранит нынешние данные в отдельный бэкап. Логин и пароль от панели не меняются.</p>
+        </form>
+      )}
+    </Modal>
   )
 }
 
@@ -306,6 +469,7 @@ function LastNotice({ job, onHide }: { job: BackupJob; onHide: () => void }) {
       <div className="stack-s">
         <span>
           Восстановлено из {job.name}, в нём {contents(r)}. Наборы собираются заново, это займёт до минуты.
+          {r.servers && ` Вернулись ${servers({ nodes: r.nodes || 0, certs: r.certs || 0 })} и настройки: ноды подключатся в течение минуты, если адрес панели прежний.`}
           {r.safety && ` Прежние данные сохранены в ${r.safety}.`}
         </span>
         {moved && (
@@ -357,7 +521,10 @@ function FileList({ files, running, onRestore, onDelete }: ListProps) {
             <div className="backup-inside">
               {m ? (
                 <>
-                  <span>{contents(m)}</span>
+                  <span>
+                    {contents(m)}
+                    {m.locked && `, ${servers(m.locked)}`}
+                  </span>
                   {m.linkBase && <span className="small muted truncate">{m.linkBase}</span>}
                 </>
               ) : (

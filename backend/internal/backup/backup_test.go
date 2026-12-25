@@ -19,6 +19,7 @@ import (
 	"mrsmith/internal/fetch"
 	"mrsmith/internal/rules"
 	"mrsmith/internal/rulesets"
+	"mrsmith/internal/secret"
 	"mrsmith/internal/storage"
 	"mrsmith/internal/store"
 )
@@ -47,6 +48,7 @@ func (f *fakeTG) Send(_ context.Context, html string) error {
 }
 
 type env struct {
+	box    *secret.Box
 	t      *testing.T
 	db     *store.DB
 	st     *storage.Service
@@ -84,8 +86,12 @@ func newEnv(t *testing.T) *env {
 		t.Fatal(err)
 	}
 	tg := &fakeTG{}
-	svc := New(context.Background(), Options{Dir: dir, Version: "test"}, db, mgr, st, tg, log)
-	e := &env{t: t, db: db, st: st, mgr: mgr, svc: svc, dir: dir, data: data, src: src, tg: tg}
+	box, err := secret.Open(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := New(context.Background(), Options{Dir: dir, Version: "test", Box: box}, db, mgr, st, tg, log)
+	e := &env{t: t, box: box, db: db, st: st, mgr: mgr, svc: svc, dir: dir, data: data, src: src, tg: tg}
 	e.srcHit = func() int { mu.Lock(); defer mu.Unlock(); return hits }
 	t.Cleanup(svc.Wait)
 	return e
@@ -119,7 +125,7 @@ func (e *env) create(linkBase string) string {
 
 func (e *env) restore(name, linkBase string) *Job {
 	e.t.Helper()
-	if err := e.svc.Restore(name, linkBase); err != nil {
+	if err := e.svc.Restore(name, linkBase, Servers{}); err != nil {
 		e.t.Fatal(err)
 	}
 	e.svc.Wait()
@@ -297,7 +303,7 @@ func TestRestoreRefusesDamagedArchive(t *testing.T) {
 	os.WriteFile(filepath.Join(e.dir, "damaged.zip"), buf.Bytes(), 0o600)
 	os.WriteFile(filepath.Join(e.dir, "junk.zip"), []byte("not a zip"), 0o600)
 
-	if err := e.svc.Restore("junk.zip", ""); err == nil {
+	if err := e.svc.Restore("junk.zip", "", Servers{}); err == nil {
 		t.Fatal("junk accepted")
 	}
 	for _, f := range e.svc.Status().Files {

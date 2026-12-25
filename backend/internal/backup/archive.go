@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"mrsmith/internal/mirror"
 	"mrsmith/internal/rulesets"
 	"mrsmith/internal/storage"
 	"mrsmith/internal/store"
@@ -27,6 +28,8 @@ import (
 //	rulesets.json  rule sets with their sources, manual edits and settings
 //	storage.json   buckets and file records
 //	mirrors.json   settings of program mirrors (since 1.0.26)
+//	servers.enc    nodes, certificates and settings under a password (since
+//	               1.2.0, see locked.go)
 //	files/<sha256> file content, one copy per distinct content
 //
 // Built files are left out: the panel builds them again after a restore.
@@ -76,6 +79,8 @@ type Manifest struct {
 	Skipped int `json:"skipped,omitempty"`
 	// Mirrors counts program mirrors whose settings are inside.
 	Mirrors int `json:"mirrors,omitempty"`
+	// Locked is there when the archive holds the servers' part.
+	Locked *Locked `json:"locked,omitempty"`
 }
 
 type storageDump struct {
@@ -97,6 +102,10 @@ type RestoreResult struct {
 	Safety string `json:"safety,omitempty"`
 	// Mirrors counts restored mirrors; their files download again.
 	Mirrors int `json:"mirrors,omitempty"`
+	// Nodes and Certs are counted when Servers: they were restored too.
+	Servers bool `json:"servers,omitempty"`
+	Nodes   int  `json:"nodes,omitempty"`
+	Certs   int  `json:"certs,omitempty"`
 }
 
 // ---- create ----------------------------------------------------------------
@@ -118,8 +127,19 @@ func (s *Service) create(kind, linkBase string) (string, *Manifest, error) {
 	var buckets []storage.Bucket
 	var objects []storage.Object
 	mirrors := []json.RawMessage{}
-	err := s.db.ReadTables([][]byte{store.Rulesets, store.Buckets, store.Objects, store.Mirrors}, func(t []byte, _ string, raw []byte) error {
+	tables := [][]byte{store.Rulesets, store.Buckets, store.Objects, store.Mirrors}
+	servers := lockedDump{}
+	if m.Lock != nil && s.opt.Box != nil {
+		tables = append(append(tables, lockedTables...), store.Meta)
+	}
+	err := s.db.ReadTables(tables, func(t []byte, key string, raw []byte) error {
 		switch string(t) {
+		case string(store.Meta):
+			if slices.Contains(lockedMeta, key) {
+				servers[string(t)] = append(servers[string(t)], lockedRecord{key, slices.Clone(raw)})
+			}
+		case string(store.Nodes), string(store.Secrets), string(store.DNSAccounts), string(store.Certs):
+			servers[string(t)] = append(servers[string(t)], lockedRecord{key, slices.Clone(raw)})
 		case string(store.Mirrors):
 			mirrors = append(mirrors, json.RawMessage(slices.Clone(raw)))
 		case string(store.Rulesets):
@@ -192,6 +212,11 @@ func (s *Service) create(kind, linkBase string) (string, *Manifest, error) {
 			break
 		}
 		man.Names = append(man.Names, rs.Name)
+	}
+	if m.Lock != nil && s.opt.Box != nil {
+		if man.Locked, err = s.writeLocked(zw, m.Lock, servers, now); err != nil {
+			return "", nil, err
+		}
 	}
 	for _, part := range []struct {
 		name string
@@ -338,10 +363,27 @@ func readJSON(f *zip.File, v any, limit int64) error {
 
 // ---- restore ---------------------------------------------------------------
 
+// tryPassword checks the password of an archive without changing anything.
+func (s *Service) tryPassword(path, password string) error {
+	zr, err := zip.OpenReader(path)
+	if err != nil {
+		return notZip(err)
+	}
+	defer zr.Close()
+	files := index(&zr.Reader)
+	man, err := manifestOf(files)
+	if err != nil {
+		return err
+	}
+	_, _, _, err = s.openLocked(files, man, password)
+	return err
+}
+
 // restore replaces every rule set and the whole storage with the contents
 // of an archive. Nothing changes until the archive has been checked and its
 // files written; the current data is saved into a separate archive first.
-func (s *Service) restore(ctx context.Context, name, linkBase string) (*RestoreResult, error) {
+// Nodes, certificates and settings are touched only when asked for.
+func (s *Service) restore(ctx context.Context, name, linkBase string, servers Servers) (*RestoreResult, error) {
 	path, err := s.path(name)
 	if err != nil {
 		return nil, err
@@ -407,7 +449,24 @@ func (s *Service) restore(ctx context.Context, name, linkBase string) (*RestoreR
 		}
 	}
 
-	if s.db.Count(store.Rulesets) > 0 || s.db.Count(store.Objects) > 0 {
+	var serverRecs map[string][]store.Record
+	var serverMeta map[string]any
+	if servers.Want {
+		dump, salt, key, err := s.openLocked(files, man, servers.Password)
+		if err != nil {
+			return nil, err
+		}
+		if serverRecs, serverMeta, err = s.adopt(dump); err != nil {
+			return nil, err
+		}
+		// The present nodes must get into the archive made below, and new
+		// archives go on having them: a panel without a password takes this one.
+		if m.Lock == nil {
+			s.keepKey(salt, key)
+		}
+	}
+
+	if s.db.Count(store.Rulesets) > 0 || s.db.Count(store.Objects) > 0 || s.db.Count(store.Nodes) > 0 || s.db.Count(store.Certs) > 0 {
 		safety, _, err := s.create(KindBeforeRestore, linkBase)
 		if err != nil {
 			return nil, fmt.Errorf("не удалось сохранить текущие данные перед восстановлением, поэтому ничего не менялось: %w", err)
@@ -442,6 +501,9 @@ func (s *Service) restore(ctx context.Context, name, linkBase string) (*RestoreR
 	recs := map[string][]store.Record{string(store.Rulesets): nil, string(store.Buckets): nil, string(store.Objects): nil}
 	if hasMirrors {
 		recs[string(store.Mirrors)] = mirrorRecs
+	}
+	for t, list := range serverRecs {
+		recs[t] = list
 	}
 	newIDs := make([]string, 0, len(sets))
 	for _, rs := range sets {
@@ -489,6 +551,15 @@ func (s *Service) restore(ctx context.Context, name, linkBase string) (*RestoreR
 	if s.onRestored != nil {
 		s.onRestored()
 	}
+	if servers.Want {
+		res.Servers, res.Nodes, res.Certs = true, len(serverRecs[string(store.Nodes)]), len(serverRecs[string(store.Certs)])
+		if err := s.db.PutMany(store.Meta, serverMeta); err != nil {
+			s.log.Warn("restore: settings not written", "err", err)
+		}
+		if s.onServers != nil {
+			s.onServers()
+		}
+	}
 	for _, id := range oldBlobs {
 		s.st.RemoveBlob(id)
 	}
@@ -532,7 +603,7 @@ func checkMirrors(list []json.RawMessage) ([]store.Record, error) {
 		var m struct {
 			ID string `json:"id"`
 		}
-		if err := json.Unmarshal(raw, &m); err != nil || m.ID == "" || len(m.ID) > 40 || strings.ContainsAny(m.ID, "/\\.") || seen[m.ID] {
+		if err := json.Unmarshal(raw, &m); err != nil || !mirror.ValidID(m.ID) || seen[m.ID] {
 			return nil, errors.New("в архиве повреждён список зеркал")
 		}
 		seen[m.ID] = true

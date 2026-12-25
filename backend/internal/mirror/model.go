@@ -166,6 +166,9 @@ func checkFields(fields map[string]json.RawMessage) (map[string]json.RawMessage,
 
 var idRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,59}$`)
 
+// ValidID tells whether a mirror may live in a folder of that name.
+func ValidID(id string) bool { return idRe.MatchString(id) && !strings.Contains(id, "..") }
+
 func invalid(format string, a ...any) error { return apperr.Bad(format, a...) }
 
 func (in *Input) normalize() error {
@@ -188,7 +191,7 @@ func (in *Input) normalize() error {
 	if in.ID == "" {
 		in.ID = Slug(in.Name)
 	}
-	if !idRe.MatchString(in.ID) || strings.Contains(in.ID, "..") {
+	if !ValidID(in.ID) {
 		return invalid("папка: латинские буквы в нижнем регистре, цифры, точка, дефис и подчёркивание, до 60 символов")
 	}
 	if in.IntervalHours < 0 || in.IntervalHours > MaxIntervalHours {

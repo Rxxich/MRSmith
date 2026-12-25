@@ -73,6 +73,7 @@ type Server struct {
 	fetch   *fetch.Client
 	dl      *downloads.Recorder
 	tg      *notify.Telegram
+	tell    func(html string) // to Telegram; nil without it
 	bk      *backup.Service
 	mirrors *mirror.Service
 	ipinfo  *ipinfo.Service
@@ -100,6 +101,9 @@ func New(d Deps) (*Server, error) {
 		cfg: d.Config, db: d.DB, auth: d.Auth, rs: d.Rulesets, st: d.Storage, audit: d.Audit, fetch: d.Fetch,
 		dl: d.Downloads, tg: d.Telegram, bk: d.Backups, mirrors: d.Mirrors, ipinfo: d.IPInfo, catalog: d.Catalog, nodes: d.Nodes, certs: d.Certs, guard: d.Guard, tm: d.Telemetry, log: d.Log,
 		agents: auth.NewLimiter(10, 15*time.Minute, 5*time.Minute, 24*time.Hour), agentFS: agentFiles{dir: d.Config.AgentDir}, version: d.Version, bg: d.Ctx, api: http.NewServeMux(),
+	}
+	if s.tg != nil {
+		s.tell = s.tg.Enqueue
 	}
 	var err error
 	if s.spa, err = newSPA(d.UI, d.Config.PanelPath); err != nil {
@@ -251,11 +255,11 @@ func (s *Server) routes() {
 	a.HandleFunc("DELETE /api/downloads", s.authed(s.handleClearDownloads))
 	a.HandleFunc("GET /api/integrations", s.authed(s.handleIntegrations))
 	a.HandleFunc("POST /api/integrations/telegram/test", s.authed(s.handleTelegramTest))
-	a.HandleFunc("PUT /api/integrations/telegram/errors", s.authed(s.handleTelegramErrors))
-	a.HandleFunc("PUT /api/integrations/telegram/attacks", s.authed(s.handleTelegramAttacks))
+	a.HandleFunc("PUT /api/integrations/telegram/notices", s.authed(s.handleTelegramNotice))
 
 	a.HandleFunc("GET /api/backups", s.authed(s.handleBackups))
 	a.HandleFunc("PUT /api/backups/settings", s.authed(s.handleBackupSettings))
+	a.HandleFunc("PUT /api/backups/password", s.authed(s.handleBackupPassword))
 	a.HandleFunc("POST /api/backups", s.authed(s.handleCreateBackup))
 	a.HandleFunc("POST /api/backups/restore", s.authed(s.handleRestoreBackup))
 	a.HandleFunc("POST /api/backups/dismiss", s.authed(s.handleDismissBackup))
@@ -332,6 +336,7 @@ func (s *Server) routes() {
 	a.HandleFunc("GET /api/guard", s.authed(s.handleGuard))
 	a.HandleFunc("PUT /api/guard/settings", s.authed(s.handleGuardSettings))
 	a.HandleFunc("POST /api/guard/update", s.authed(s.handleGuardUpdate))
+	a.HandleFunc("POST /api/guard/pass", s.authed(s.handleGuardPass))
 	a.HandleFunc("GET /api/nodes/{id}/jobs", s.authed(s.handleJobs))
 	a.HandleFunc("POST /api/nodes/{id}/jobs", s.authed(s.handleCreateJob))
 	a.HandleFunc("GET /api/nodes/{id}/jobs/{job}", s.authed(s.handleJob))

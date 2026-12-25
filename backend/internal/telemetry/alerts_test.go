@@ -1,6 +1,7 @@
 package telemetry
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -134,5 +135,43 @@ func TestGuard(t *testing.T) {
 	s.Prune()
 	if r, _ := s.BlockListHits(ListQuery{}); r.Total != 0 {
 		t.Fatalf("after prune: %+v", r)
+	}
+}
+
+// Clients whose addresses the block lists stop, asked one by one and by
+// going over the clients.
+func TestBlockedClients(t *testing.T) {
+	s, now := open(t)
+	if err := s.AddXray("nodeB", []nodeproto.XrayWindow{{From: now.Add(-3 * time.Hour), Conns: []nodeproto.XrayConn{{User: "7", IP: "95.173.1.1", N: 2}, {User: "8", IP: "5.5.5.5", N: 1}}}}); err != nil {
+		t.Fatal(err)
+	}
+	hit := func(kind, ip string, ago time.Duration) nodeproto.GuardEntry {
+		return nodeproto.GuardEntry{Kind: kind, IP: ip, First: now.Add(-ago), Until: now.Add(24 * time.Hour)}
+	}
+	list := []nodeproto.GuardEntry{hit("gov", "95.173.1.1", time.Hour), hit("skipa", "1.1.1.1", time.Minute), hit("ban", "5.5.5.5", time.Minute)}
+	for _, more := range []int{0, askEach + 1} {
+		for i := range more {
+			list = append(list, hit("skipa", fmt.Sprintf("9.9.%d.%d", i/250, i%250), time.Minute))
+		}
+		s.SetGuard("nodeA", &nodeproto.GuardReport{Full: true, Entries: list})
+		all, err := s.BlockListHits(ListQuery{Since: now.Add(-24 * time.Hour)})
+		if err != nil || all.Total != 2+more || all.Clients != 1 || all.Items[0].Client == nil || all.Items[0].Client.User != "7" || all.Items[0].Client.Node != "nodeB" || all.Items[1].Client != nil {
+			t.Fatalf("%d more: %+v %v", more, all.Items[:2], err)
+		}
+		only, _ := s.BlockListHits(ListQuery{Since: now.Add(-24 * time.Hour), OnlyClients: true})
+		if only.Total != 1 || only.Items[0].IP != "95.173.1.1" || len(only.Lists) != 2 {
+			t.Fatalf("%d more, clients only: %+v", more, only)
+		}
+	}
+	// the same client at two nodes is one address
+	s.SetGuard("nodeC", &nodeproto.GuardReport{Entries: []nodeproto.GuardEntry{hit("gov", "95.173.1.1", time.Hour)}})
+	if r, _ := s.BlockListHits(ListQuery{Since: now.Add(-24 * time.Hour), OnlyClients: true}); r.Total != 2 || r.Clients != 1 {
+		t.Fatalf("two nodes: %+v", r)
+	}
+	// a week later the address may be anybody's
+	*now = now.Add(8 * 24 * time.Hour)
+	s.SetGuard("nodeA", &nodeproto.GuardReport{Entries: []nodeproto.GuardEntry{hit("gov", "95.173.1.1", 0)}})
+	if r, _ := s.BlockListHits(ListQuery{Since: now.Add(-24 * time.Hour)}); r.Clients != 0 {
+		t.Fatalf("too old: %+v", r)
 	}
 }

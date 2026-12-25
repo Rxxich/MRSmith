@@ -54,7 +54,7 @@ func ChangeMessage(c Change) string {
 
 // TestMessage confirms the bot can reach an admin.
 func TestMessage(panel string) string {
-	return "<b>MRSmith</b> на связи. Сюда будут приходить новые и убранные правила, когда наборы обновятся из источников." +
+	return "<b>MRSmith</b> на связи. Сюда будут приходить уведомления, выбранные в настройках." +
 		"\n\nПроверка отправлена из панели " + esc(panel) + "."
 }
 

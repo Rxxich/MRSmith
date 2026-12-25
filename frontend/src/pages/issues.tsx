@@ -73,6 +73,14 @@ export function words(it: AttentionItem): { icon: ReactNode; title: string; line
         line: `${b ? `${b.user ? `Клиент ${b.user}` : 'Клиент без ID'}, ${b.ip}` : ''}${n > 1 ? ` и ещё ${n - 1}` : ''}`,
       }
     }
+    case 'clientlist': {
+      const b = it.blocks?.[0]
+      return {
+        icon: <IconUserExclamation {...ICON} />,
+        title: n > 1 ? 'Адреса клиентов в блок-листах' : 'Адрес клиента в блок-листе',
+        line: `${b ? `${b.user ? `Клиент ${b.user}` : 'Клиент без ID'}, ${b.ip}` : ''}${n > 1 ? ` и ещё ${n - 1}` : ''}`,
+      }
+    }
     case 'tuning':
       return { icon: <IconCpu {...ICON} />, title: `${it.name}: оптимизация не полная`, line: `Не применилось ${count(it.list?.length || 0, ['параметр', 'параметра', 'параметров'])}` }
     case 'agent':

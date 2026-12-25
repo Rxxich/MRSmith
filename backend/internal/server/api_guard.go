@@ -146,6 +146,28 @@ func (s *Server) handleGuardSettings(w http.ResponseWriter, r *http.Request) err
 	return nil
 }
 
+// handleGuardPass lets addresses through the block lists of all nodes.
+func (s *Server) handleGuardPass(w http.ResponseWriter, r *http.Request) error {
+	if err := s.guardOn(); err != nil {
+		return err
+	}
+	var in struct {
+		IPs []string `json:"ips"`
+	}
+	if err := decodeJSON(w, r, &in, 16<<10); err != nil {
+		return err
+	}
+	if len(in.IPs) == 0 {
+		return apperr.Bad("не указан адрес")
+	}
+	if err := s.guard.Pass(in.IPs); err != nil {
+		return err
+	}
+	s.log.Info("block list exceptions added", "ips", in.IPs)
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
 func (s *Server) handleGuardUpdate(w http.ResponseWriter, r *http.Request) error {
 	if err := s.guardOn(); err != nil {
 		return err

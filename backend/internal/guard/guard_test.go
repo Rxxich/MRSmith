@@ -216,3 +216,12 @@ func TestSpecForOldAgent(t *testing.T) {
 		t.Fatalf("versions %s and %s, settings %v", full.Version, old.Version, s.Settings().Features)
 	}
 }
+
+func TestPasses(t *testing.T) {
+	st := Settings{Exclude: []string{"1.2.3.4", "2001:db8::/32"}, Whitelist: []string{"10.0.0.0/8"}}
+	for ip, want := range map[string]bool{"1.2.3.4": true, "::ffff:1.2.3.4": true, "1.2.3.5": false, "2001:db8::7": true, "10.9.9.9": true, "nope": false, "": false} {
+		if st.Passes(ip) != want {
+			t.Errorf("%q: want %v", ip, want)
+		}
+	}
+}

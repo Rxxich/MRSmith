@@ -17,7 +17,7 @@ import {
 } from '@tabler/icons-react'
 import { api, errorText } from '../lib/api'
 import { attackKinds } from '../lib/attacks'
-import { type Attention as Page, type AttentionBan, type AttentionItem, type AttentionNews, attention, putOff } from '../lib/attention'
+import { type Attention as Page, type AttentionBan, type AttentionBlock, type AttentionItem, type AttentionNews, attention, putOff } from '../lib/attention'
 import { count, dateTime, fmtBits, fmtClock, fmtCompact, fmtNum, plural, relTime, RULES } from '../lib/format'
 import { useAsync, useInterval, useNow, useTitle } from '../lib/hooks'
 import { JOB_NAMES, jobTitle } from '../lib/jobs'
@@ -154,7 +154,8 @@ export function Attention() {
 
 function restLine({ now }: Page) {
   const out = []
-  if (now.nodes) out.push(now.online === now.nodes ? `${count(now.nodes, ['нода', 'ноды', 'нод'])} на связи` : `на связи ${now.online} из ${now.nodes}`)
+  if (now.waiting) out.push(`панель только что запустилась, ждём ответа ${count(now.waiting, ['ноды', 'нод', 'нод'])}`)
+  else if (now.nodes) out.push(now.online === now.nodes ? `${count(now.nodes, ['нода', 'ноды', 'нод'])} на связи` : `на связи ${now.online} из ${now.nodes}`)
   if (now.rulesets) out.push(`${fmtNum(now.rulesets)} ${plural(now.rulesets, ['набор', 'набора', 'наборов'])}`)
   return out.join(', ') || 'Нод и наборов пока нет'
 }
@@ -195,6 +196,7 @@ function Issue({ it, page }: { it: AttentionItem; page: Page }) {
   )
   if (isNode(it) && it.ref) return <NodeIssue key={it.ref} it={it} page={page} tools={tools} />
   if (it.kind === 'clientban') return <ClientBans it={it} tools={tools} />
+  if (it.kind === 'clientlist') return <ClientBlocks it={it} tools={tools} />
   if (it.kind === 'ruleset') return <RulesetIssue it={it} page={page} tools={tools} />
   return <PlainIssue it={it} tools={tools} />
 }
@@ -503,6 +505,96 @@ function ClientBans({ it, tools }: { it: AttentionItem; tools: ReactNode }) {
   )
 }
 
+/** Clients the block lists keep out of the servers. */
+function ClientBlocks({ it, tools }: { it: AttentionItem; tools: ReactNode }) {
+  const { toast, confirm } = useOverlay()
+  const [busy, setBusy] = useState('')
+  const blocks = it.blocks || []
+  const ours = blocks.filter((b) => !b.foreign)
+  const info = useIPInfo(blocks.map((b) => b.ip))
+  const pass = async (list: AttentionBlock[], key: string) => {
+    const one = list.length === 1
+    const ok = await confirm({
+      title: one ? `Пропускать ${list[0].ip}?` : `Пропускать ${count(list.length, ['адрес', 'адреса', 'адресов'])}?`,
+      body: `${one ? 'Адрес попадёт' : 'Адреса попадут'} в исключения: блок-листы перестанут ${one ? 'его' : 'их'} останавливать на всех нодах.${
+        list.some((b) => b.key) ? ' Среди списков есть госсети или СКИПА, сначала проверьте, чей это адрес.' : ''
+      }`,
+      confirm: 'Пропускать',
+    })
+    if (!ok) return
+    setBusy(key)
+    try {
+      await api.post('guard/pass', { ips: list.map((b) => b.ip) })
+      toast(one ? 'Адрес в исключениях, ноды получат их в течение минуты' : 'Адреса в исключениях, ноды получат их в течение минуты')
+      await attention.reload()
+    } catch (e) {
+      toast(errorText(e), 'error')
+    } finally {
+      setBusy('')
+    }
+  }
+  return (
+    <div className="stack">
+      <Head title={words(it).title} to={{ href: '/infra/protect?tab=lists', label: 'Блок-листы' }} tools={tools} />
+      <Card
+        it={it}
+        actions={
+          <>
+            {ours.length > 1 && (
+              <Button variant="primary" icon={<IconShieldCheck size={16} />} busy={busy === 'all'} disabled={!!busy} onClick={() => void pass(ours, 'all')}>
+                Пропускать все {ours.length}
+              </Button>
+            )}
+            <Link className="btn btn-secondary" to="/infra/security?tab=lists&clients=1">
+              Открыть в «Безопасности»
+            </Link>
+          </>
+        }
+      >
+        <p>
+          За последние 7 дней с этих адресов подключались ваши клиенты, а теперь блок-лист отбивает оттуда все пакеты. Если адрес попал в список зря, пропускайте его:
+          он ляжет в <Link to="/infra/protect?tab=lists">исключения</Link>, убрать его можно там же.
+        </p>
+      </Card>
+      <section className="panel">
+        <div className="dns-list">
+          {blocks.map((b) => (
+            <div key={b.ip} className="dns-row client-ban">
+              <div className="grow">
+                <span className="cl-id">
+                  <b className="mono">{b.ip}</b>
+                  <Link className="client-tag" to={`/infra/xray?kind=ip&q=${encodeURIComponent(b.ip)}&tab=users`} title={`Подключался ${relTime(b.last)}. Открыть в логах Xray`}>
+                    клиент {b.user || 'без ID'}
+                  </Link>
+                </span>
+                <OwnerLine info={info.get(b.ip)} />
+              </div>
+              <div className="small client-why">
+                <span className="truncate line" title={b.lists.join(', ')}>
+                  {b.lists.join(', ')}
+                </span>
+                <span className="muted line truncate" title={`${b.nodes.join(', ')}, последняя попытка ${dateTime(b.hit)}`}>
+                  {b.nodes.length > 1 ? count(b.nodes.length, ['нода', 'ноды', 'нод']) : b.nodes[0]}, {relTime(b.hit)}
+                </span>
+              </div>
+              {b.foreign ? (
+                <span className="small muted" title="Списки на этой ноде поставила не панель, исключение нужно добавить на самом сервере">
+                  не из панели
+                </span>
+              ) : (
+                <Button size="sm" variant="ghost" icon={<IconShieldCheck size={14} />} busy={busy === b.ip} disabled={!!busy} onClick={() => void pass([b], b.ip)}>
+                  Пропускать
+                </Button>
+              )}
+            </div>
+          ))}
+        </div>
+        {(it.n || 0) > blocks.length && <p className="panel-body small muted">И ещё {count((it.n || 0) - blocks.length, ['адрес', 'адреса', 'адресов'])}: они в «Безопасности».</p>}
+      </section>
+    </div>
+  )
+}
+
 /** Issues with one thing to do about them. */
 function PlainIssue({ it, tools }: { it: AttentionItem; tools: ReactNode }) {
   const { toast } = useOverlay()
@@ -597,7 +689,7 @@ function Summary({ page }: { page: Page }) {
   const wait = items.filter((x) => !x.later).length
   const cells: { value: string; label: string; to: string }[] = []
   if (now.nodes) {
-    cells.push({ value: now.online === now.nodes ? String(now.nodes) : `${now.online} из ${now.nodes}`, label: 'нод на связи', to: '/infra/nodes' })
+    cells.push({ value: now.online === now.nodes ? String(now.nodes) : `${now.online} из ${now.nodes}`, label: now.waiting ? 'нод на связи, остальных ждём' : 'нод на связи', to: '/infra/nodes' })
     cells.push({ value: fmtBits(now.rx + now.tx), label: 'идёт через все ноды', to: '/infra/nodes' })
     cells.push({ value: fmtNum(now.conns), label: plural(now.conns, RU_CONNS), to: '/infra/nodes' })
   }

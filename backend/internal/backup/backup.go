@@ -1,6 +1,7 @@
-// Package backup saves rule sets (with manual edits) and the file storage
-// into zip archives in a folder next to docker-compose.yml, removes old
-// automatic ones, and restores the panel from any archive in that folder.
+// Package backup saves rule sets (with manual edits), the file storage and,
+// under a password, the servers into zip archives in a folder next to
+// docker-compose.yml, removes old automatic ones, and restores the panel
+// from any archive in that folder.
 package backup
 
 import (
@@ -24,6 +25,7 @@ import (
 
 	"mrsmith/internal/apperr"
 	"mrsmith/internal/rulesets"
+	"mrsmith/internal/secret"
 	"mrsmith/internal/storage"
 	"mrsmith/internal/store"
 )
@@ -40,6 +42,8 @@ type Options struct {
 	Version   string
 	// TelegramMax is the largest archive sent to Telegram.
 	TelegramMax int64
+	// Box opens the secrets of nodes and certificates; nil leaves them out.
+	Box *secret.Box
 }
 
 // Settings are what the admin picks in the panel.
@@ -71,6 +75,8 @@ type meta struct {
 	// Auto lists automatic archives made here, oldest first. Only these are
 	// removed when there are too many.
 	Auto []string `json:"auto,omitempty"`
+	// Lock is the password of the servers' part; nil: they are left out.
+	Lock *lock `json:"lock,omitempty"`
 }
 
 // Job is a running or finished operation on archives.
@@ -92,7 +98,9 @@ type File struct {
 	Auto     bool      `json:"auto"`    // made by the schedule here; old ones are removed
 	Foreign  bool      `json:"foreign"` // made by another panel
 	Manifest *Manifest `json:"manifest,omitempty"`
-	Error    string    `json:"error,omitempty"`
+	// Opens: the panel has the password of the servers' part.
+	Opens bool   `json:"opens,omitempty"`
+	Error string `json:"error,omitempty"`
 }
 
 type Status struct {
@@ -107,6 +115,9 @@ type Status struct {
 	Job        *Job      `json:"job"`
 	Last       *Job      `json:"last"`
 	Files      []File    `json:"files"`
+	// Locked is when the password was set: nodes and certificates go into
+	// archives since then.
+	Locked time.Time `json:"locked,omitzero"`
 }
 
 type Service struct {
@@ -127,11 +138,16 @@ type Service struct {
 	wg     sync.WaitGroup // rebuilds after a restore
 
 	onRestored func()
+	onServers  func()
 }
 
 // OnRestored registers fn to run after a restore swapped the data. Call it
 // before Run.
 func (s *Service) OnRestored(fn func()) { s.onRestored = fn }
+
+// OnServers registers fn to run after a restore swapped nodes, certificates
+// and settings. Call it before Run.
+func (s *Service) OnServers(fn func()) { s.onServers = fn }
 
 // New prepares the service. tg may be nil. ctx bounds background work.
 func New(ctx context.Context, opt Options, db *store.DB, rs *rulesets.Manager, st *storage.Service, tg Telegram, log *slog.Logger) *Service {
@@ -289,6 +305,9 @@ func (s *Service) Status() Status {
 	} else {
 		st.Ready = true
 	}
+	if m.Lock != nil {
+		st.Locked = m.Lock.SetAt
+	}
 	if m.EveryHours > 0 {
 		st.NextAutoAt = nextAuto(m, s.now())
 	}
@@ -347,6 +366,7 @@ func (s *Service) files(m meta) []File {
 		} else {
 			f.Manifest = man
 			f.Foreign = man.Server != m.Server
+			f.Opens = m.Lock.knows(man.Locked)
 		}
 		out = append(out, f)
 	}
@@ -454,8 +474,16 @@ func (s *Service) runCreate(j *Job, kind, linkBase string) error {
 	return nil
 }
 
-// Restore starts replacing the panel's data with an archive.
-func (s *Service) Restore(name, linkBase string) error {
+// Servers asks a restore for the locked part too.
+type Servers struct {
+	Want bool
+	// Password is not needed when the panel has it, see File.Opens.
+	Password string
+}
+
+// Restore starts replacing the panel's data with an archive. A wrong
+// password is an error at once.
+func (s *Service) Restore(name, linkBase string, servers Servers) error {
 	p, err := s.path(name)
 	if err != nil {
 		return err
@@ -467,8 +495,13 @@ func (s *Service) Restore(name, linkBase string) error {
 	if man.Format > formatVersion {
 		return apperr.Bad("бэкап сделан более новой версией панели (%s) — обновите панель и попробуйте снова", man.Version)
 	}
+	if servers.Want {
+		if err := s.tryPassword(p, servers.Password); err != nil {
+			return err
+		}
+	}
 	return s.start(&Job{Op: "restore", Name: name}, func(j *Job) error {
-		res, err := s.restore(s.bg, name, linkBase)
+		res, err := s.restore(s.bg, name, linkBase, servers)
 		j.Restore = res
 		return err
 	})

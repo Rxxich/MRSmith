@@ -935,3 +935,62 @@ func TestSystemJobs(t *testing.T) {
 		t.Fatalf("agent got: %s", b)
 	}
 }
+
+// A client that knocks from an address of a block list: seen in
+// «Внимание», let through with one request.
+func TestClientInBlockList(t *testing.T) {
+	e := newEnv(t, "/")
+	e.login("/")
+	a, b := e.enrollNode("de-1"), e.enrollNode("nl-1")
+	now := time.Now().UTC()
+	e.agentDo(nodeproto.PathSync, a.Token, nodeproto.SyncRequest{Xray: []nodeproto.XrayWindow{{From: now.Add(-time.Hour).Truncate(5 * time.Minute),
+		Conns: []nodeproto.XrayConn{{User: "101", IP: "1.2.3.4", N: 3}}}}})
+	report := func(st *nodeproto.GuardStatus) {
+		t.Helper()
+		in := nodeproto.Info{Hostname: "nl-1", Mode: nodeproto.ModeManage, Guard: st}
+		if r, raw := e.agentDo(nodeproto.PathSync, b.Token, nodeproto.SyncRequest{Info: in, Guard: &nodeproto.GuardReport{Full: true, Entries: []nodeproto.GuardEntry{
+			{Kind: "gov", IP: "1.2.3.4", First: now.Add(-time.Minute), Until: now.Add(24 * time.Hour)},
+			{Kind: "gov", IP: "6.6.6.6", First: now.Add(-time.Minute), Until: now.Add(24 * time.Hour)}}}}); r.StatusCode != 200 {
+			t.Fatalf("sync: %s", raw)
+		}
+	}
+	look := func() string {
+		_, raw := e.do("GET", "/api/attention", nil, nil)
+		return string(raw)
+	}
+	report(&nodeproto.GuardStatus{Table: "t", Lists: []string{"skipa"}, Managed: true})
+	if s := look(); strings.Contains(s, "clientlist") {
+		t.Fatalf("the list is off by now: %s", s)
+	}
+	report(&nodeproto.GuardStatus{Table: "t", Lists: []string{"gov", "skipa"}, Managed: true})
+	if s := look(); strings.Count(s, `"kind":"clientlist"`) != 1 || !strings.Contains(s, `"ip":"1.2.3.4","user":"101"`) || !strings.Contains(s, `"nodes":["nl-1"],"key":true}`) || strings.Contains(s, "6.6.6.6") {
+		t.Fatalf("attention: %s", s)
+	}
+	if _, raw := e.do("GET", "/api/security/lists?clients=1", nil, nil); !strings.Contains(string(raw), `"total":1,"clients":1`) || strings.Contains(string(raw), "6.6.6.6") {
+		t.Fatalf("lists: %s", raw)
+	}
+	for _, bad := range []any{map[string]any{}, map[string]any{"ips": []string{"nope"}}} {
+		if r, _ := e.do("POST", "/api/guard/pass", bad, nil); r.StatusCode != 400 {
+			t.Fatalf("%v = %d", bad, r.StatusCode)
+		}
+	}
+	for range 2 {
+		if r, raw := e.do("POST", "/api/guard/pass", map[string]any{"ips": []string{"1.2.3.4"}}, nil); r.StatusCode != 204 {
+			t.Fatalf("pass: %s", raw)
+		}
+	}
+	if _, raw := e.do("GET", "/api/guard", nil, nil); !strings.Contains(string(raw), `"exclude":["1.2.3.4"]`) {
+		t.Fatalf("settings: %s", raw)
+	}
+	if s := look(); strings.Contains(s, "clientlist") {
+		t.Fatalf("let through: %s", s)
+	}
+	if _, raw := e.do("GET", "/api/security/lists?clients=1", nil, nil); !strings.Contains(string(raw), `"passed":true`) {
+		t.Fatalf("lists after: %s", raw)
+	}
+	// lists the panel did not make know nothing of its exceptions
+	report(&nodeproto.GuardStatus{Table: "t", Lists: []string{"gov"}})
+	if s := look(); !strings.Contains(s, `"foreign":true`) {
+		t.Fatalf("foreign: %s", s)
+	}
+}

@@ -3,9 +3,9 @@ package nodes
 import (
 	"bytes"
 	"encoding/binary"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"time"
 
 	bolt "go.etcd.io/bbolt"
@@ -48,7 +48,7 @@ var tiers = [...]tier{
 	{'h', time.Hour, 30 * 24 * time.Hour, LongKeep},
 }
 
-// LongKeep is how far back the hours go: about 7 MB a year for a node.
+// LongKeep is how far back the hours go: about 3 MB a year for a node.
 const LongKeep = 3 * 366 * 24 * time.Hour
 
 // rawTier are the samples as they come.
@@ -215,9 +215,20 @@ func (s *Service) OpenHistory(path string) error {
 	if err != nil {
 		return err
 	}
+	if needsRewrite(db) {
+		if db, err = s.rewrite(db, path); err != nil {
+			return err
+		}
+	}
 	if err := db.Update(func(tx *bolt.Tx) error {
-		_, err := tx.CreateBucketIfNotExists(histBucket)
-		return err
+		b, err := tx.CreateBucketIfNotExists(histBucket)
+		if err != nil {
+			return err
+		}
+		if k, _ := b.Cursor().First(); k == nil {
+			return markFormat(tx) // a new file
+		}
+		return nil
 	}); err != nil {
 		db.Close()
 		return err
@@ -241,7 +252,7 @@ func (s *Service) OpenHistory(path string) error {
 					end := histKey(node, t.key+1, time.Unix(0, 0))
 					for k, v := c.Seek(histKey(node, t.key, now.Add(-t.keep))); k != nil && bytes.Compare(k, end) < 0; k, v = c.Next() {
 						var m nodeproto.Metrics
-						if json.Unmarshal(v, &m) != nil {
+						if unpackPoint(v, &m) != nil {
 							continue
 						}
 						l.load(t.key, m)
@@ -263,6 +274,31 @@ func (s *Service) OpenHistory(path string) error {
 		}
 		return nil
 	})
+}
+
+// rewrite puts the file in order and opens it again.
+func (s *Service) rewrite(db *bolt.DB, path string) (*bolt.DB, error) {
+	size := func() int64 {
+		if info, err := os.Stat(path); err == nil {
+			return info.Size() >> 20
+		}
+		return 0
+	}
+	was, start := size(), time.Now()
+	if err := db.Close(); err != nil {
+		return nil, err
+	}
+	known := func(node string) bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.live[node] != nil
+	}
+	if err := rewriteHistory(path, s.now(), known); err != nil {
+		s.log.Warn("история графиков не сжата, остаётся прежний файл", "err", err)
+	} else {
+		s.log.Info("история графиков сжата", "wasMB", was, "nowMB", size(), "took", time.Since(start).Round(time.Millisecond))
+	}
+	return bolt.Open(path, 0o600, &bolt.Options{Timeout: 3 * time.Second})
 }
 
 // load puts back a point read from the file.
@@ -311,8 +347,9 @@ func (s *Service) write(node string, pts []point, now time.Time) {
 	}
 	err := s.hist.Update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(histBucket)
+		b.FillPercent = histFill
 		for _, p := range pts {
-			raw, err := json.Marshal(p.m)
+			raw, err := packPoint(p.m)
 			if err != nil {
 				return err
 			}
@@ -362,7 +399,7 @@ func (s *Service) Window(id string, from, to time.Time) ([]nodeproto.Metrics, in
 	if !from.Before(to) {
 		return nil, 0, apperr.Bad("неверный отрезок времени")
 	}
-	out, step, err := s.window(id, from, to, now, windowTier(from, to, now))
+	out, step, err := s.window(id, from, to, now, windowTier(from, to, now), unpackPoint)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -371,7 +408,7 @@ func (s *Service) Window(id string, from, to time.Time) ([]nodeproto.Metrics, in
 }
 
 // window reads one level of a node's points.
-func (s *Service) window(id string, from, to, now time.Time, t tier) ([]nodeproto.Metrics, time.Duration, error) {
+func (s *Service) window(id string, from, to, now time.Time, t tier, unpack func([]byte, *nodeproto.Metrics) error) ([]nodeproto.Metrics, time.Duration, error) {
 	// A point stands at the start of its period: the one that began just
 	// before the stretch belongs to it too.
 	lo := from.Add(-t.step)
@@ -400,7 +437,7 @@ func (s *Service) window(id string, from, to, now time.Time, t tier) ([]nodeprot
 			end := histKey(id, t.key, to)
 			for k, v := c.Seek(histKey(id, t.key, lo)); k != nil && bytes.Compare(k, end) <= 0; k, v = c.Next() {
 				var m nodeproto.Metrics
-				if json.Unmarshal(v, &m) == nil {
+				if unpack(v, &m) == nil {
 					out = append(out, m)
 				}
 			}

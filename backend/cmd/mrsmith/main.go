@@ -142,6 +142,9 @@ func serve() error {
 	if cfg.Telegram.Enabled() {
 		tg = notify.NewTelegram(cfg.Telegram.Token, cfg.Telegram.Chats, cfg.Telegram.Proxy, log)
 		mgr.OnChange(func(rs *rulesets.Ruleset, ev *rulesets.Event) {
+			if !prefs.Load(db).Tells(prefs.TellChanges) {
+				return
+			}
 			files := make([]string, 0, len(rs.Formats))
 			for _, f := range rs.Formats {
 				if o, ok := rs.State.Outputs[f]; ok && o.Error == "" {
@@ -158,7 +161,7 @@ func serve() error {
 			}))
 		})
 		mgr.OnFailure(func(rs *rulesets.Ruleset, recovered bool) {
-			if !prefs.Load(db).NotifyErrors {
+			if !prefs.Load(db).Tells(prefs.TellErrors) {
 				return
 			}
 			if recovered {
@@ -183,7 +186,11 @@ func serve() error {
 	if tg != nil {
 		tgFiles = tg
 	}
-	bk := backup.New(ctx, backup.Options{Dir: cfg.BackupDir, PublicURL: cfg.PublicURL, Version: version.Version, TelegramMax: notify.MaxFile},
+	box, err := secret.Open(cfg.DataDir)
+	if err != nil {
+		return err
+	}
+	bk := backup.New(ctx, backup.Options{Dir: cfg.BackupDir, PublicURL: cfg.PublicURL, Version: version.Version, TelegramMax: notify.MaxFile, Box: box},
 		db, mgr, st, tgFiles, log)
 	if st := bk.Status(); st.Ready {
 		log.Info("бэкапы сохраняются в папку", "dir", cfg.BackupDir, "files", len(st.Files))
@@ -222,10 +229,6 @@ func serve() error {
 	}
 	go ipi.Run(ctx)
 	cat := catalog.New(fetcher, cfg.GitHubToken, log)
-	box, err := secret.Open(cfg.DataDir)
-	if err != nil {
-		return err
-	}
 	nodeSvc, err := nodes.New(db, box, log)
 	if err != nil {
 		return err
@@ -245,9 +248,13 @@ func serve() error {
 		return target == "remnanode"
 	}
 	if tg != nil {
-		certSvc.Notify = tg.Enqueue
+		certSvc.Notify = func(html string) {
+			if prefs.Load(db).Tells(prefs.TellCert) {
+				tg.Enqueue(html)
+			}
+		}
 		nodeSvc.OnAttack = func(n nodes.AttackNotice) {
-			if prefs.Load(db).AttacksOff {
+			if !prefs.Load(db).Tells(prefs.TellAttack) {
 				return
 			}
 			a := n.Attack
@@ -285,10 +292,18 @@ func serve() error {
 		return err
 	}
 	go guardSvc.Run(ctx)
+	bk.OnServers(func() {
+		if err := nodeSvc.Reload(); err != nil {
+			log.Warn("ноды после восстановления не прочитаны", "err", err)
+		}
+		certSvc.Wake()
+		go guardSvc.UpdateDue(ctx, true) // the lists themselves are not in the archive
+	})
 	if err := nodeSvc.OpenHistory(filepath.Join(cfg.DataDir, "nodes-metrics.db")); err != nil {
 		log.Warn("не открыта история графиков нод: графики будут только в памяти", "err", err)
 	}
 	defer nodeSvc.CloseHistory()
+	defer nodeSvc.SaveSeen()
 
 	srv, err := server.New(server.Deps{
 		Config: cfg, DB: db, Auth: authSvc, Rulesets: mgr, Storage: st, Fetch: fetcher,
@@ -310,6 +325,7 @@ func serve() error {
 	}
 
 	go mgr.Run(ctx)
+	go srv.RunNotices(ctx)
 	go func() {
 		t := time.NewTicker(time.Hour)
 		defer t.Stop()

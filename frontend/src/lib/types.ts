@@ -300,8 +300,8 @@ export interface ProxyInfo {
 export interface Integrations {
   githubProxy: ProxyInfo | null
   telegram: { enabled: boolean; chats: number; proxy: ProxyInfo | null }
-  notifyErrors: boolean
-  notifyAttacks: boolean
+  /** Events by name: write about them or not. */
+  notices: Record<string, boolean>
 }
 
 export interface AuditCandidate {
@@ -402,6 +402,8 @@ export interface BackupManifest {
   objects: number
   bytes: number
   skipped?: number
+  /** Nodes, certificates and settings, under a password. */
+  locked?: { nodes: number; certs: number; dns: number }
 }
 
 export interface BackupFile {
@@ -413,6 +415,8 @@ export interface BackupFile {
   /** Made by another panel, e.g. brought over from the old server. */
   foreign: boolean
   manifest?: BackupManifest
+  /** The panel has the password of the locked part. */
+  opens?: boolean
   error?: string
 }
 
@@ -425,6 +429,10 @@ export interface BackupRestoreResult {
   newBase?: string
   rebased: number
   safety?: string
+  /** Nodes, certificates and settings were restored too. */
+  servers?: boolean
+  nodes?: number
+  certs?: number
 }
 
 export interface BackupJob {
@@ -456,6 +464,8 @@ export interface BackupStatus {
   job: BackupJob | null
   last: BackupJob | null
   files: BackupFile[]
+  /** Since when nodes and certificates go into archives. */
+  locked?: string
 }
 
 export type MirrorKind = 'manifest' | 'file' | 'release'
@@ -1086,6 +1096,8 @@ export interface NodeView {
   lastSeen?: string
   ip?: string
   online: boolean
+  /** The panel has just started and waits for this node. */
+  waiting?: boolean
   info: NodeInfo
   latest?: NodeMetrics
   /** The attack going on now. */
@@ -1467,11 +1479,21 @@ export interface GuardRecord {
   ended?: string
 }
 
+/** An address that hit a block list. */
+export interface ListHit extends GuardRecord {
+  /** The client that came from there lately. */
+  client?: { user: string; node: string; last: string }
+  /** An exception lets it through since. */
+  passed?: boolean
+}
+
 export interface BlockListsPage {
   report: {
     lists: { id: string; ips: number; nodes: Count[]; last: string }[]
-    items: GuardRecord[]
+    items: ListHit[]
     total: number
+    /** How many addresses of clients are among them. */
+    clients: number
   }
   /** Drops by counter: packets per second now, packets over countersSpan seconds. */
   counters: { name: string; now: number; total: number }[]

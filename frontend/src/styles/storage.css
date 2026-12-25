@@ -440,6 +440,46 @@
   padding-top: 26px;
 }
 
+.backup-lock {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: var(--field);
+}
+
+.backup-lock > svg {
+  flex: none;
+  margin-top: 1px;
+  color: var(--warn);
+}
+
+.backup-lock.is-on > svg {
+  color: var(--ok);
+}
+
+.backup-lock > div:first-of-type {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.backup-lock span {
+  max-width: 74ch;
+  color: var(--ink-2);
+  font-size: 13.5px;
+}
+
+.backup-lock-do {
+  display: flex;
+  flex: none;
+  gap: 6px;
+  align-self: center;
+}
+
 .backup-actions {
   justify-content: flex-start;
   flex-wrap: wrap;
@@ -493,6 +533,13 @@
   }
   .backup-switch {
     padding-top: 0;
+  }
+  .backup-lock {
+    flex-wrap: wrap;
+  }
+  .backup-lock-do {
+    flex-basis: 100%;
+    padding-left: 34px;
   }
   .backup-row {
     grid-template-columns: minmax(0, 1fr) auto;

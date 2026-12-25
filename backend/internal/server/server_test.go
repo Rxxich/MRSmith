@@ -92,7 +92,11 @@ func newEnv(t *testing.T, panel string) *env {
 	f := fetch.New(5*time.Second, cfg.MaxFetchBytes, true, nil, "test")
 	mgr, _ := rulesets.NewManager(db, st, f, dir, cfg.MaxFetchBytes, log)
 	bkDir := t.TempDir()
-	bk := backup.New(context.Background(), backup.Options{Dir: bkDir, Version: "test"}, db, mgr, st, nil, log)
+	box, err := secret.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bk := backup.New(context.Background(), backup.Options{Dir: bkDir, Version: "test", Box: box}, db, mgr, st, nil, log)
 	t.Cleanup(bk.Wait)
 	mctx, mstop := context.WithCancel(context.Background())
 	ms, err := mirror.New(mctx, db, st, f, "", log)
@@ -118,15 +122,16 @@ func newEnv(t *testing.T, panel string) *env {
 	t.Cleanup(ipi.Close)
 	ui := fstest.MapFS{"index.html": {Data: []byte(`<html><head><base href="/"></head></html>`)}, "assets/app.js": {Data: []byte("x")}}
 	cfg.AgentDir = dir + "/agent"
-	box, err := secret.Open(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
 	ns, err := nodes.New(db, box, log)
 	if err != nil {
 		t.Fatal(err)
 	}
 	cs := certs.New(db, box, log, certs.Options{Obtain: fakeObtain})
+	bk.OnServers(func() {
+		if err := ns.Reload(); err != nil {
+			t.Error(err)
+		}
+	})
 	tm, err := telemetry.Open(dir+"/telemetry.db", 7)
 	if err != nil {
 		t.Fatal(err)

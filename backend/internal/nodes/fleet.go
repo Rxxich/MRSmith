@@ -2,7 +2,9 @@ package nodes
 
 import (
 	"math"
+	"runtime"
 	"slices"
+	"sync"
 	"time"
 
 	"mrsmith/internal/apperr"
@@ -82,7 +84,7 @@ func (s *Service) stretch(id string, from, to, now time.Time) ([]nodeproto.Metri
 		}
 		return l.history(RangeHour), t.step, nil
 	}
-	pts, step, err := s.window(id, from, to, now, t)
+	pts, step, err := s.window(id, from, to, now, t, unpackBrief)
 	return pts, step, err
 }
 
@@ -114,10 +116,29 @@ func (s *Service) Fleet(from, to time.Time, only string) (*Fleet, error) {
 		out.Points[i].At = from.Add(time.Duration(i) * step).UTC()
 		out.Points[i].Open = from.Add(time.Duration(i+1) * step).After(now)
 	}
+	type read struct {
+		pts  []nodeproto.Metrics
+		each time.Duration
+		err  error
+	}
+	reads := make([]read, len(list))
+	var wg sync.WaitGroup
+	turn := make(chan struct{}, min(runtime.GOMAXPROCS(0), 8))
+	for i, node := range list {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			turn <- struct{}{}
+			defer func() { <-turn }()
+			r := &reads[i]
+			r.pts, r.each, r.err = s.stretch(node.ID, from, to, now)
+		}()
+	}
+	wg.Wait()
 	ids := make([]string, 0, len(list))
-	for _, node := range list {
+	for at, node := range list {
 		ids = append(ids, node.ID)
-		pts, each, err := s.stretch(node.ID, from, to, now)
+		pts, each, err := reads[at].pts, reads[at].each, reads[at].err
 		if err != nil {
 			return nil, err
 		}

@@ -4,7 +4,7 @@ import { IconArrowDown, IconArrowUp, IconChevronDown, IconCircleCheck, IconPlus,
 import { api, errorText } from '../lib/api'
 import { type AttentionItem, attention, nodeList } from '../lib/attention'
 import { norm } from '../lib/find'
-import { fmtBits, fmtBytes, fmtCompact, relTime } from '../lib/format'
+import { count, fmtBits, fmtBytes, fmtCompact, relTime } from '../lib/format'
 import { useAsync, useInterval, useNow, useTitle } from '../lib/hooks'
 import type { FleetHistory, FleetNode, NodeCode, NodeList, NodeView } from '../lib/types'
 import { type Days, PRESETS, type Period, type Preset, isPast, midnight, overText, stretch, toParts } from '../lib/period'
@@ -224,11 +224,13 @@ export function Nodes() {
 }
 
 function StateLine({ nodes }: { nodes: NodeView[] }) {
-  const off = nodes.filter((n) => !n.online)
+  const waiting = nodes.filter((n) => n.waiting).length
+  const off = nodes.filter((n) => !n.online && !n.waiting)
+  if (waiting && !off.length) return <>Панель только что запустилась, ждём ответа {count(waiting, ['ноды', 'нод', 'нод'])}</>
   if (!off.length) return <>Все {nodes.length} на связи</>
   return (
     <>
-      На связи {nodes.length - off.length} из {nodes.length}.{' '}
+      На связи {nodes.length - off.length - waiting} из {nodes.length}.{' '}
       <span className="text-bad">
         {off.length === 1 ? 'Не отвечает' : 'Не отвечают'} {off.slice(0, 3).map((n) => n.name).join(', ')}
         {off.length > 3 && ` и ещё ${off.length - 3}`}
@@ -321,12 +323,12 @@ function NodeRow({ n, on, issues = [], sum, over, onOpen }: { n: NodeView; on: b
   const m = n.online ? n.latest : undefined
   const list = issues.filter((x) => x.kind !== 'offline')
   const first = list[0] && words(list[0])
-  const state = !n.online ? `нет связи ${relTime(n.lastSeen)}` : first ? short(first.title, n.name) : 'работает'
-  const level = !n.online ? 'bad' : list[0]?.level
+  const state = n.waiting ? 'ждём ответа' : !n.online ? `нет связи ${relTime(n.lastSeen)}` : first ? short(first.title, n.name) : 'работает'
+  const level = n.waiting ? undefined : !n.online ? 'bad' : list[0]?.level
   return (
     <Link to={`/infra/nodes/${n.id}`} className="srv-row" role="row" aria-current={on || undefined} onClick={onOpen}>
       <span className="srv-name" role="cell">
-        <span className={`dot ${!n.online ? 'dot-error' : level === 'bad' ? 'dot-error' : level === 'warn' ? 'dot-warn' : 'dot-ok'}`} aria-hidden />
+        <span className={`dot ${n.waiting ? 'dot-off' : !n.online ? 'dot-error' : level === 'bad' ? 'dot-error' : level === 'warn' ? 'dot-warn' : 'dot-ok'}`} aria-hidden />
         <span className="truncate">
           <b className="truncate line">{n.name}</b>
           <small className="truncate line">

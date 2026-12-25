@@ -1,9 +1,11 @@
 package telemetry
 
 import (
+	"cmp"
 	"encoding/json"
 	"net/netip"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -252,6 +254,17 @@ type ListQuery struct {
 	Text   string
 	Limit  int
 	Offset int
+	// OnlyClients keeps the addresses clients came from.
+	OnlyClients bool
+}
+
+// ListHit is an address that hit a block list.
+type ListHit struct {
+	GuardRecord
+	// Client is set when a client of ours came from there lately.
+	Client *ClientHit `json:"client,omitempty"`
+	// Passed: the owner has let it through since (the server knows).
+	Passed bool `json:"passed,omitempty"`
 }
 
 // ListRow sums up one block list.
@@ -263,9 +276,11 @@ type ListRow struct {
 }
 
 type ListReport struct {
-	Lists []ListRow     `json:"lists"`
-	Items []GuardRecord `json:"items"`
-	Total int           `json:"total"`
+	Lists []ListRow `json:"lists"`
+	Items []ListHit `json:"items"`
+	Total int       `json:"total"`
+	// Clients counts the addresses of clients among them.
+	Clients int `json:"clients"`
 }
 
 // BlockListHits sums up who hit the block lists (bans are left out: they
@@ -277,7 +292,9 @@ func (s *Store) BlockListHits(q ListQuery) (*ListReport, error) {
 	text := strings.ToLower(strings.TrimSpace(q.Text))
 	rows := map[string]*ListRow{}
 	nodes := map[string]map[string]int{}
-	rep := &ListReport{Lists: []ListRow{}, Items: []GuardRecord{}}
+	rep := &ListReport{Lists: []ListRow{}, Items: []ListHit{}}
+	var all []GuardRecord
+	ips := map[string]bool{}
 	err := s.EachGuard(q.Node, func(r GuardRecord) {
 		if r.Kind == nodeproto.GuardBan || r.LastHit().Before(q.Since) {
 			return
@@ -296,12 +313,29 @@ func (s *Store) BlockListHits(q ListQuery) (*ListReport, error) {
 		if (q.Kind != "" && r.Kind != q.Kind) || (text != "" && !strings.Contains(r.IP, text)) {
 			return
 		}
-		rep.Total++
-		rep.Items = append(rep.Items, r)
+		all = append(all, r)
+		ips[r.IP] = true
 	})
 	if err != nil {
 		return nil, err
 	}
+	now := s.now()
+	hits, err := s.clientsAt(ips, now.Add(-clientDays*24*time.Hour), now)
+	if err != nil {
+		return nil, err
+	}
+	mine := map[string]bool{}
+	for _, r := range all {
+		x := ListHit{GuardRecord: r}
+		if h, ok := hits[r.IP]; ok {
+			x.Client = &h
+			mine[r.IP] = true
+		} else if q.OnlyClients {
+			continue
+		}
+		rep.Items = append(rep.Items, x)
+	}
+	rep.Total, rep.Clients = len(rep.Items), len(mine)
 	for id, row := range rows {
 		row.Nodes = counts(nodes[id])
 		rep.Lists = append(rep.Lists, *row)
@@ -312,7 +346,16 @@ func (s *Store) BlockListHits(q ListQuery) (*ListReport, error) {
 		}
 		return rep.Lists[i].ID < rep.Lists[j].ID
 	})
-	sort.Slice(rep.Items, func(i, j int) bool { return rep.Items[i].LastHit().After(rep.Items[j].LastHit()) })
+	// Clients lead. The rest of the order keeps rows of one time in place.
+	first := func(h ListHit) int {
+		if h.Client != nil {
+			return 0
+		}
+		return 1
+	}
+	slices.SortFunc(rep.Items, func(a, b ListHit) int {
+		return cmp.Or(first(a)-first(b), b.LastHit().Compare(a.LastHit()), cmp.Compare(a.Node, b.Node), cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.IP, b.IP))
+	})
 	rep.Items = window(rep.Items, q.Offset, q.Limit)
 	return rep, nil
 }

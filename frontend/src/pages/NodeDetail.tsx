@@ -480,9 +480,9 @@ function InfoBar({ node: n, outdated, onAgent }: { node: NodeView; outdated: boo
   if (n.info.diskTotal) items.push({ icon: <IconDatabase size={15} />, text: fmtBytes(n.info.diskTotal), title: 'диск /' })
   return (
     <div className="node-info">
-      <span className={n.online ? 'node-live node-live-on' : 'node-live'} title={n.online ? 'агент на связи' : 'агент не выходит на связь'}>
+      <span className={n.online ? 'node-live node-live-on' : 'node-live'} title={n.online ? 'агент на связи' : n.waiting ? 'панель только что запустилась' : 'агент не выходит на связь'}>
         <i aria-hidden />
-        {n.online ? 'на связи' : `нет связи ${relTime(n.lastSeen)}`}
+        {n.online ? 'на связи' : n.waiting ? 'ждём ответа' : `нет связи ${relTime(n.lastSeen)}`}
       </span>
       {items.map((it) => (
         <span key={it.title} title={it.title}>

@@ -69,17 +69,20 @@ type Node struct {
 
 // View is what the admin UI gets.
 type View struct {
-	ID        string             `json:"id"`
-	Name      string             `json:"name"`
-	CreatedAt time.Time          `json:"createdAt"`
-	LastSeen  time.Time          `json:"lastSeen,omitzero"`
-	IP        string             `json:"ip,omitempty"`
-	Online    bool               `json:"online"`
-	Info      nodeproto.Info     `json:"info"`
-	Latest    *nodeproto.Metrics `json:"latest,omitempty"`
-	Protect   bool               `json:"protect,omitempty"`
-	Domain    string             `json:"domain,omitempty"`
-	DomainIP  string             `json:"domainIp,omitempty"`
+	ID        string    `json:"id"`
+	Name      string    `json:"name"`
+	CreatedAt time.Time `json:"createdAt"`
+	LastSeen  time.Time `json:"lastSeen,omitzero"`
+	IP        string    `json:"ip,omitempty"`
+	Online    bool      `json:"online"`
+	// Waiting: the panel has just started and this node, there before that,
+	// has not come yet. It is neither online nor lost.
+	Waiting  bool               `json:"waiting,omitempty"`
+	Info     nodeproto.Info     `json:"info"`
+	Latest   *nodeproto.Metrics `json:"latest,omitempty"`
+	Protect  bool               `json:"protect,omitempty"`
+	Domain   string             `json:"domain,omitempty"`
+	DomainIP string             `json:"domainIp,omitempty"`
 	// Spark is the last hour in short, for the list of nodes.
 	Spark *Spark `json:"spark,omitempty"`
 	// Attack is the one going on now.
@@ -101,6 +104,7 @@ type enrollCode struct {
 // live is what the panel remembers between syncs.
 type live struct {
 	lastSeen  time.Time
+	heard     bool // a sync came since the panel started
 	ip        string
 	saved     time.Time // LastSeen written to disk
 	recent    []nodeproto.Metrics
@@ -119,6 +123,9 @@ type Service struct {
 	box  *secret.Box
 	log  *slog.Logger
 	now  func() time.Time
+	// started is when the panel began to listen, before the newest contact
+	// it remembers from its previous life.
+	started, before time.Time
 
 	mu     sync.Mutex
 	byHash map[string]string // token hash → node ID
@@ -131,12 +138,43 @@ type Service struct {
 
 func New(db *store.DB, box *secret.Box, log *slog.Logger) (*Service, error) {
 	s := &Service{db: db, box: box, log: log, now: time.Now, byHash: map[string]string{}, live: map[string]*live{}, unban: map[string]map[string]time.Time{}}
-	list, err := store.List[Node](db, store.Nodes, "")
-	if err != nil {
+	if err := s.Reload(); err != nil {
 		return nil, err
 	}
+	return s, nil
+}
+
+// Reload reads the nodes again: at the start and after a restore. What is
+// known of a node that stays is kept.
+func (s *Service) Reload() error {
+	list, err := store.List[Node](s.db, store.Nodes, "")
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.started, s.before = s.now(), time.Time{}
+	stay := make(map[string]bool, len(list))
 	for _, n := range list {
+		stay[n.ID] = true
+	}
+	for id := range s.live {
+		if !stay[id] {
+			if l := s.linkOf(id); l != nil {
+				l.wake()
+			}
+			delete(s.live, id)
+		}
+	}
+	clear(s.byHash)
+	for _, n := range list {
+		if n.LastSeen.After(s.before) {
+			s.before = n.LastSeen
+		}
 		s.byHash[n.TokenHash] = n.ID
+		if s.live[n.ID] != nil {
+			continue
+		}
 		l := &live{lastSeen: n.LastSeen, ip: n.LastIP, saved: n.LastSeen}
 		s.resumeAttack(n.ID, l)
 		if crowdsecDown(n.Info.CrowdSec) {
@@ -144,7 +182,7 @@ func New(db *store.DB, box *secret.Box, log *slog.Logger) (*Service, error) {
 		}
 		s.live[n.ID] = l
 	}
-	return s, nil
+	return nil
 }
 
 func hashSecret(v string) string {
@@ -225,7 +263,7 @@ func (s *Service) Enroll(code string, info nodeproto.Info, ip string) (*nodeprot
 	}
 	s.mu.Lock()
 	s.byHash[n.TokenHash] = n.ID
-	s.live[n.ID] = &live{lastSeen: now, ip: ip, saved: now}
+	s.live[n.ID] = &live{lastSeen: now, heard: true, ip: ip, saved: now}
 	s.mu.Unlock()
 	s.log.Info("node enrolled", "node", n.ID, "name", n.Name, "ip", ip)
 	return &nodeproto.EnrollResponse{NodeID: n.ID, Token: token}, nil
@@ -490,7 +528,7 @@ func (s *Service) Sync(id string, req nodeproto.SyncRequest, ip string) (*nodepr
 		s.mu.Unlock()
 		return nil, ErrBadToken
 	}
-	l.lastSeen, l.ip = now, ip
+	l.lastSeen, l.heard, l.ip = now, true, ip
 	l.crowdsec(info.CrowdSec, csBusy, now)
 	var pts []point
 	sort.Slice(req.Samples, func(i, j int) bool { return req.Samples[i].At.Before(req.Samples[j].At) })
@@ -677,8 +715,11 @@ func Average(ms []nodeproto.Metrics) nodeproto.Metrics {
 
 func (s *Service) view(n Node) View {
 	v := View{ID: n.ID, Name: n.Name, CreatedAt: n.CreatedAt, LastSeen: n.LastSeen, IP: n.LastIP, Info: n.Info, Protect: n.Protect, Domain: n.Domain, DomainIP: n.DomainIP}
+	heard, now := false, s.now()
 	s.mu.Lock()
+	settling, before := s.settlingIn(now), s.before
 	if l := s.live[n.ID]; l != nil {
+		heard = l.heard
 		v.LastSeen, v.IP = l.lastSeen.UTC(), l.ip
 		if len(l.recent) > 0 {
 			m := l.recent[len(l.recent)-1]
@@ -688,8 +729,34 @@ func (s *Service) view(n Node) View {
 		v.Info.CrowdSec = l.settling(v.Info.CrowdSec, s.now())
 	}
 	s.mu.Unlock()
-	v.Online = !v.LastSeen.IsZero() && s.now().Sub(v.LastSeen) < offlineAfter
+	v.Online = !v.LastSeen.IsZero() && now.Sub(v.LastSeen) < offlineAfter
+	v.Waiting = !v.Online && !heard && settling && before.Sub(v.LastSeen) < persistEvery+offlineAfter
 	return v
+}
+
+// settlingIn: agents come every half a minute, so right after a start the
+// panel does not know yet who is there. Call with s.mu held.
+func (s *Service) settlingIn(now time.Time) bool {
+	d := now.Sub(s.started)
+	return d >= 0 && d < offlineAfter
+}
+
+// SaveSeen writes down when each node was last heard, before the panel
+// stops: between syncs that is kept in memory.
+func (s *Service) SaveSeen() {
+	s.mu.Lock()
+	seen := map[string]time.Time{}
+	for id, l := range s.live {
+		if l.heard && l.lastSeen.After(l.saved) {
+			seen[id], l.saved = l.lastSeen, l.lastSeen
+		}
+	}
+	s.mu.Unlock()
+	for id, at := range seen {
+		if _, err := store.Modify(s.db, store.Nodes, id, func(n *Node) error { n.LastSeen = at.UTC(); return nil }); err != nil {
+			s.log.Warn("время связи с нодой не записано", "node", id, "err", err)
+		}
+	}
 }
 
 func (s *Service) List() ([]View, error) {

@@ -1,6 +1,7 @@
 package telemetry
 
 import (
+	"bytes"
 	"encoding/json"
 	"strings"
 	"time"
@@ -103,11 +104,22 @@ type ClientHit struct {
 	Last time.Time `json:"last"`
 }
 
+// askEach: more addresses than this are looked for by going over the clients
+// instead. Block lists stop tens of thousands of addresses a day.
+const askEach = 500
+
 // clientsAt finds which of the addresses Xray clients came from.
 func (s *Store) clientsAt(ips map[string]bool, from, to time.Time) (map[string]ClientHit, error) {
 	out := map[string]ClientHit{}
 	if len(ips) == 0 {
 		return out, nil
+	}
+	take := func(node, ip string, raw []byte) {
+		var r HistRow
+		if raw == nil || json.Unmarshal(raw, &r) != nil || r.Last.Before(from) || !r.Last.After(out[ip].Last) {
+			return
+		}
+		out[ip] = ClientHit{User: r.Label, Node: node, Last: r.Last}
 	}
 	err := s.db.View(func(tx *bolt.Tx) error {
 		root := tx.Bucket(bHistory)
@@ -119,13 +131,17 @@ func (s *Store) clientsAt(ips map[string]bool, from, to time.Time) (map[string]C
 			c := b.Cursor()
 			for k, _ := c.First(); k != nil; {
 				node, _, _ := strings.Cut(string(k), "|")
-				for ip := range ips {
-					var r HistRow
-					raw := b.Get(histKey(node, HistClient, ip))
-					if raw == nil || json.Unmarshal(raw, &r) != nil || r.Last.Before(from) || !r.Last.After(out[ip].Last) {
-						continue
+				if len(ips) <= askEach {
+					for ip := range ips {
+						take(node, ip, b.Get(histKey(node, HistClient, ip)))
 					}
-					out[ip] = ClientHit{User: r.Label, Node: node, Last: r.Last}
+				} else {
+					p := histKey(node, HistClient, "")
+					for k, v := c.Seek(p); bytes.HasPrefix(k, p); k, v = c.Next() {
+						if ip := k[len(p):]; ips[string(ip)] {
+							take(node, string(ip), v)
+						}
+					}
 				}
 				k, _ = c.Seek([]byte(node + "}")) // the byte after "|": the next node
 			}

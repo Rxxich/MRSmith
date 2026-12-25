@@ -523,9 +523,10 @@ function ListsTab({ nodes, nodeName }: TabProps) {
   const node = params.get('node') || ''
   const range = params.get('range') || 'day'
   const listId = params.get('list') || ''
+  const clients = params.get('clients') === '1'
   const [text, setText] = useState('')
   const q = useDebounced(text.trim(), 300)
-  const filter = new URLSearchParams({ range, ...(node ? { node } : {}), ...(listId ? { list: listId } : {}), ...(q ? { q } : {}) }).toString()
+  const filter = new URLSearchParams({ range, ...(node ? { node } : {}), ...(listId ? { list: listId } : {}), ...(clients ? { clients: '1' } : {}), ...(q ? { q } : {}) }).toString()
   const at = usePages('lists', filter)
   const qs = `${filter}&page=${at.page}&size=${at.size}`
   const page = useAsync(() => api.get<BlockListsPage>(`security/lists?${qs}`), [qs])
@@ -543,6 +544,17 @@ function ListsTab({ nodes, nodeName }: TabProps) {
       <div className="xray-filters">
         <NodeSelect nodes={nodes} />
         <Segmented label="Период" value={range} onChange={(v) => set('range', v === 'day' ? '' : v)} options={[...RANGES]} />
+        <button
+          type="button"
+          className="btn btn-secondary client-toggle"
+          aria-pressed={clients}
+          onClick={() => set('clients', clients ? '' : '1')}
+          title="Показать только адреса, с которых подключались ваши клиенты"
+        >
+          <IconUserExclamation size={16} aria-hidden />
+          Адреса клиентов
+          {!!d?.report.clients && <span className="tab-count">{fmtNum(d.report.clients)}</span>}
+        </button>
         <SearchBox value={text} onChange={setText} placeholder="IP" />
       </div>
       <NodeStates
@@ -617,8 +629,10 @@ function ListsTab({ nodes, nodeName }: TabProps) {
 
           {d.report.total === 0 ? (
             <section className="panel">
-              <Empty icon={<IconListCheck size={30} />} title="Попаданий не было">
-                Здесь появятся адреса, которые стучались на ноды из блок-листов: госсети, СКИПА, сканеры, Spamhaus. Ноды помнят их сутки.
+              <Empty icon={<IconListCheck size={30} />} title={clients ? 'Адресов клиентов среди попаданий нет' : 'Попаданий не было'}>
+                {clients
+                  ? 'Панель сверяет попадания с логами Xray за 7 дней: если клиент подключался с такого адреса, он появится здесь и во «Внимании».'
+                  : 'Здесь появятся адреса, которые стучались на ноды из блок-листов: госсети, СКИПА, сканеры, Spamhaus. Ноды помнят их сутки.'}
               </Empty>
             </section>
           ) : (
@@ -632,13 +646,25 @@ function ListsTab({ nodes, nodeName }: TabProps) {
                   <span role="columnheader">Нода помнит до</span>
                 </div>
                 {d.report.items.map((h) => (
-                  <div key={`${h.node}-${h.kind}-${h.ip}`} className="xray-tr cs-tr" role="row">
+                  <div key={`${h.node}-${h.kind}-${h.ip}`} className={`xray-tr cs-tr${h.client && !h.passed ? ' is-client' : ''}`} role="row">
                     <span role="cell" className="sec-addr">
-                      <span className="mono truncate line">{h.ip}</span>
+                      <span className="cl-id">
+                        <span className="mono truncate">{h.ip}</span>
+                        {h.client && (
+                          <Link
+                            className="client-tag"
+                            to={`/infra/xray?kind=ip&q=${encodeURIComponent(h.ip)}&tab=users`}
+                            title={`С этого адреса подключался ваш клиент, последний раз ${relTime(h.client.last)} (${nodeName(h.client.node)}). Открыть в логах Xray`}
+                          >
+                            клиент {h.client.user || 'без ID'}
+                          </Link>
+                        )}
+                      </span>
                       <OwnerLine info={info.get(h.ip)} />
                     </span>
-                    <span role="cell" className="small truncate">
-                      {listName(h.kind)}
+                    <span role="cell" className="small">
+                      <span className="truncate line">{listName(h.kind)}</span>
+                      {h.passed && <span className="muted line">теперь пропускается</span>}
                     </span>
                     <span role="cell" className="small truncate">
                       {nodeName(h.node)}

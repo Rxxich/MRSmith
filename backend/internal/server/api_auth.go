@@ -70,7 +70,10 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) error {
 		}
 		return err
 	}
-	s.log.Info("login", "ip", ip, "username", user.Username)
+	s.log.Info("login", "ip", ip, "username", user.Username, "new_ip", sess.NewIP)
+	if sess.NewIP {
+		s.tellLogin(user.Username, ip, r.UserAgent())
+	}
 	s.setCookie(w, token)
 	writeJSON(w, http.StatusOK, s.me(sess, user))
 	return nil

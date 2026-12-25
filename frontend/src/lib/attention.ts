@@ -21,6 +21,8 @@ export interface AttentionItem {
   attack?: NodeAttack
   /** Bans that hold addresses of clients. */
   bans?: AttentionBan[]
+  /** Addresses of clients the block lists stop. */
+  blocks?: AttentionBlock[]
   /** Put off until then. */
   later?: string
 }
@@ -36,6 +38,21 @@ export interface AttentionBan {
   until: string
   /** The node has been asked to let it in. */
   lifting?: boolean
+}
+
+export interface AttentionBlock {
+  ip: string
+  user: string
+  /** The last connection from there. */
+  last: string
+  /** The last try a list stopped. */
+  hit: string
+  lists: string[]
+  nodes: string[]
+  /** One of the lists is of state networks. */
+  key?: boolean
+  /** The lists on these nodes are not the panel's. */
+  foreign?: boolean
 }
 
 export interface AttentionNews {
@@ -65,6 +82,8 @@ export interface Attention {
   now: {
     nodes: number
     online: number
+    /** Nodes a freshly started panel has not heard from yet. */
+    waiting?: number
     rx: number
     tx: number
     conns: number

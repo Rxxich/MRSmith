@@ -13,11 +13,12 @@ import (
 const key = "prefs"
 
 type Prefs struct {
-	// NotifyErrors sends a Telegram notice when a set's automatic updates
-	// keep failing after all retries, and when it works again.
-	NotifyErrors bool `json:"notifyErrors"`
-	// AttacksOff turns off the notices about attacks on nodes (on by default).
-	AttacksOff bool `json:"attacksOff,omitempty"`
+	// Notices holds the switches of the Telegram notices that were touched,
+	// see notices.go. NotifyErrors and AttacksOff are the two there were
+	// before 1.2.0, read when Notices says nothing.
+	Notices      map[string]bool `json:"notices,omitempty"`
+	NotifyErrors bool            `json:"notifyErrors"`
+	AttacksOff   bool            `json:"attacksOff,omitempty"`
 	// RuOff turns off the warning about clients going to Russian addresses;
 	// RuSeen is when the admin last said they saw it.
 	RuOff  bool      `json:"ruOff,omitempty"`

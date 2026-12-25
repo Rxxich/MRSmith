@@ -184,13 +184,24 @@ func (s *Server) handleBlockLists(w http.ResponseWriter, r *http.Request) error 
 	}
 	sp := span(r, 24*time.Hour)
 	off, n := pageOf(r)
-	rep, err := s.tm.BlockListHits(telemetry.ListQuery{Node: node, Since: time.Now().Add(-sp), Kind: kind, Text: truncate(q.Get("q"), 60), Limit: n, Offset: off})
+	rep, err := s.tm.BlockListHits(telemetry.ListQuery{Node: node, Since: time.Now().Add(-sp), Kind: kind, Text: truncate(q.Get("q"), 60), OnlyClients: q.Get("clients") == "1", Limit: n, Offset: off})
 	if err != nil {
 		return err
 	}
 	views, err := s.nodeViews(node)
 	if err != nil {
 		return err
+	}
+	if s.guard != nil {
+		managed := map[string]bool{}
+		for _, v := range views {
+			managed[v.ID] = v.Info.Guard != nil && v.Info.Guard.Managed
+		}
+		st := s.guard.Settings()
+		for i := range rep.Items {
+			h := &rep.Items[i]
+			h.Passed = h.Client != nil && managed[h.Node] && st.Passes(h.IP)
+		}
 	}
 	counters, cspan := s.guardCounters(views, sp)
 	type guardNode struct {

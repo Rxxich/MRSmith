@@ -104,6 +104,7 @@ const (
 	settingsKey = "guard-settings"
 	listsKey    = "guard-lists"
 	maxLists    = 40
+	maxExclude  = 5000
 	maxEntries  = 500_000
 )
 
@@ -206,6 +207,44 @@ func (s *Service) Save(in Settings, lists []ListInput) (Settings, error) {
 	return st, nil
 }
 
+// Pass adds addresses to those no list blocks.
+func (s *Service) Pass(ips []string) error {
+	add, err := cleanNets(ips, "исключения", 100)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st := s.Settings()
+	for _, x := range add {
+		if !slices.Contains(st.Exclude, x) {
+			st.Exclude = append(st.Exclude, x)
+		}
+	}
+	if st.Exclude, err = cleanNets(st.Exclude, "исключения", maxExclude); err != nil {
+		return err
+	}
+	return s.db.Put(store.Meta, settingsKey, st)
+}
+
+// Passes tells whether the lists let an address through: it is among the
+// exceptions or in the white list.
+func (st Settings) Passes(ip string) bool {
+	a, err := netip.ParseAddr(ip)
+	if err != nil {
+		return false
+	}
+	a = a.Unmap()
+	in := func(x string) bool {
+		if b, err := netip.ParseAddr(x); err == nil {
+			return b.Unmap() == a
+		}
+		p, err := netip.ParsePrefix(x)
+		return err == nil && p.Contains(a)
+	}
+	return slices.ContainsFunc(st.Exclude, in) || slices.ContainsFunc(st.Whitelist, in)
+}
+
 func cleanSettings(in Settings) (Settings, error) {
 	var feats []string
 	for _, f := range in.Features {
@@ -239,7 +278,7 @@ func cleanSettings(in Settings) (Settings, error) {
 	if st.Local, err = cleanNets(in.Local, "свои адреса", 20000); err != nil {
 		return Settings{}, err
 	}
-	if st.Exclude, err = cleanNets(in.Exclude, "исключения", 5000); err != nil {
+	if st.Exclude, err = cleanNets(in.Exclude, "исключения", maxExclude); err != nil {
 		return Settings{}, err
 	}
 	return st, nil

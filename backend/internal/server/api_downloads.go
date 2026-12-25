@@ -146,40 +146,27 @@ func (s *Server) handleIntegrations(w http.ResponseWriter, r *http.Request) erro
 	if s.fetch != nil {
 		gh = viewProxy(s.fetch.GitHubProxy())
 	}
-	p := prefs.Load(s.db)
-	writeJSON(w, http.StatusOK, map[string]any{"githubProxy": gh, "telegram": tg, "notifyErrors": p.NotifyErrors, "notifyAttacks": !p.AttacksOff})
+	writeJSON(w, http.StatusOK, map[string]any{"githubProxy": gh, "telegram": tg, "notices": prefs.Load(s.db).AllNotices()})
 	return nil
 }
 
-// handleTelegramErrors turns notices about failing updates on or off.
-func (s *Server) handleTelegramErrors(w http.ResponseWriter, r *http.Request) error {
+// handleTelegramNotice turns the notices about one event on or off.
+func (s *Server) handleTelegramNotice(w http.ResponseWriter, r *http.Request) error {
 	var in struct {
-		Enabled bool `json:"enabled"`
+		Kind    string `json:"kind"`
+		Enabled bool   `json:"enabled"`
 	}
 	if err := decodeJSON(w, r, &in, 1<<10); err != nil {
 		return err
 	}
-	p, err := prefs.Update(s.db, func(p *prefs.Prefs) { p.NotifyErrors = in.Enabled })
+	if !prefs.IsNotice(in.Kind) {
+		return badRequest("такого уведомления нет")
+	}
+	p, err := prefs.Update(s.db, func(p *prefs.Prefs) { p.SetNotice(in.Kind, in.Enabled) })
 	if err != nil {
 		return err
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"notifyErrors": p.NotifyErrors})
-	return nil
-}
-
-// handleTelegramAttacks turns notices about attacks on nodes on or off.
-func (s *Server) handleTelegramAttacks(w http.ResponseWriter, r *http.Request) error {
-	var in struct {
-		Enabled bool `json:"enabled"`
-	}
-	if err := decodeJSON(w, r, &in, 1<<10); err != nil {
-		return err
-	}
-	p, err := prefs.Update(s.db, func(p *prefs.Prefs) { p.AttacksOff = !in.Enabled })
-	if err != nil {
-		return err
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"notifyAttacks": !p.AttacksOff})
+	writeJSON(w, http.StatusOK, map[string]any{"notices": p.AllNotices()})
 	return nil
 }
 

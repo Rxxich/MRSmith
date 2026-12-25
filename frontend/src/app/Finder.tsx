@@ -90,7 +90,7 @@ function Find({ onClose, onSame }: { onClose: () => void; onSame: () => void }) 
     out.push({ key: '+node', group: 'Действия', icon: <IconPlus {...ICON} />, label: 'Добавить ноду', words: 'создать сервер подключить агент установить', to: '/infra/nodes?add=1' })
     out.push({ key: '+set', group: 'Действия', icon: <IconPlus {...ICON} />, label: 'Новый набор правил', words: 'создать добавить', to: '/rulesets/new' })
     for (const n of nodes || []) {
-      out.push({ key: 'n' + n.id, group: 'Ноды', icon: <IconServer2 {...ICON} />, label: n.name, note: n.online ? 'работает' : 'не работает', tone: n.online ? 'up' : 'down', words: `${n.ip || ''} ${n.info.hostname || ''} ${n.domain || ''} нода сервер`, to: `/infra/nodes/${n.id}` })
+      out.push({ key: 'n' + n.id, group: 'Ноды', icon: <IconServer2 {...ICON} />, label: n.name, note: n.online ? 'работает' : n.waiting ? 'ждём ответа' : 'не работает', tone: n.online ? 'up' : n.waiting ? undefined : 'down', words: `${n.ip || ''} ${n.info.hostname || ''} ${n.domain || ''} нода сервер`, to: `/infra/nodes/${n.id}` })
     }
     for (const s of [HOME, ...SERVERS, ...RULES, SETTINGS]) {
       const Icon = s.icon

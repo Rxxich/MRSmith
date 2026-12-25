@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"mrsmith/internal/apperr"
+	"mrsmith/internal/guard"
 	"mrsmith/internal/mirror"
 	"mrsmith/internal/nodeproto"
 	"mrsmith/internal/nodes"
@@ -49,6 +50,8 @@ type attentionItem struct {
 	Attack *nodes.Attack `json:"attack,omitempty"`
 	// Bans are clients whose addresses a node has banned.
 	Bans []attentionBan `json:"bans,omitempty"`
+	// Blocks are clients whose addresses are in the block lists.
+	Blocks []attentionBlock `json:"blocks,omitempty"`
 	// Later: put off by the admin until that time.
 	Later time.Time `json:"later,omitzero"`
 }
@@ -64,6 +67,20 @@ type attentionBan struct {
 	Until    time.Time `json:"until"`
 	// Lifting: the node has been asked to let it in.
 	Lifting bool `json:"lifting,omitempty"`
+}
+
+// attentionBlock is a client a block list keeps out.
+type attentionBlock struct {
+	IP    string    `json:"ip"`
+	User  string    `json:"user"`
+	Last  time.Time `json:"last"`  // the last connection from there
+	Hit   time.Time `json:"hit"`   // the last try a list stopped
+	Lists []string  `json:"lists"` // names
+	Nodes []string  `json:"nodes"` // names
+	// Key: one of the lists is of state networks, worth a second look.
+	Key bool `json:"key,omitempty"`
+	// Foreign: the lists there are not the panel's, nor are the exceptions.
+	Foreign bool `json:"foreign,omitempty"`
 }
 
 // attentionNews is one line of what has happened lately.
@@ -92,6 +109,7 @@ type attentionJob struct {
 type attentionNow struct {
 	Nodes    int       `json:"nodes"`
 	Online   int       `json:"online"`
+	Waiting  int       `json:"waiting,omitempty"` // the panel has just started
 	Rx       float64   `json:"rx"`
 	Tx       float64   `json:"tx"`
 	Conns    uint64    `json:"conns"`
@@ -133,15 +151,56 @@ func levelRank(l string) int {
 	return 2
 }
 
+// attentionLook is everything «Внимание» shows.
+type attentionLook struct {
+	items []attentionItem
+	jobs  []attentionJob
+	news  []attentionNews
+	now   attentionNow
+}
+
 func (s *Server) handleAttention(w http.ResponseWriter, r *http.Request) error {
 	now := time.Now().UTC()
+	l, err := s.look(now)
+	if err != nil {
+		return err
+	}
+	if userFrom(r).MustChangePassword {
+		l.items = append(l.items, s.putOff(now, []attentionItem{{ID: "password:", Kind: "password", Level: levelWarn}})...)
+	}
+	slices.SortStableFunc(l.items, func(a, b attentionItem) int {
+		return cmp.Or(cmp.Compare(levelRank(a.Level), levelRank(b.Level)), b.Since.Compare(a.Since), cmp.Compare(a.ID, b.ID))
+	})
+	slices.SortStableFunc(l.news, func(a, b attentionNews) int { return b.At.Compare(a.At) })
+	if len(l.news) > newsMax {
+		l.news = l.news[:newsMax]
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": l.items, "jobs": l.jobs, "news": l.news, "now": l.now, "at": now})
+	return nil
+}
+
+// putOff marks what the admin does not want to see for now.
+func (s *Server) putOff(now time.Time, items []attentionItem) []attentionItem {
+	m := map[string]later{}
+	_ = s.db.Get(store.Meta, laterKey, &m)
+	for i := range items {
+		it := &items[i]
+		if l, ok := m[it.ID]; ok && now.Before(l.Until) && levelRank(it.Level) >= levelRank(l.Level) {
+			it.Later = l.Until
+		}
+	}
+	return items
+}
+
+// look goes over everything the panel keeps, in no order.
+func (s *Server) look(now time.Time) (*attentionLook, error) {
 	items := []attentionItem{}
 	add := func(it attentionItem) {
 		it.ID = it.Kind + ":" + it.Ref
 		// One that ends and may happen again is a new one each time: putting
 		// off yesterday's attack must not hide the next.
 		switch {
-		case it.Kind == "attack", it.Kind == "offline", it.Kind == "clientban", strings.HasPrefix(it.Kind, "job-"):
+		case it.Kind == "attack", it.Kind == "offline", it.Kind == "clientban", it.Kind == "clientlist", strings.HasPrefix(it.Kind, "job-"):
 			it.ID += ":" + strconv.FormatInt(it.Since.Unix(), 10)
 		}
 		items = append(items, it)
@@ -150,35 +209,15 @@ func (s *Server) handleAttention(w http.ResponseWriter, r *http.Request) error {
 	jobs := []attentionJob{}
 	news := []attentionNews{}
 
-	if userFrom(r).MustChangePassword {
-		add(attentionItem{Kind: "password", Level: levelWarn})
-	}
 	if s.nodes != nil {
 		if err := s.nodeAttention(now, add, &st, &jobs, &news); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if err := s.fileAttention(now, add, &st, &news); err != nil {
-		return err
+		return nil, err
 	}
-
-	putOff := map[string]later{}
-	_ = s.db.Get(store.Meta, laterKey, &putOff)
-	for i := range items {
-		it := &items[i]
-		if l, ok := putOff[it.ID]; ok && now.Before(l.Until) && levelRank(it.Level) >= levelRank(l.Level) {
-			it.Later = l.Until
-		}
-	}
-	slices.SortStableFunc(items, func(a, b attentionItem) int {
-		return cmp.Or(cmp.Compare(levelRank(a.Level), levelRank(b.Level)), b.Since.Compare(a.Since), cmp.Compare(a.ID, b.ID))
-	})
-	slices.SortStableFunc(news, func(a, b attentionNews) int { return b.At.Compare(a.At) })
-	if len(news) > newsMax {
-		news = news[:newsMax]
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items, "jobs": jobs, "news": news, "now": st, "at": now})
-	return nil
+	return &attentionLook{items: s.putOff(now, items), jobs: jobs, news: news, now: st}, nil
 }
 
 func (s *Server) nodeAttention(now time.Time, add func(attentionItem), st *attentionNow, jobs *[]attentionJob, news *[]attentionNews) error {
@@ -201,6 +240,10 @@ func (s *Server) nodeAttention(now time.Time, add func(attentionItem), st *atten
 					*news = append(*news, attentionNews{At: a.Start, Kind: "attack", Node: n.ID, Name: n.Name, Attack: &a})
 				}
 			}
+		}
+		if n.Waiting {
+			st.Waiting++
+			continue
 		}
 		if !n.Online {
 			it := item("offline", levelBad)
@@ -325,6 +368,9 @@ func (s *Server) nodeAttention(now time.Time, add func(attentionItem), st *atten
 		if err := s.clientBans(online, add); err != nil {
 			return err
 		}
+		if err := s.clientBlocks(now, online, add); err != nil {
+			return err
+		}
 		ru, err := s.russianNow()
 		if err != nil {
 			return err
@@ -369,6 +415,64 @@ func (s *Server) clientBans(online map[string]nodes.View, add func(attentionItem
 		it.N = len(it.Bans)
 		it.Bans = it.Bans[:min(it.N, 20)]
 		add(*it)
+	}
+	return nil
+}
+
+// clientBlocks tells of the clients whose addresses are in the block lists:
+// one item for all, as the exceptions are the same for every node.
+func (s *Server) clientBlocks(now time.Time, online map[string]nodes.View, add func(attentionItem)) error {
+	if s.guard == nil {
+		return nil
+	}
+	rep, err := s.tm.BlockListHits(telemetry.ListQuery{OnlyClients: true, Since: now.Add(-24 * time.Hour), Limit: 1000})
+	if err != nil || len(rep.Items) == 0 {
+		return err
+	}
+	lists, err := s.guard.Lists()
+	if err != nil {
+		return err
+	}
+	names, key := map[string]string{guard.LocalID: "Свой список"}, map[string]bool{}
+	for _, l := range lists {
+		names[l.ID], key[l.ID] = l.Name, l.Group == guard.GroupKey
+	}
+	st := s.guard.Settings()
+	it := attentionItem{Kind: "clientlist", Level: levelWarn}
+	at := map[string]int{}
+	for _, h := range rep.Items {
+		n, ok := online[h.Node]
+		// The node remembers a hit for a day; the list may be off by now.
+		if g := n.Info.Guard; !ok || !h.Active(now) || g == nil || !slices.Contains(g.Lists, h.Kind) || g.Managed && st.Passes(h.IP) {
+			continue
+		}
+		// Has it been let in there after that? Connections come in windows
+		// of some minutes, so a little later proves nothing.
+		if h.Client.Node == h.Node && h.Client.Last.After(h.LastHit().Add(10*time.Minute)) {
+			continue
+		}
+		i, ok := at[h.IP]
+		if !ok {
+			i = len(it.Blocks)
+			at[h.IP] = i
+			it.Blocks = append(it.Blocks, attentionBlock{IP: h.IP, User: h.Client.User, Last: h.Client.Last, Hit: h.LastHit(), Foreign: true})
+		}
+		b := &it.Blocks[i]
+		if name := cmp.Or(names[h.Kind], h.Kind); !slices.Contains(b.Lists, name) {
+			b.Lists = append(b.Lists, name)
+		}
+		if !slices.Contains(b.Nodes, n.Name) {
+			b.Nodes = append(b.Nodes, n.Name)
+		}
+		b.Key = b.Key || key[h.Kind]
+		b.Foreign = b.Foreign && !n.Info.Guard.Managed
+		if h.First.After(it.Since) {
+			it.Since = h.First
+		}
+	}
+	if it.N = len(it.Blocks); it.N > 0 {
+		it.Blocks = it.Blocks[:min(it.N, 20)]
+		add(it)
 	}
 	return nil
 }

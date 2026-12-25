@@ -32,6 +32,9 @@ type User struct {
 	TOTPRecovery  []string  `json:"totpRecovery,omitempty"`
 	TOTPLastStep  int64     `json:"totpLastStep,omitempty"`
 	TOTPEnabledAt time.Time `json:"totpEnabledAt,omitzero"`
+	// Known are the addresses this user has signed in from (a /64 of IPv6)
+	// and when last.
+	Known map[string]time.Time `json:"known,omitempty"`
 }
 
 type Session struct {
@@ -44,6 +47,8 @@ type Session struct {
 	ExpiresAt time.Time `json:"expiresAt"`
 	IP        string    `json:"ip"`
 	UserAgent string    `json:"userAgent"`
+	// NewIP: nobody has signed in from there before. Only Login sets it.
+	NewIP bool `json:"-"`
 }
 
 var (
@@ -213,10 +218,57 @@ func (s *Service) Login(ctx context.Context, username, password, code, ip, ua st
 		IP:        displayIP,
 		UserAgent: truncate(ua, 300),
 	}
+	if sess.NewIP, err = s.remember(&u, key, ip, now); err != nil {
+		return "", nil, nil, err
+	}
 	if err := s.db.Put(store.Sessions, sess.TokenHash, sess); err != nil {
 		return "", nil, nil, err
 	}
 	return token, sess, &u, nil
+}
+
+const (
+	knownFor = 90 * 24 * time.Hour // an address not used so long is new again
+	knownMax = 200
+)
+
+// remember notes the address of a sign-in and tells whether it is new.
+func (s *Service) remember(u *User, key, ip string, now time.Time) (isNew bool, err error) {
+	var open []Session
+	if u.Known == nil { // the first sign-in since the panel keeps them
+		if open, err = s.Sessions(u.ID); err != nil {
+			return false, err
+		}
+	}
+	_, err = store.Modify(s.db, store.Users, key, func(cur *User) error {
+		known := map[string]time.Time{}
+		for _, x := range open {
+			known[ipKey(x.IP)] = x.LastSeen
+		}
+		for a, at := range cur.Known {
+			known[a] = at
+		}
+		for a, at := range known {
+			if now.Sub(at) > knownFor {
+				delete(known, a)
+			}
+		}
+		_, ok := known[ip]
+		isNew = !ok
+		known[ip] = now.UTC()
+		for len(known) > knownMax {
+			oldest := ip
+			for a, at := range known {
+				if at.Before(known[oldest]) {
+					oldest = a
+				}
+			}
+			delete(known, oldest)
+		}
+		cur.Known = known
+		return nil
+	})
+	return isNew, err
 }
 
 // Authenticate resolves a session token.

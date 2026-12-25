@@ -101,6 +101,39 @@ function ServerPanel() {
   )
 }
 
+/** The events a message may tell of; the server knows which are on at first. */
+const NOTICES: { title: string; items: { kind: string; label: string; hint?: string }[] }[] = [
+  {
+    title: 'Ноды',
+    items: [
+      { kind: 'offline', label: 'Нода не отвечает', hint: 'Через три минуты без связи и ещё раз, когда связь вернулась. Если об этом уже пишет Remnawave, можно выключить.' },
+      { kind: 'attack', label: 'Атака на ноду', hint: 'Когда похоже на DDoS и когда он закончился. Об одной ноде не чаще раза в 15 минут.' },
+      { kind: 'remnanode', label: 'Remnanode остановился', hint: 'И когда снова заработал.' },
+      { kind: 'space', label: 'Заканчивается диск или память', hint: 'Диск занят на 85% и ещё раз на 93%, память на 95%.' },
+      { kind: 'protect', label: 'Не работает защита или CrowdSec' },
+      { kind: 'clientban', label: 'Забанен адрес клиента', hint: 'С ID клиента и его адресом.' },
+      { kind: 'clientlist', label: 'Адрес клиента в блок-листе', hint: 'Клиент стучится, а блок-лист его не пускает.' },
+      { kind: 'russian', label: 'Клиенты ходят на российские адреса' },
+      { kind: 'packages', label: 'Вышли обновления безопасности' },
+    ],
+  },
+  {
+    title: 'Панель',
+    items: [
+      { kind: 'login', label: 'Вход с нового адреса', hint: 'Адрес новый, если с него не входили последние 90 дней.' },
+      { kind: 'backup', label: 'Бэкап не создался' },
+      { kind: 'cert', label: 'Сертификат выпущен или не выпускается' },
+    ],
+  },
+  {
+    title: 'Наборы и зеркала',
+    items: [
+      { kind: 'changes', label: 'В наборе изменились правила', hint: 'Для наборов, где включено «Сообщать в Telegram».' },
+      { kind: 'errors', label: 'Набор или зеркало не обновляется', hint: 'О наборе — когда не помогли повторы через 1, 5 и 10 минут. Ещё одно сообщение придёт, когда всё починится.' },
+    ],
+  },
+]
+
 function proxyText(p: ProxyInfo) {
   return `${p.url}${p.auth ? ' с логином' : ''}, ${p.remoteDns ? 'DNS на стороне прокси' : 'DNS на этом сервере'}`
 }
@@ -123,29 +156,17 @@ function IntegrationsPanel() {
     }
   }
   const d = info.data
-  const [savingErrors, setSavingErrors] = useState(false)
-  const setNotifyErrors = async (enabled: boolean) => {
+  const [saving, setSaving] = useState('')
+  const setNotice = async (kind: string, enabled: boolean) => {
     if (!d) return
-    setSavingErrors(true)
+    setSaving(kind)
     try {
-      const r = await api.put<{ notifyErrors: boolean }>('integrations/telegram/errors', { enabled })
-      info.setData({ ...d, notifyErrors: r.notifyErrors })
+      const r = await api.put<{ notices: Record<string, boolean> }>('integrations/telegram/notices', { kind, enabled })
+      info.setData({ ...d, notices: r.notices })
     } catch (e) {
       toast(errorText(e), 'error')
     } finally {
-      setSavingErrors(false)
-    }
-  }
-  const setNotifyAttacks = async (enabled: boolean) => {
-    if (!d) return
-    setSavingErrors(true)
-    try {
-      const r = await api.put<{ notifyAttacks: boolean }>('integrations/telegram/attacks', { enabled })
-      info.setData({ ...d, notifyAttacks: r.notifyAttacks })
-    } catch (e) {
-      toast(errorText(e), 'error')
-    } finally {
-      setSavingErrors(false)
+      setSaving('')
     }
   }
   return (
@@ -153,7 +174,7 @@ function IntegrationsPanel() {
       <div className="panel-head">
         <div>
           <h2>GitHub и Telegram</h2>
-          <p>Прокси для загрузки с GitHub и уведомления об изменениях</p>
+          <p>Прокси для загрузки с GitHub и уведомления в Telegram</p>
         </div>
       </div>
       {!d ? (
@@ -176,26 +197,27 @@ function IntegrationsPanel() {
                 </>
               )}
             </dl>
-            <Switch
-              checked={d.notifyErrors}
-              onChange={(v) => void setNotifyErrors(v)}
-              disabled={!d.telegram.enabled || savingErrors}
-              label="Сообщать об ошибках обновления"
-              hint={
-                d.telegram.enabled
-                  ? 'Если набор не обновился по расписанию, панель повторяет попытку через 1, 5 и 10 минут. Когда и повторы не помогли, придёт сообщение, а когда набор снова обновится, ещё одно.'
-                  : 'Сначала настройте Telegram в .env.'
-              }
-            />
-            <Switch
-              checked={d.telegram.enabled && d.notifyAttacks}
-              onChange={(v) => void setNotifyAttacks(v)}
-              disabled={!d.telegram.enabled || savingErrors}
-              label="Сообщать об атаках на ноды"
-              hint="Когда похоже на DDoS и когда он закончился. Об одной ноде не чаще раза в 15 минут."
-            />
+            <div className="notices">
+              <h3>О чём сообщать</h3>
+              {!d.telegram.enabled && <Notice>Уведомления заработают, когда вы зададите TELEGRAM_TOKEN и ADMIN_ID в .env.</Notice>}
+              {NOTICES.map((g) => (
+                <fieldset key={g.title}>
+                  <legend>{g.title}</legend>
+                  {g.items.map((n) => (
+                    <Switch
+                      key={n.kind}
+                      checked={!!d.notices[n.kind]}
+                      onChange={(v) => void setNotice(n.kind, v)}
+                      disabled={saving === n.kind}
+                      label={n.label}
+                      hint={n.hint}
+                    />
+                  ))}
+                </fieldset>
+              ))}
+            </div>
             <p className="small muted">
-              Задаются в .env: MRSMITH_GITHUB_PROXY, TELEGRAM_TOKEN, ADMIN_ID и TELEGRAM_PROXY. Прокси указывается как socks5:// или socks5h://. После правки перезапустите контейнер.
+              Прокси и бот задаются в .env: MRSMITH_GITHUB_PROXY, TELEGRAM_TOKEN, ADMIN_ID и TELEGRAM_PROXY. Прокси указывается как socks5:// или socks5h://. После правки перезапустите контейнер.
             </p>
           </div>
           {d.telegram.enabled && (

@@ -1,6 +1,6 @@
 // Package secret encrypts small secrets (tokens, keys) before they go into
 // the database. The key lives in a file next to the database and never
-// goes into backups.
+// goes into backups: secrets go there locked with the admin's password.
 package secret
 
 import (
@@ -12,6 +12,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"golang.org/x/crypto/argon2"
 )
 
 const keySize = 32
@@ -37,6 +39,12 @@ func Open(dir string) (*Box, error) {
 		return nil, fmt.Errorf("ключ шифрования %s повреждён", path)
 	}
 	return New(key)
+}
+
+// PasswordKey makes a key for New out of a password. Its parameters are part
+// of the format of backups: never change them.
+func PasswordKey(password string, salt []byte) []byte {
+	return argon2.IDKey([]byte(password), salt, 3, 64*1024, 1, keySize)
 }
 
 func New(key []byte) (*Box, error) {
