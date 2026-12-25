@@ -13,6 +13,9 @@ const CONNS: [string, string, string] = ['подключение', 'подклю
 const USERS: [string, string, string] = ['клиент', 'клиента', 'клиентов']
 const DOMAINS: [string, string, string] = ['домен', 'домена', 'доменов']
 
+// So many nodes are named, the rest are counted.
+const SHOWN = 5
+
 const WHY: Record<RuWhy, [string, string]> = {
   zone: ['Россия', 'Доменная зона из вашего списка'],
   list: ['Россия', 'Домен из вашего списка'],
@@ -69,7 +72,8 @@ export function RuAlert({ nodeName, onShow }: { nodeName: (id: string) => string
         <div>
           <b>Клиенты ходили на российские адреса: {what}</b>
           <p>
-            За сутки {count(r.conns, CONNS)}, {count(r.users, USERS)}, последнее {relTime(r.last)}. {r.nodes.length > 1 ? 'Ноды' : 'Нода'}: {r.nodes.map(nodeName).join(', ')}.
+            За сутки {count(r.conns, CONNS)}, {count(r.users, USERS)}, последнее {relTime(r.last)}. {r.nodes.length > 1 ? 'Ноды' : 'Нода'}: {r.nodes.slice(0, SHOWN).map(nodeName).join(', ')}
+            {r.nodes.length > SHOWN && ` и ещё ${r.nodes.length - SHOWN}`}.
           </p>
           <p className="ru-top">
             {r.top.map((t) => (

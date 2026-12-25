@@ -1,6 +1,8 @@
 package nodes
 
 import (
+	"bytes"
+	"encoding/json"
 	"path/filepath"
 	"testing"
 	"time"
@@ -150,4 +152,61 @@ func TestThin(t *testing.T) {
 	if step != 3*time.Hour || len(out) > maxWindow+1 || out[0].CPU != 10 || out[1].Secs != 3*3600 {
 		t.Fatalf("%d points, step %s, %+v", len(out), step, out[1])
 	}
+}
+
+// The short way to read a point tells what the whole one does, whatever is
+// in it.
+func TestBrief(t *testing.T) {
+	at := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	for i, m := range []nodeproto.Metrics{
+		{At: at},
+		{At: at, CPU: 12.34, RxBps: 1.5e9, TxBps: 3, TCPEstab: 77, Secs: 3600, Cores: []float64{1, 2.5}, HTTP: &nodeproto.HTTPStats{Req: 2, Conns: 3},
+			CPUParts: &nodeproto.CPUParts{User: 1}, Guard: map[string]float64{"c_scan": 1.5, "c_bl_gov": 2}, Ifaces: map[string]nodeproto.IfaceRate{"cpu": {Rx: 5, Tx: 6}, "eth0": {Rx: 7}}},
+		{At: at, CPU: 5, Ifaces: map[string]nodeproto.IfaceRate{`odd"\,name`: {Rx: 1}}, Secs: 60},
+	} {
+		raw, _ := json.Marshal(m)
+		packed, err := squeeze(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, v := range [][]byte{raw, packed} {
+			var b brief
+			if err := unpackBrief(v, &b); err != nil || b != briefOf(&m) {
+				t.Errorf("%d: %+v %v, want %+v", i, b, err, briefOf(&m))
+			}
+		}
+		if fast := new(brief); fast.read(raw) != (i < 2) {
+			t.Errorf("%d: read the wrong way", i)
+		}
+		// Cut or spoiled, it is refused or read, but never breaks the panel.
+		for n := range raw {
+			new(brief).read(raw[:n])
+			bad := bytes.Clone(raw)
+			bad[n] ^= 0x20
+			new(brief).read(bad)
+			bad[n] = '}'
+			new(brief).read(bad)
+			if new(brief).read(raw[:n]) {
+				t.Fatalf("%d: half a point is taken", i)
+			}
+		}
+	}
+}
+
+func BenchmarkBrief(b *testing.B) {
+	m := nodeproto.Metrics{At: time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC), CPU: 12.34, RxBps: 1523456, TxBps: 3234567, TCPEstab: 77, Secs: 3600, Cores: []float64{1.5, 2.5}, HTTP: &nodeproto.HTTPStats{Req: 2, Conns: 3},
+		CPUParts: &nodeproto.CPUParts{User: 1}, Guard: map[string]float64{"c_scan": 1.5, "c_bl_gov": 2}, Ifaces: map[string]nodeproto.IfaceRate{"eth0": {Rx: 1523456, Tx: 3234567}}}
+	v, _ := packPoint(m)
+	b.Run("brief", func(b *testing.B) {
+		for b.Loop() {
+			var x brief
+			_ = unpackBrief(v, &x)
+		}
+	})
+	b.Run("whole", func(b *testing.B) {
+		for b.Loop() {
+			var x nodeproto.Metrics
+			_ = unpackPoint(v, &x)
+		}
+	})
 }

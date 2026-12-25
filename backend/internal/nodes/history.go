@@ -166,9 +166,28 @@ func (l *live) history(r Range) []nodeproto.Metrics {
 	if i < 0 {
 		return append([]nodeproto.Metrics{}, l.recent...)
 	}
+	return append(append([]nodeproto.Metrics{}, l.tiers[i].points...), l.open(i)...)
+}
+
+// each calls fn for the points of a level, the unfinished period last.
+func (l *live) each(key byte, fn func(*nodeproto.Metrics)) {
+	pts, rest := l.recent, []nodeproto.Metrics(nil)
+	for i := range tiers {
+		if tiers[i].key == key {
+			pts, rest = l.tiers[i].points, l.open(i)
+		}
+	}
+	for i := range pts {
+		fn(&pts[i])
+	}
+	for i := range rest {
+		fn(&rest[i])
+	}
+}
+
+// open is the period at hand of a level: what lower levels hold of it so far.
+func (l *live) open(i int) (out []nodeproto.Metrics) {
 	s := l.tiers[i]
-	out := append([]nodeproto.Metrics{}, s.points...)
-	// The period at hand: what lower levels hold of it so far.
 	var part []nodeproto.Metrics
 	part = append(part, s.acc...)
 	for j := i - 1; j >= 0; j-- {
@@ -399,7 +418,8 @@ func (s *Service) Window(id string, from, to time.Time) ([]nodeproto.Metrics, in
 	if !from.Before(to) {
 		return nil, 0, apperr.Bad("неверный отрезок времени")
 	}
-	out, step, err := s.window(id, from, to, now, windowTier(from, to, now), unpackPoint)
+	out, step, err := window(s, id, from, to, now, windowTier(from, to, now), unpackPoint,
+		func(m *nodeproto.Metrics) nodeproto.Metrics { return *m }, func(m *nodeproto.Metrics) time.Time { return m.At })
 	if err != nil {
 		return nil, 0, err
 	}
@@ -407,36 +427,34 @@ func (s *Service) Window(id string, from, to time.Time) ([]nodeproto.Metrics, in
 	return out, int(step / time.Second), nil
 }
 
-// window reads one level of a node's points.
-func (s *Service) window(id string, from, to, now time.Time, t tier, unpack func([]byte, *nodeproto.Metrics) error) ([]nodeproto.Metrics, time.Duration, error) {
+// window reads one level of a node's points, as they are or in short: unpack
+// takes one from the file, short one from memory.
+func window[T any](s *Service, id string, from, to, now time.Time, t tier, unpack func([]byte, *T) error, short func(*nodeproto.Metrics) T, at func(*T) time.Time) ([]T, time.Duration, error) {
 	// A point stands at the start of its period: the one that began just
 	// before the stretch belongs to it too.
 	lo := from.Add(-t.step)
-	out := []nodeproto.Metrics{}
+	out := []T{}
+	// What the file may not have yet.
+	var mem []T
 	s.mu.Lock()
 	l, db := s.live[id], s.hist
-	if l == nil {
-		s.mu.Unlock()
-		return out, t.step, nil
-	}
-	var mem []nodeproto.Metrics
-	switch t.key {
-	case recentKey:
-		mem = append(mem, l.recent...)
-	default:
-		for r, i := range map[Range]int{RangeDay: 0, RangeWeek: 1, RangeMonth: 2} {
-			if tiers[i].key == t.key {
-				mem = l.history(r)
+	if l != nil {
+		l.each(t.key, func(m *nodeproto.Metrics) {
+			if !m.At.Before(lo) && !m.At.After(to) {
+				mem = append(mem, short(m))
 			}
-		}
+		})
 	}
 	s.mu.Unlock()
+	if l == nil {
+		return out, t.step, nil
+	}
 	if db != nil {
 		err := db.View(func(tx *bolt.Tx) error {
 			c := tx.Bucket(histBucket).Cursor()
 			end := histKey(id, t.key, to)
 			for k, v := c.Seek(histKey(id, t.key, lo)); k != nil && bytes.Compare(k, end) <= 0; k, v = c.Next() {
-				var m nodeproto.Metrics
+				var m T
 				if unpack(v, &m) == nil {
 					out = append(out, m)
 				}
@@ -447,12 +465,10 @@ func (s *Service) window(id string, from, to, now time.Time, t tier, unpack func
 			return nil, 0, err
 		}
 	}
-	// What the file does not have yet: the period at hand.
-	for _, m := range mem {
-		if m.At.Before(lo) || m.At.After(to) || len(out) > 0 && !m.At.After(out[len(out)-1].At) {
-			continue
+	for i := range mem {
+		if len(out) == 0 || at(&mem[i]).After(at(&out[len(out)-1])) {
+			out = append(out, mem[i])
 		}
-		out = append(out, m)
 	}
 	return out, t.step, nil
 }

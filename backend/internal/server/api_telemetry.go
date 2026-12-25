@@ -57,10 +57,11 @@ func (s *Server) xrayQuery(r *http.Request) (telemetry.XrayQuery, error) {
 	}
 	q := r.URL.Query()
 	now := time.Now().UTC()
+	list, _ := ruDomains(prefs.Load(s.db))
 	return telemetry.XrayQuery{
 		Node: node, From: now.Add(-span(r, 24*time.Hour)), To: now,
 		User: truncate(q.Get("user"), 100), IP: truncate(q.Get("ip"), 60), Host: truncate(q.Get("host"), 200),
-		Ru: s.ruWhyNow(), OnlyRu: q.Get("ru") == "1", OnlyBlocked: q.Get("block") == "1",
+		Ru: s.ruWhy(list), OnlyRu: q.Get("ru") == "1", OnlyBlocked: q.Get("block") == "1", Version: s.ruVersion(list),
 	}, nil
 }
 
@@ -151,9 +152,17 @@ func (s *Server) ruWhy(list []string) func(host string) string {
 	}
 }
 
-func (s *Server) ruWhyNow() func(host string) string {
-	list, _ := ruDomains(prefs.Load(s.db))
-	return s.ruWhy(list)
+// ruVersion changes when the answers of ruWhy may.
+func (s *Server) ruVersion(list []string) string {
+	h := fnv.New64a()
+	for _, d := range list {
+		_, _ = io.WriteString(h, d+"\n")
+	}
+	version := strconv.FormatUint(h.Sum64(), 16)
+	if s.ipinfo != nil {
+		version += s.ipinfo.Version()
+	}
+	return version
 }
 
 // handleRussian tells whether clients went to Russian addresses the admin
@@ -186,15 +195,7 @@ func (s *Server) russianNow() (*ruWatch, error) {
 		return out, nil
 	}
 	now := time.Now().UTC()
-	h := fnv.New64a()
-	for _, d := range list {
-		_, _ = io.WriteString(h, d+"\n")
-	}
-	version := strconv.FormatUint(h.Sum64(), 16)
-	if s.ipinfo != nil {
-		version += s.ipinfo.Version()
-	}
-	rep, err := s.tm.Russian(telemetry.RuQuery{From: now.Add(-24 * time.Hour), To: now, Seen: p.RuSeen, Why: s.ruWhy(list), Version: version})
+	rep, err := s.tm.Russian(telemetry.RuQuery{From: now.Add(-24 * time.Hour), To: now, Seen: p.RuSeen, Why: s.ruWhy(list), Version: s.ruVersion(list)})
 	if err != nil {
 		return nil, err
 	}

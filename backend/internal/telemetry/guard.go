@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/netip"
 	"regexp"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -141,10 +140,15 @@ func (s *Store) SetGuard(node string, rep *nodeproto.GuardReport) error {
 	return err
 }
 
-// EachGuard calls fn for the stored guard records of one node or all (in
-// no particular order).
-func (s *Store) EachGuard(node string, fn func(GuardRecord)) error {
-	return s.g.each(s.db, node, fn)
+// EachGuard calls fn for the stored guard records of one node or all that
+// were hit since then (in no particular order).
+func (s *Store) EachGuard(node string, since time.Time, fn func(GuardRecord)) error {
+	least := guardTime(since)
+	return s.g.each(s.db, node, func(node string, a guardAddr, t guardTimes) {
+		if t.hit() >= least {
+			fn(t.record(node, a))
+		}
+	})
 }
 
 // guardMem mirrors the guard bucket in memory. The map, the block lists and
@@ -155,12 +159,39 @@ func (s *Store) EachGuard(node string, fn func(GuardRecord)) error {
 type guardMem struct {
 	mu     sync.RWMutex
 	loaded bool
-	recs   map[string]GuardRecord // by key: "node|kind|ip"
+	nodes  map[string]map[guardAddr]guardTimes
+	kinds  map[string]string // each kind once
+}
+
+// guardAddr and guardTimes are a GuardRecord in a quarter of the room: with
+// thirty nodes there are hundreds of thousands. Times are Unix nanoseconds,
+// 0 is none.
+type guardAddr struct{ kind, ip string }
+
+type guardTimes struct{ first, until, last, seen, ended int64 }
+
+func guardTime(t time.Time) int64 {
+	if t.IsZero() {
+		return 0
+	}
+	return t.UnixNano()
+}
+
+func (t guardTimes) hit() int64 { return max(t.first, t.last) }
+
+func (t guardTimes) record(node string, a guardAddr) GuardRecord {
+	at := func(n int64) time.Time {
+		if n == 0 {
+			return time.Time{}
+		}
+		return time.Unix(0, n).UTC()
+	}
+	return GuardRecord{Node: node, Kind: a.kind, IP: a.ip, First: at(t.first), Until: at(t.until), Last: at(t.last), Seen: at(t.seen), Ended: at(t.ended)}
 }
 
 // each calls fn for the records of one node or all, loading them on first
 // use. fn runs under the read lock: it must not write guard records.
-func (g *guardMem) each(db *bolt.DB, node string, fn func(GuardRecord)) error {
+func (g *guardMem) each(db *bolt.DB, node string, fn func(string, guardAddr, guardTimes)) error {
 	g.mu.RLock()
 	if !g.loaded {
 		g.mu.RUnlock()
@@ -170,9 +201,12 @@ func (g *guardMem) each(db *bolt.DB, node string, fn func(GuardRecord)) error {
 		g.mu.RLock()
 	}
 	defer g.mu.RUnlock()
-	for _, r := range g.recs {
-		if node == "" || r.Node == node {
-			fn(r)
+	for id, recs := range g.nodes {
+		if node != "" && id != node {
+			continue
+		}
+		for a, t := range recs {
+			fn(id, a, t)
 		}
 	}
 	return nil
@@ -184,21 +218,41 @@ func (g *guardMem) load(db *bolt.DB) error {
 	if g.loaded {
 		return nil
 	}
-	recs := map[string]GuardRecord{}
+	g.nodes, g.kinds = map[string]map[guardAddr]guardTimes{}, map[string]string{}
 	err := db.View(func(tx *bolt.Tx) error {
 		return tx.Bucket(bGuard).ForEach(func(k, v []byte) error {
 			var r GuardRecord
 			if json.Unmarshal(v, &r) == nil {
-				recs[string(k)] = r
+				g.put(string(k), r)
 			}
 			return nil
 		})
 	})
-	if err != nil {
-		return err
+	g.loaded = err == nil
+	return err
+}
+
+// split takes a key of the bucket apart.
+func (g *guardMem) split(key string) (node string, a guardAddr) {
+	node, rest, _ := strings.Cut(key, "|")
+	kind, ip, _ := strings.Cut(rest, "|")
+	if known, ok := g.kinds[kind]; ok {
+		return node, guardAddr{known, ip}
 	}
-	g.recs, g.loaded = recs, true
-	return nil
+	kind = strings.Clone(kind)
+	g.kinds[kind] = kind
+	return node, guardAddr{kind, ip}
+}
+
+func (g *guardMem) put(key string, r GuardRecord) {
+	node, a := g.split(key)
+	recs := g.nodes[node]
+	if recs == nil {
+		recs = map[guardAddr]guardTimes{}
+		g.nodes[strings.Clone(node)] = recs
+	}
+	a.ip = strings.Clone(a.ip) // not the whole key
+	recs[a] = guardTimes{guardTime(r.First), guardTime(r.Until), guardTime(r.Last), guardTime(r.Seen), guardTime(r.Ended)}
 }
 
 // apply brings the mirror up to a committed change (nothing to do before
@@ -210,10 +264,11 @@ func (g *guardMem) apply(set map[string]GuardRecord, gone []string) {
 		return
 	}
 	for k, r := range set {
-		g.recs[k] = r
+		g.put(k, r)
 	}
 	for _, k := range gone {
-		delete(g.recs, k)
+		node, a := g.split(k)
+		delete(g.nodes[node], a)
 	}
 }
 
@@ -221,11 +276,7 @@ func (g *guardMem) apply(set map[string]GuardRecord, gone []string) {
 func (g *guardMem) dropNode(node string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	for k, r := range g.recs {
-		if r.Node == node {
-			delete(g.recs, k)
-		}
-	}
+	delete(g.nodes, node)
 }
 
 // pruneGuard deletes the records that ended before the keep period and
@@ -293,52 +344,62 @@ func (s *Store) BlockListHits(q ListQuery) (*ListReport, error) {
 		q.Limit = 300
 	}
 	text := strings.ToLower(strings.TrimSpace(q.Text))
+	hits, err := s.clients()
+	if err != nil {
+		return nil, err
+	}
 	rows := map[string]*ListRow{}
 	nodes := map[string]map[string]int{}
-	rep := &ListReport{Lists: []ListRow{}, Items: []ListHit{}}
-	var all []GuardRecord
-	ips := map[string]bool{}
-	err := s.EachGuard(q.Node, func(r GuardRecord) {
-		if r.Kind == nodeproto.GuardBan || r.LastHit().Before(q.Since) {
+	rep := &ListReport{Lists: []ListRow{}}
+	type hit struct {
+		node string
+		guardAddr
+		guardTimes
+		client bool
+	}
+	// Clients lead. The rest of the order keeps rows of one time in place.
+	top := newTop(q.Offset+q.Limit, func(a, b hit) int {
+		if a.client != b.client {
+			if a.client {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Or(cmp.Compare(b.hit(), a.hit()), cmp.Compare(a.node, b.node), cmp.Compare(a.kind, b.kind), cmp.Compare(a.ip, b.ip))
+	})
+	mine := map[string]bool{}
+	since := guardTime(q.Since)
+	err = s.g.each(s.db, q.Node, func(node string, a guardAddr, t guardTimes) {
+		if a.kind == nodeproto.GuardBan || t.hit() < since {
 			return
 		}
-		row := rows[r.Kind]
+		row := rows[a.kind]
 		if row == nil {
-			row = &ListRow{ID: r.Kind}
-			rows[r.Kind] = row
-			nodes[r.Kind] = map[string]int{}
+			row = &ListRow{ID: a.kind}
+			rows[a.kind] = row
+			nodes[a.kind] = map[string]int{}
 		}
 		row.IPs++
-		nodes[r.Kind][r.Node]++
-		if r.LastHit().After(row.Last) {
-			row.Last = r.LastHit()
+		nodes[a.kind][node]++
+		if at := t.hit(); row.Last.IsZero() || at > row.Last.UnixNano() {
+			row.Last = time.Unix(0, at).UTC()
 		}
-		if (q.Kind != "" && r.Kind != q.Kind) || (text != "" && !strings.Contains(r.IP, text)) {
+		if (q.Kind != "" && a.kind != q.Kind) || (text != "" && !strings.Contains(a.ip, text)) {
 			return
 		}
-		all = append(all, r)
-		ips[r.IP] = true
+		_, client := hits[a.ip]
+		if client {
+			mine[a.ip] = true
+		} else if q.OnlyClients {
+			return
+		}
+		rep.Total++
+		top.add(hit{node, a, t, client})
 	})
 	if err != nil {
 		return nil, err
 	}
-	now := s.now()
-	hits, err := s.clientsAt(ips, now.Add(-clientDays*24*time.Hour), now)
-	if err != nil {
-		return nil, err
-	}
-	mine := map[string]bool{}
-	for _, r := range all {
-		x := ListHit{GuardRecord: r}
-		if h, ok := hits[r.IP]; ok {
-			x.Client = &h
-			mine[r.IP] = true
-		} else if q.OnlyClients {
-			continue
-		}
-		rep.Items = append(rep.Items, x)
-	}
-	rep.Total, rep.Clients = len(rep.Items), len(mine)
+	rep.Clients = len(mine)
 	for id, row := range rows {
 		row.Nodes = counts(nodes[id])
 		rep.Lists = append(rep.Lists, *row)
@@ -349,27 +410,27 @@ func (s *Store) BlockListHits(q ListQuery) (*ListReport, error) {
 		}
 		return rep.Lists[i].ID < rep.Lists[j].ID
 	})
-	// Clients lead. The rest of the order keeps rows of one time in place.
-	first := func(h ListHit) int {
-		if h.Client != nil {
-			return 0
+	page := window(top.sorted(), q.Offset, q.Limit)
+	rep.Items = make([]ListHit, 0, len(page))
+	for _, h := range page {
+		x := ListHit{GuardRecord: h.record(h.node, h.guardAddr)}
+		if h.client {
+			c := hits[h.ip]
+			x.Client = &c
 		}
-		return 1
+		rep.Items = append(rep.Items, x)
 	}
-	slices.SortFunc(rep.Items, func(a, b ListHit) int {
-		return cmp.Or(first(a)-first(b), b.LastHit().Compare(a.LastHit()), cmp.Compare(a.Node, b.Node), cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.IP, b.IP))
-	})
-	rep.Items = window(rep.Items, q.Offset, q.Limit)
 	return rep, nil
 }
 
 // guardDecisions turns guard bans into ban rows for Decisions.
 func (s *Store) guardDecisions(node string, fn func(Decision)) error {
 	now := s.now()
-	return s.EachGuard(node, func(r GuardRecord) {
-		if r.Kind != nodeproto.GuardBan {
+	return s.g.each(s.db, node, func(node string, a guardAddr, t guardTimes) {
+		if a.kind != nodeproto.GuardBan {
 			return
 		}
+		r := t.record(node, a)
 		d := Decision{
 			Decision: nodeproto.Decision{ID: -1, Value: r.IP, Scope: "Ip", Type: "ban", Origin: "nftables", Scenario: GuardScenario, Until: r.Until, Ports: "all"},
 			Node:     r.Node, Seen: r.First,

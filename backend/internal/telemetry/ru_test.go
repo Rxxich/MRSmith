@@ -142,9 +142,9 @@ func TestRussianNews(t *testing.T) {
 	if r = ask(seen, "1"); r.Conns != 8 || r.IPs != 1 || r.Sites != 1 || r.Top[0].Conns != 6 {
 		t.Fatalf("sent again: %+v", r)
 	}
-	// Other databases: everything is looked at again.
+	// Other databases: everything is looked at again, each name once.
 	calls = 0
-	if ask(seen, "2"); calls != 6 {
+	if ask(seen, "2"); calls != 7 {
 		t.Fatalf("%d questions after the databases changed", calls)
 	}
 	// A day later it is worth a reminder.

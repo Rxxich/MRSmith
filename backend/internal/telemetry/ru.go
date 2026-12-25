@@ -3,18 +3,14 @@ package telemetry
 import (
 	"cmp"
 	_ "embed"
-	"encoding/json"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	bolt "go.etcd.io/bbolt"
 	"golang.org/x/net/idna"
-
-	"mrsmith/internal/nodeproto"
 )
 
 // Why a destination counts as Russian.
@@ -150,21 +146,19 @@ func (m *ruMem) forget(keys []string) {
 	}
 }
 
-func ruHits(w *nodeproto.XrayWindow, why func(string) string) []ruHit {
+func ruHits(r *winReader, w *winData, why *known[string], blocked *known[bool]) []ruHit {
 	var out []ruHit
-	for _, d := range w.Dests {
-		if Blocked(d.Out) {
+	for i := range w.dests {
+		d := &w.dests[i]
+		reason := why.of(d.host)
+		if reason == "" || blocked.of(d.out) {
 			continue
 		}
-		reason := why(d.Host)
-		if reason == "" {
-			continue
-		}
-		name := d.Host
+		name := r.hosts.list[d.host]
 		if !isAddr(name) {
 			name = SiteOf(name)
 		}
-		out = append(out, ruHit{user: d.User, name: name, why: reason, n: d.N})
+		out = append(out, ruHit{user: r.users.list[d.user], name: name, why: reason, n: d.n})
 	}
 	return out
 }
@@ -183,51 +177,33 @@ func (s *Store) Russian(q RuQuery) (*RuReport, error) {
 	}
 	var wins []win
 	have := map[string][]ruHit{}
-	known := map[string]bool{}
+	old := map[string]bool{}
+	r := newWinReader()
+	why, blocked := known[string]{n: &r.hosts, ask: q.Why}, known[bool]{n: &r.outs, ask: Blocked}
 	err := s.db.View(func(tx *bolt.Tx) error {
-		root := tx.Bucket(bXray)
-		for d := q.From.UTC().Truncate(24 * time.Hour); !d.After(q.To); d = d.Add(24 * time.Hour) {
-			b := root.Bucket(day(d))
-			if b == nil {
-				continue
+		return eachWindow(tx, q.From, q.To, "", func(k, v []byte, node string, start time.Time) error {
+			key, end := string(k), start.Add(windowLen)
+			hits, ok := s.ru.wins[key]
+			if !ok {
+				w, err := r.read(v)
+				if err != nil {
+					return nil
+				}
+				hits = ruHits(r, w, &why, &blocked)
 			}
-			err := b.ForEach(func(k, v []byte) error {
-				key := string(k)
-				ts, node, ok := strings.Cut(key, "|")
-				if !ok {
-					return nil
-				}
-				sec, _ := strconv.ParseInt(ts, 10, 64)
-				end := time.Unix(sec, 0).UTC().Add(windowLen)
-				if end.Before(q.From) || end.Add(-windowLen).After(q.To) {
-					return nil
-				}
-				hits, ok := s.ru.wins[key]
-				if !ok {
-					var w nodeproto.XrayWindow
-					if json.Unmarshal(v, &w) != nil {
-						return nil
-					}
-					hits = ruHits(&w, q.Why)
-				}
-				have[key] = hits
-				if len(hits) == 0 {
-					return nil
-				}
-				if !end.After(q.Seen) {
-					for _, h := range hits {
-						known[h.name] = true
-					}
-					return nil
-				}
-				wins = append(wins, win{node: node, end: end, hits: hits})
+			have[key] = hits
+			if len(hits) == 0 {
 				return nil
-			})
-			if err != nil {
-				return err
 			}
-		}
-		return nil
+			if !end.After(q.Seen) {
+				for _, h := range hits {
+					old[h.name] = true
+				}
+				return nil
+			}
+			wins = append(wins, win{node: node, end: end, hits: hits})
+			return nil
+		})
 	})
 	if err != nil {
 		return nil, err
@@ -238,7 +214,7 @@ func (s *Store) Russian(q RuQuery) (*RuReport, error) {
 	users, nodes, rows := map[string]bool{}, map[string]bool{}, map[string]*RuRow{}
 	for _, w := range wins {
 		for _, h := range w.hits {
-			if known[h.name] {
+			if old[h.name] {
 				continue
 			}
 			r := rows[h.name]

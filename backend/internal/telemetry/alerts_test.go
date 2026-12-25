@@ -100,7 +100,7 @@ func TestGuard(t *testing.T) {
 	*now = now.Add(time.Minute)
 	s.SetGuard("nodeA", &nodeproto.GuardReport{Entries: []nodeproto.GuardEntry{{Kind: "ban", IP: "6.6.6.6", First: now.Add(-50 * time.Minute), Until: now.Add(23 * time.Hour)}}})
 	var ban GuardRecord
-	s.EachGuard("nodeA", func(r GuardRecord) {
+	s.EachGuard("nodeA", time.Time{}, func(r GuardRecord) {
 		if r.Kind == "ban" {
 			ban = r
 		}
@@ -138,8 +138,7 @@ func TestGuard(t *testing.T) {
 	}
 }
 
-// Clients whose addresses the block lists stop, asked one by one and by
-// going over the clients.
+// Clients whose addresses the block lists stop, among few others and many.
 func TestBlockedClients(t *testing.T) {
 	s, now := open(t)
 	if err := s.AddXray("nodeB", []nodeproto.XrayWindow{{From: now.Add(-3 * time.Hour), Conns: []nodeproto.XrayConn{{User: "7", IP: "95.173.1.1", N: 2}, {User: "8", IP: "5.5.5.5", N: 1}}}}); err != nil {
@@ -149,7 +148,7 @@ func TestBlockedClients(t *testing.T) {
 		return nodeproto.GuardEntry{Kind: kind, IP: ip, First: now.Add(-ago), Until: now.Add(24 * time.Hour)}
 	}
 	list := []nodeproto.GuardEntry{hit("gov", "95.173.1.1", time.Hour), hit("skipa", "1.1.1.1", time.Minute), hit("ban", "5.5.5.5", time.Minute)}
-	for _, more := range []int{0, askEach + 1} {
+	for _, more := range []int{0, 700} {
 		for i := range more {
 			list = append(list, hit("skipa", fmt.Sprintf("9.9.%d.%d", i/250, i%250), time.Minute))
 		}

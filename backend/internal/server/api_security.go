@@ -473,7 +473,7 @@ func (s *Server) handleMap(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	err = s.tm.EachGuard(node, func(g telemetry.GuardRecord) {
+	err = s.tm.EachGuard(node, rawFrom, func(g telemetry.GuardRecord) {
 		// A ban is an event when it is made; a block list hit lasts while
 		// the address keeps knocking (the agent's table tells the last hit).
 		at := g.LastHit()

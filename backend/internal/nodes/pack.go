@@ -6,8 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"strconv"
 	"sync"
-	"time"
 
 	"mrsmith/internal/nodeproto"
 )
@@ -63,42 +63,150 @@ func squeeze(raw []byte) ([]byte, error) {
 	return b.Bytes(), nil
 }
 
-func unpackPoint(v []byte, m *nodeproto.Metrics) error { return unpackInto(v, m) }
-
 // unpackBrief reads only what the page with all nodes adds up: over a year
-// that is a hundred thousand points.
-func unpackBrief(v []byte, m *nodeproto.Metrics) error {
-	var b struct {
-		At       time.Time          `json:"at"`
-		CPU      float64            `json:"cpu"`
-		RxBps    float64            `json:"rxBps"`
-		TxBps    float64            `json:"txBps"`
-		TCPEstab uint64             `json:"tcpEstab"`
-		Guard    map[string]float64 `json:"guard"`
-		Secs     int                `json:"secs"`
-	}
-	if err := unpackInto(v, &b); err != nil {
+// that is hundreds of thousands of points.
+func unpackBrief(v []byte, b *brief) error {
+	buf := texts.Get().(*bytes.Buffer)
+	defer texts.Put(buf)
+	raw, err := unsqueeze(v, buf)
+	if err != nil {
 		return err
 	}
-	*m = nodeproto.Metrics{At: b.At, CPU: b.CPU, RxBps: b.RxBps, TxBps: b.TxBps, TCPEstab: b.TCPEstab, Guard: b.Guard, Secs: b.Secs}
+	if b.read(raw) {
+		return nil
+	}
+	var m nodeproto.Metrics
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return err
+	}
+	*b = briefOf(&m)
 	return nil
 }
 
-func unpackInto(v []byte, m any) error {
-	if len(v) == 0 {
-		return errPoint
+// read goes over the JSON of a point and stops for the few figures it wants:
+// json.Unmarshal takes ten times as long. false: it looks different from
+// what json.Marshal makes of nodeproto.Metrics.
+func (b *brief) read(raw []byte) bool {
+	*b = brief{}
+	return members(raw, func(key, val []byte) bool {
+		var err error
+		num := func(to *float64) { *to, err = strconv.ParseFloat(string(val), 64) }
+		switch string(key) {
+		case "at":
+			if len(val) < 2 || val[0] != '"' {
+				return false
+			}
+			err = b.at.UnmarshalText(val[1 : len(val)-1])
+		case "cpu":
+			num(&b.cpu)
+		case "rxBps":
+			num(&b.rx)
+		case "txBps":
+			num(&b.tx)
+		case "tcpEstab":
+			num(&b.conns)
+		case "secs":
+			b.secs, err = strconv.Atoi(string(val))
+		case "guard":
+			return members(val, func(_, val []byte) bool {
+				var v float64
+				v, err = strconv.ParseFloat(string(val), 64)
+				b.dropped += v
+				return err == nil
+			})
+		}
+		return err == nil
+	}) && !b.at.IsZero()
+}
+
+// members calls fn for each member of a JSON object without spaces and
+// escapes. false: it is not one, or fn said so.
+func members(raw []byte, fn func(key, val []byte) bool) bool {
+	if len(raw) < 2 || raw[0] != '{' {
+		return false
 	}
-	if v[0] != packDict {
-		return json.Unmarshal(v, m)
+	if raw[1] == '}' {
+		return len(raw) == 2
 	}
-	r := unpackers.Get().(io.ReadCloser)
-	defer unpackers.Put(r)
-	if err := r.(flate.Resetter).Reset(bytes.NewReader(v[1:]), []byte(packWords)); err != nil {
-		return err
+	for i := 1; ; i++ {
+		key := word(raw, i)
+		i += len(key)
+		if len(key) < 2 || i >= len(raw) || raw[i] != ':' {
+			return false
+		}
+		start, depth := i+1, 0
+	value:
+		for i++; i < len(raw); i++ {
+			switch raw[i] {
+			case '"':
+				w := word(raw, i)
+				if w == nil {
+					return false
+				}
+				i += len(w) - 1
+			case '{', '[':
+				depth++
+			case ',':
+				if depth == 0 {
+					break value
+				}
+			case '}', ']':
+				if depth == 0 {
+					break value
+				}
+				depth--
+			}
+		}
+		if i >= len(raw) || !fn(key[1:len(key)-1], raw[start:i]) {
+			return false
+		}
+		if raw[i] != ',' {
+			return raw[i] == '}' && i == len(raw)-1
+		}
 	}
-	raw, err := io.ReadAll(io.LimitReader(r, 64<<10))
+}
+
+// word is the string that begins there, with its quotes (nil: none, or one
+// with escapes).
+func word(raw []byte, i int) []byte {
+	if i >= len(raw) || raw[i] != '"' {
+		return nil
+	}
+	end := bytes.IndexByte(raw[i+1:], '"')
+	if end < 0 || bytes.IndexByte(raw[i+1:i+1+end], '\\') >= 0 {
+		return nil
+	}
+	return raw[i : i+end+2]
+}
+
+var texts = sync.Pool{New: func() any { return new(bytes.Buffer) }}
+
+func unpackPoint(v []byte, m *nodeproto.Metrics) error {
+	buf := texts.Get().(*bytes.Buffer)
+	defer texts.Put(buf)
+	raw, err := unsqueeze(v, buf)
 	if err != nil {
 		return err
 	}
 	return json.Unmarshal(raw, m)
+}
+
+// unsqueeze returns the JSON of a point; it may use buf for it.
+func unsqueeze(v []byte, buf *bytes.Buffer) ([]byte, error) {
+	if len(v) == 0 {
+		return nil, errPoint
+	}
+	if v[0] != packDict {
+		return v, nil
+	}
+	r := unpackers.Get().(io.ReadCloser)
+	defer unpackers.Put(r)
+	if err := r.(flate.Resetter).Reset(bytes.NewReader(v[1:]), []byte(packWords)); err != nil {
+		return nil, err
+	}
+	buf.Reset()
+	if _, err := buf.ReadFrom(io.LimitReader(r, 64<<10)); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
 }

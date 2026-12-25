@@ -237,8 +237,9 @@ export default function AttackMap() {
     : ''
   const data = useAsync(() => (qs ? api.get<MapData>(`security/map?${qs}`) : new Promise<MapData>(() => {})), [qs])
   // A tab in the background does not ask: the map is caught up when it is
-  // looked at again.
-  useInterval(() => { if (qs) data.poll() }, POLL_MS)
+  // looked at again. A whole day or week changes little, and with many nodes
+  // it is megabytes.
+  useInterval(() => { if (qs) data.poll() }, live ? POLL_MS : 60_000)
   const allNodes = useAsync(() => api.get<NodeList>('nodes'), [])
   // The heat changes slowly: it comes on its own every two minutes.
   const heatQS = cfg && visual.heat ? new URLSearchParams({ days: String(visual.heatDays), ...whose }).toString() : ''

@@ -24,7 +24,7 @@ import (
 )
 
 var (
-	bXray     = []byte("xray")      // day → "unix|node" → XrayWindow
+	bXray     = []byte("xray")      // day → "unix|node" → XrayWindow, see winpack.go
 	bXrayErr  = []byte("xray_err")  // node → seq → nodeLine
 	bDecision = []byte("decisions") // "node|id" → Decision
 	bAlert    = []byte("alerts")    // day → "unix|node|id" → Alert
@@ -34,6 +34,11 @@ var (
 const maxErrPerNode = 1000
 
 type Store struct {
+	// Memo is how long the answers to heavy questions are kept at least (0:
+	// not at all).
+	Memo time.Duration
+	memo memo
+
 	db   *bolt.DB
 	now  func() time.Time
 	keep time.Duration
@@ -54,6 +59,7 @@ type Store struct {
 
 // Open opens (or creates) the file; keepDays bounds how long data stays.
 func Open(path string, keepDays int) (*Store, error) {
+	compact(path)
 	db, err := bolt.Open(path, 0o600, &bolt.Options{Timeout: 3 * time.Second, NoFreelistSync: true})
 	if err != nil {
 		return nil, fmt.Errorf("telemetry: %w", err)
@@ -109,13 +115,9 @@ func (s *Store) AddXray(node string, ws []nodeproto.XrayWindow) error {
 			if err != nil {
 				return err
 			}
-			raw, err := json.Marshal(w)
-			if err != nil {
-				return err
-			}
 			key := strconv.FormatInt(w.From.Unix(), 10) + "|" + node
 			resent := b.Get([]byte(key)) != nil
-			if err := b.Put([]byte(key), raw); err != nil {
+			if err := b.Put([]byte(key), packWindow(&w)); err != nil {
 				return err
 			}
 			if resent {
@@ -215,6 +217,7 @@ func (s *Store) ForgetNode(node string) error {
 	s.gw.Lock()
 	defer s.gw.Unlock()
 	defer s.g.dropNode(node)
+	defer s.memo.clear()
 	return s.db.Update(func(tx *bolt.Tx) error {
 		if err := tx.Bucket(bXrayErr).DeleteBucket([]byte(node)); err != nil && !errors.Is(err, bolt.ErrBucketNotFound) {
 			return err

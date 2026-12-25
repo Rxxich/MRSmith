@@ -10,8 +10,6 @@ import (
 
 	"golang.org/x/net/idna"
 	"golang.org/x/net/publicsuffix"
-
-	"mrsmith/internal/nodeproto"
 )
 
 // Kinds of destination lists.
@@ -128,18 +126,70 @@ func isAddr(host string) bool {
 	return err == nil
 }
 
+// tally counts by a number. Most rows have one port and one outbound, so a
+// short list comes before a map.
+type tally struct {
+	few  []tallyRow
+	many map[int]int
+}
+
+type tallyRow struct{ k, n int }
+
+func (t *tally) add(k, n int) {
+	for i := range t.few {
+		if t.few[i].k == k {
+			t.few[i].n += n
+			return
+		}
+	}
+	if len(t.few) < 6 {
+		t.few = append(t.few, tallyRow{k, n})
+		return
+	}
+	if t.many == nil {
+		t.many = map[int]int{}
+	}
+	t.many[k] += n
+}
+
+// top returns the most frequent ones, n at most.
+func (t *tally) top(n int, less func(a, b int) int) []int {
+	l := slices.Clone(t.few)
+	for k, c := range t.many {
+		l = append(l, tallyRow{k, c})
+	}
+	slices.SortFunc(l, func(a, b tallyRow) int { return cmp.Or(b.n-a.n, less(a.k, b.k)) })
+	out := make([]int, 0, min(n, len(l)))
+	for _, r := range l[:min(n, len(l))] {
+		out = append(out, r.k)
+	}
+	return out
+}
+
 type partAcc struct {
 	conns int
-	users map[string]bool
-	ports map[int]int
+	users numbers
+	ports tally
 	last  time.Time
+}
+
+func (a *partAcc) add(d *winDest, at time.Time) {
+	a.conns += d.n
+	a.users.add(d.user)
+	if d.port != 0 {
+		a.ports.add(d.port, d.n)
+	}
+	if at.After(a.last) {
+		a.last = at
+	}
 }
 
 type destAcc struct {
 	partAcc
-	names map[string]bool
-	outs  map[string]int
-	nodes map[string]bool
+	key   string
+	names []string
+	outs  tally
+	nodes nodeSet
 	first time.Time
 	spark []int
 	info  AddrInfo
@@ -148,102 +198,132 @@ type destAcc struct {
 	through int
 }
 
-func (a *partAcc) add(d *nodeproto.XrayDest, at time.Time) {
-	a.conns += d.N
-	a.users[d.User] = true
-	if d.Port != 0 {
-		a.ports[d.Port] += d.N
-	}
-	if at.After(a.last) {
-		a.last = at
-	}
+// destWalk goes over the destinations that fit the filter and sums them up
+// by row.
+type destWalk struct {
+	*winFilter
+	q    *DestQuery
+	accs map[string]*destAcc
+	of   known[*destAcc] // the row of a name, nil: another kind
 }
 
-func newPart() partAcc { return partAcc{users: map[string]bool{}, ports: map[int]int{}} }
-
-// byCount lists keys, the most frequent first.
-func byCount[K cmp.Ordered](m map[K]int, n int) []K {
-	out := make([]K, 0, len(m))
-	for k := range m {
-		out = append(out, k)
-	}
-	slices.SortFunc(out, func(a, b K) int { return cmp.Or(m[b]-m[a], cmp.Compare(a, b)) })
-	return out[:min(n, len(out))]
+func (q *DestQuery) walk() *destWalk {
+	r := newWinReader()
+	w := &destWalk{winFilter: q.filter(r), q: q, accs: map[string]*destAcc{}}
+	w.of = known[*destAcc]{n: &r.hosts, ask: w.row}
+	return w
 }
 
-// dests walks the destinations that fit the filter.
-func (s *Store) dests(q *XrayQuery, fn func(node string, start, at time.Time, d *nodeproto.XrayDest)) error {
-	return s.eachXray(q.From, q.To, q.Node, func(node string, start, at time.Time, w *nodeproto.XrayWindow) {
-		match := q.matcher(w)
-		addresses(w)
-		for i := range w.Dests {
-			d := &w.Dests[i]
-			if match(d.User, d.IP) && q.destOK(d) {
-				fn(node, start, at, d)
+// row finds the row a name belongs to; it is asked once about each.
+func (w *destWalk) row(host string) *destAcc {
+	key, info := "", AddrInfo{}
+	switch addr := isAddr(host); {
+	case w.q.Kind == DestSite && !addr:
+		key = SiteOf(host)
+	case w.q.Kind == DestIP && addr:
+		key = host
+	case w.q.Kind == DestNet && addr && w.q.Info != nil:
+		in := w.q.Info(host)
+		key, info = strconv.FormatUint(uint64(in.ASN), 10), AddrInfo{ASN: in.ASN, Org: in.Org}
+	}
+	if key == "" {
+		return nil
+	}
+	a := w.accs[key]
+	if a == nil {
+		a = &destAcc{key: key, spark: make([]int, destBuckets), info: info}
+		w.accs[key] = a
+	}
+	a.names = append(a.names, host)
+	return a
+}
+
+// run calls fn for every destination that fits, with its row.
+func (w *destWalk) run(s *Store, fn func(node string, start, at time.Time, d *winDest, a *destAcc)) error {
+	q := &w.q.XrayQuery
+	return s.eachXray(q.From, q.To, q.Node, w.r, func(node string, start, at time.Time, win *winData) {
+		match := w.matcher(win)
+		win.addresses()
+		for i := range win.dests {
+			if d := &win.dests[i]; match(d.user, d.ip) && w.destOK(d) {
+				fn(node, start, at, d, w.of.of(d.host))
 			}
 		}
 	})
 }
 
-// keyer names the row a destination belongs to ("" — another kind).
-func (q *DestQuery) keyer() func(host string) (string, AddrInfo) {
-	type res struct {
-		key  string
-		info AddrInfo
-	}
-	memo := map[string]res{}
-	return func(host string) (string, AddrInfo) {
-		if r, ok := memo[host]; ok {
-			return r.key, r.info
-		}
-		var r res
-		switch addr := isAddr(host); {
-		case q.Kind == DestSite && !addr:
-			r.key = SiteOf(host)
-		case q.Kind == DestIP && addr:
-			r.key = host
-		case q.Kind == DestNet && addr && q.Info != nil:
-			in := q.Info(host)
-			r.key = strconv.FormatUint(uint64(in.ASN), 10)
-			r.info = AddrInfo{ASN: in.ASN, Org: in.Org}
-		}
-		memo[host] = r
-		return r.key, r.info
-	}
-}
-
-func (a *destAcc) row(key string) DestRow {
-	title, err := idna.ToUnicode(key)
-	if err != nil || title == key {
-		title = ""
-	}
-	return DestRow{Key: key, Title: title, Conns: a.conns, Users: len(a.users), Names: len(a.names), Ports: byCount(a.ports, 6), Outs: byCount(a.outs, 4),
-		Nodes: keys(a.nodes), First: a.first, Last: a.last, Spark: a.spark, Ru: a.why, RuConns: a.through, AddrInfo: a.info}
-}
-
-func (q *DestQuery) into(a *destAcc, node string, start, at time.Time, d *nodeproto.XrayDest) {
+func (w *destWalk) into(a *destAcc, node string, start, at time.Time, d *winDest) {
 	a.add(d, at)
-	a.names[d.Host], a.nodes[node] = true, true
-	if d.Out != "" {
-		a.outs[d.Out] += d.N
+	a.nodes.add(node)
+	if d.out != 0 {
+		a.outs.add(int(d.out), d.n)
 	}
-	if q.Ru != nil {
-		if why := q.Ru(d.Host); why != "" {
-			a.why = why
-			if !Blocked(d.Out) {
-				a.through += d.N
-			}
+	if why := w.ru.of(d.host); why != "" {
+		a.why = why
+		if !w.blocked.of(d.out) {
+			a.through += d.n
 		}
 	}
 	if a.first.IsZero() || start.Before(a.first) {
 		a.first = start
 	}
-	i := int(float64(start.Sub(q.From)) / float64(q.To.Sub(q.From)) * destBuckets)
-	a.spark[min(max(i, 0), destBuckets-1)] += d.N
+	i := int(float64(start.Sub(w.q.From)) / float64(w.q.To.Sub(w.q.From)) * destBuckets)
+	a.spark[min(max(i, 0), destBuckets-1)] += d.n
 }
 
-func newDest(info AddrInfo) *destAcc {
-	return &destAcc{partAcc: newPart(), names: map[string]bool{}, outs: map[string]int{}, nodes: map[string]bool{}, spark: make([]int, destBuckets), info: info}
+func (w *destWalk) ports(t *tally, n int) []int { return t.top(n, cmp.Compare[int]) }
+
+func (w *destWalk) destRow(a *destAcc) DestRow {
+	title, err := idna.ToUnicode(a.key)
+	if err != nil || title == a.key {
+		title = ""
+	}
+	outs := []string{}
+	for _, id := range a.outs.top(4, func(x, y int) int { return cmp.Compare(w.r.outs.list[x], w.r.outs.list[y]) }) {
+		outs = append(outs, w.r.outs.list[id])
+	}
+	return DestRow{Key: a.key, Title: title, Conns: a.conns, Users: a.users.n, Names: len(a.names), Ports: w.ports(&a.ports, 6), Outs: outs,
+		Nodes: a.nodes.sorted(), First: a.first, Last: a.last, Spark: a.spark, Ru: a.why, RuConns: a.through, AddrInfo: a.info}
+}
+
+// destSum is every row of one kind, in no order.
+type destSum struct {
+	DestReport
+	names [][]string // of each row
+}
+
+func (s *Store) sumDests(q DestQuery) (*destSum, error) {
+	w := q.walk()
+	sum := &destSum{}
+	var hosts numbers
+	err := w.run(s, func(node string, start, at time.Time, d *winDest, a *destAcc) {
+		hosts.add(d.host)
+		if a != nil {
+			sum.Conns += d.n
+			w.into(a, node, start, at, d)
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+	sites, nets := map[string]bool{}, map[uint]bool{}
+	for id := range hosts.all() {
+		h := w.r.hosts.list[id]
+		if !isAddr(h) {
+			sites[SiteOf(h)] = true
+			continue
+		}
+		sum.IPs++
+		if q.Info != nil {
+			nets[q.Info(h).ASN] = true
+		}
+	}
+	sum.Sites, sum.Nets = len(sites), len(nets)
+	for _, a := range w.accs {
+		sum.Rows = append(sum.Rows, w.destRow(a))
+		sum.names = append(sum.names, a.names)
+	}
+	return sum, nil
 }
 
 // QueryDests lists the destinations of one kind, a page at a time.
@@ -253,47 +333,18 @@ func (s *Store) QueryDests(q DestQuery) (*DestReport, error) {
 		q.Limit = 50
 	}
 	q.Text = strings.ToLower(strings.TrimSpace(q.Text))
-	rep := &DestReport{Rows: []DestRow{}}
-	accs := map[string]*destAcc{}
-	key := q.keyer()
-	hosts := map[string]bool{}
-	err := s.dests(&q.XrayQuery, func(node string, start, at time.Time, d *nodeproto.XrayDest) {
-		hosts[d.Host] = true
-		k, info := key(d.Host)
-		if k == "" {
-			return
-		}
-		rep.Conns += d.N
-		a := accs[k]
-		if a == nil {
-			a = newDest(info)
-			accs[k] = a
-		}
-		q.into(a, node, start, at, d)
-	})
+	sum, err := remember(s, q.key("dests "+q.Kind+strconv.FormatBool(q.Info != nil)), func() (*destSum, error) { return s.sumDests(q) })
 	if err != nil {
 		return nil, err
 	}
-	sites, nets := map[string]bool{}, map[uint]bool{}
-	for h := range hosts {
-		if !isAddr(h) {
-			sites[SiteOf(h)] = true
-			continue
-		}
-		rep.IPs++
-		if q.Info != nil {
-			nets[q.Info(h).ASN] = true
-		}
-	}
-	rep.Sites, rep.Nets = len(sites), len(nets)
-
-	rows := make([]DestRow, 0, len(accs))
-	for k, a := range accs {
+	rep := sum.DestReport
+	rows := make([]DestRow, 0, len(sum.Rows))
+	for i, r := range sum.Rows {
 		if q.Kind == DestIP && q.Info != nil && q.Text != "" {
-			a.info = q.Info(k)
+			r.AddrInfo = q.Info(r.Key)
 		}
-		if q.Text == "" || q.found(k, a) {
-			rows = append(rows, a.row(k))
+		if q.Text == "" || q.found(&r, sum.names[i]) {
+			rows = append(rows, r)
 		}
 	}
 	slices.SortFunc(rows, func(a, b DestRow) int {
@@ -315,7 +366,7 @@ func (s *Store) QueryDests(q DestQuery) (*DestReport, error) {
 			rep.Rows[i].AddrInfo = q.Info(rep.Rows[i].Key)
 		}
 	}
-	return rep, nil
+	return &rep, nil
 }
 
 func cmpKeys(a, b DestRow) int {
@@ -328,25 +379,16 @@ func cmpKeys(a, b DestRow) int {
 }
 
 // found: the search text is in the name of the row or in what it holds.
-func (q *DestQuery) found(key string, a *destAcc) bool {
-	in := a.info
+func (q *DestQuery) found(r *DestRow, names []string) bool {
+	in := r.AddrInfo
 	if q.Kind != DestSite {
 		if strings.Contains(strings.ToLower(in.Org), q.Text) || (in.ASN != 0 && strings.TrimPrefix(q.Text, "as") == strconv.FormatUint(uint64(in.ASN), 10)) ||
 			strings.HasPrefix(strings.ToLower(in.CountryName), q.Text) {
 			return true
 		}
 	}
-	if q.Kind == DestSite {
-		if title, err := idna.ToUnicode(key); err == nil && strings.Contains(title, q.Text) {
-			return true
-		}
-	}
-	for n := range a.names {
-		if strings.Contains(n, q.Text) {
-			return true
-		}
-	}
-	return false
+	return q.Kind == DestSite && strings.Contains(r.Title, q.Text) ||
+		slices.ContainsFunc(names, func(n string) bool { return strings.Contains(n, q.Text) })
 }
 
 // Dest tells everything about one row of the list.
@@ -355,59 +397,59 @@ func (s *Store) Dest(q DestQuery, want string) (*DestDetail, error) {
 	if q.Limit <= 0 {
 		q.Limit = 50
 	}
-	key := q.keyer()
-	a := newDest(AddrInfo{})
-	names, users := map[string]*partAcc{}, map[string]*partAcc{}
-	from := map[string]map[string]*ipAcc{} // user → address
-	part := func(m map[string]*partAcc, k string) *partAcc {
+	w := q.walk()
+	names, users := map[int32]*partAcc{}, map[int32]*partAcc{}
+	from := map[int32]map[int32]*ipAcc{} // user → address
+	part := func(m map[int32]*partAcc, k int32) *partAcc {
 		p := m[k]
 		if p == nil {
-			n := newPart()
-			p = &n
+			p = &partAcc{}
 			m[k] = p
 		}
 		return p
 	}
-	err := s.dests(&q.XrayQuery, func(node string, start, at time.Time, d *nodeproto.XrayDest) {
-		k, info := key(d.Host)
-		if k == "" || k != want {
+	err := w.run(s, func(node string, start, at time.Time, d *winDest, a *destAcc) {
+		if a == nil || a.key != want {
 			return
 		}
-		a.info = info
-		q.into(a, node, start, at, d)
-		part(names, d.Host).add(d, at)
-		part(users, d.User).add(d, at)
-		if from[d.User] == nil {
-			from[d.User] = map[string]*ipAcc{}
+		w.into(a, node, start, at, d)
+		part(names, d.host).add(d, at)
+		part(users, d.user).add(d, at)
+		if from[d.user] == nil {
+			from[d.user] = map[int32]*ipAcc{}
 		}
-		addr(from[d.User], d.IP).add(d.N, node, at)
+		addr(from[d.user], d.ip).add(d.n, node, at)
 	})
 	if err != nil {
 		return nil, err
 	}
-	out := &DestDetail{Row: a.row(want)}
+	a := w.accs[want]
+	if a == nil {
+		a = &destAcc{key: want, spark: make([]int, destBuckets)}
+	}
+	out := &DestDetail{Row: w.destRow(a)}
 	if q.Kind == DestIP && q.Info != nil {
 		out.Row.AddrInfo = q.Info(want)
 	}
-	list := func(m map[string]*partAcc) []DestPart {
+	list := func(m map[int32]*partAcc, n *words) []DestPart {
 		l := make([]DestPart, 0, len(m))
-		for n, p := range m {
-			l = append(l, DestPart{Name: n, Conns: p.conns, Users: len(p.users), Ports: byCount(p.ports, 4), Last: p.last})
+		for id, p := range m {
+			l = append(l, DestPart{Name: n.list[id], Conns: p.conns, Users: p.users.n, Ports: w.ports(&p.ports, 4), Last: p.last})
 		}
 		slices.SortFunc(l, func(a, b DestPart) int { return cmp.Or(b.Conns-a.Conns, cmp.Compare(a.Name, b.Name)) })
 		return l
 	}
-	all, who := list(names), list(users)
+	all, who := list(names, &w.r.hosts), list(users, &w.r.users)
 	out.Names, out.UserList = first(all, q.Limit), first(who, q.Limit)
 	out.MoreNames, out.MoreUsers = len(all)-len(out.Names), len(who)-len(out.UserList)
 	for i := range out.UserList {
 		u := &out.UserList[i]
-		for ip, a := range from[u.Name] {
-			if ip == "" {
+		for ip, a := range from[w.r.users.id([]byte(u.Name))] {
+			if ip == 0 {
 				u.Unsure = a.conns
 				continue
 			}
-			u.Addrs = append(u.Addrs, ClientAddr{IP: ip, Conns: a.conns, Nodes: keys(a.nodes), Last: a.last})
+			u.Addrs = append(u.Addrs, ClientAddr{IP: w.r.ips.list[ip], Conns: a.conns, Nodes: a.nodes.sorted(), Last: a.last})
 		}
 		slices.SortFunc(u.Addrs, func(a, b ClientAddr) int { return cmp.Or(b.Conns-a.Conns, cmp.Compare(a.IP, b.IP)) })
 		u.Addrs = u.Addrs[:min(len(u.Addrs), maxAddrs)]

@@ -272,7 +272,15 @@ func serve() error {
 	if err != nil {
 		return err
 	}
+	tm.Memo = 15 * time.Second
 	defer tm.Close()
+	go func() {
+		if n, err := tm.PackOld(ctx); err != nil && ctx.Err() == nil {
+			log.Warn("старые логи Xray не сжаты", "err", err)
+		} else if n > 0 {
+			log.Info("старые логи Xray сжаты", "count", n)
+		}
+	}()
 	go func() {
 		t := time.NewTicker(6 * time.Hour)
 		defer t.Stop()

@@ -22,7 +22,7 @@ func TestGuardMirror(t *testing.T) {
 	s.now = func() time.Time { return now }
 	keys := func(s *Store) []string {
 		var out []string
-		_ = s.EachGuard("", func(r GuardRecord) {
+		_ = s.EachGuard("", time.Time{}, func(r GuardRecord) {
 			out = append(out, r.Node+"|"+r.Kind+"|"+r.IP+"|"+r.End().Format(time.RFC3339))
 		})
 		sort.Strings(out)

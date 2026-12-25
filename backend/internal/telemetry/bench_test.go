@@ -64,7 +64,7 @@ func BenchmarkMapSources(b *testing.B) {
 			for b.Loop() {
 				n := 0
 				_ = s.EachAlert(from, now, "", func(Alert) { n++ })
-				_ = s.EachGuard("", func(g GuardRecord) {
+				_ = s.EachGuard("", from, func(g GuardRecord) {
 					if !g.LastHit().Before(from) {
 						n++
 					}

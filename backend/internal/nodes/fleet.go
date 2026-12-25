@@ -66,26 +66,43 @@ func fleetStep(span, least time.Duration) time.Duration {
 	return fleetSteps[len(fleetSteps)-1]
 }
 
+// brief is what of a point the page with all nodes adds up: a hundred
+// thousand of them for thirty nodes over a day, and as many over a year.
+type brief struct {
+	at      time.Time
+	cpu     float64
+	rx, tx  float64
+	conns   float64
+	dropped float64
+	secs    int
+}
+
+func briefOf(m *nodeproto.Metrics) brief {
+	b := brief{at: m.At, cpu: m.CPU, rx: m.RxBps, tx: m.TxBps, conns: float64(m.TCPEstab), secs: m.Secs}
+	for _, v := range m.Guard {
+		b.dropped += v
+	}
+	return b
+}
+
 // stretch returns the points of a node over a period and how long each is:
 // from memory when it has them, from the file otherwise.
-func (s *Service) stretch(id string, from, to, now time.Time) ([]nodeproto.Metrics, time.Duration, error) {
+func (s *Service) stretch(id string, from, to, now time.Time) ([]brief, time.Duration, error) {
 	t := windowTier(from, to, now)
-	if !from.Before(now.Add(-t.keep)) {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		l := s.live[id]
-		if l == nil {
-			return nil, t.step, nil
-		}
-		for r, i := range map[Range]int{RangeDay: 0, RangeWeek: 1, RangeMonth: 2} {
-			if tiers[i].key == t.key {
-				return l.history(r), t.step, nil
-			}
-		}
-		return l.history(RangeHour), t.step, nil
+	if from.Before(now.Add(-t.keep)) {
+		return window(s, id, from, to, now, t, unpackBrief, briefOf, func(b *brief) time.Time { return b.at })
 	}
-	pts, step, err := s.window(id, from, to, now, t, unpackBrief)
-	return pts, step, err
+	var out []brief
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if l := s.live[id]; l != nil {
+		l.each(t.key, func(m *nodeproto.Metrics) {
+			if !m.At.Before(from) && m.At.Before(to) {
+				out = append(out, briefOf(m))
+			}
+		})
+	}
+	return out, t.step, nil
 }
 
 // Fleet adds the nodes up over a period, or tells about one of them. Points
@@ -117,7 +134,7 @@ func (s *Service) Fleet(from, to time.Time, only string) (*Fleet, error) {
 		out.Points[i].Open = from.Add(time.Duration(i+1) * step).After(now)
 	}
 	type read struct {
-		pts  []nodeproto.Metrics
+		pts  []brief
 		each time.Duration
 		err  error
 	}
@@ -142,18 +159,18 @@ func (s *Service) Fleet(from, to time.Time, only string) (*Fleet, error) {
 		if err != nil {
 			return nil, err
 		}
-		slot := func(m nodeproto.Metrics) int {
-			if m.At.Before(from) || !m.At.Before(to) {
+		slot := func(b *brief) int {
+			if b.at.Before(from) || !b.at.Before(to) {
 				return -1
 			}
-			return int(m.At.Sub(from) / step)
+			return int(b.at.Sub(from) / step)
 		}
 		var sum FleetNode
 		seen := 0
 		for lo := 0; lo < len(pts); {
-			i := slot(pts[lo])
+			i := slot(&pts[lo])
 			hi := lo + 1
-			for hi < len(pts) && slot(pts[hi]) == i {
+			for hi < len(pts) && slot(&pts[hi]) == i {
 				hi++
 			}
 			part := pts[lo:hi]
@@ -162,29 +179,28 @@ func (s *Service) Fleet(from, to time.Time, only string) (*Fleet, error) {
 				continue
 			}
 			p := &out.Points[i]
-			m := Average(part)
 			p.Nodes++
-			p.Rx += m.RxBps
-			p.Tx += m.TxBps
-			p.Conns += float64(m.TCPEstab)
-			p.CPU += m.CPU
-			p.CPUMax = max(p.CPUMax, m.CPU)
-			for _, v := range m.Guard {
-				p.Dropped += v
-			}
+			cpu, of := 0.0, float64(len(part))
 			for _, x := range part {
-				sec := float64(x.Secs)
-				if x.Secs == 0 {
+				cpu += x.cpu / of
+				p.Rx += x.rx / of
+				p.Tx += x.tx / of
+				p.Conns += x.conns / of
+				p.Dropped += x.dropped / of
+				sec := float64(x.secs)
+				if x.secs == 0 {
 					sec = each.Seconds()
 				}
-				p.RxSum += x.RxBps * sec
-				p.TxSum += x.TxBps * sec
-				sum.Rx += x.RxBps * sec
-				sum.Tx += x.TxBps * sec
+				p.RxSum += x.rx * sec
+				p.TxSum += x.tx * sec
+				sum.Rx += x.rx * sec
+				sum.Tx += x.tx * sec
 			}
+			p.CPU += cpu
+			p.CPUMax = max(p.CPUMax, cpu)
 			seen++
-			sum.CPU += m.CPU
-			sum.CPUMax = max(sum.CPUMax, m.CPU)
+			sum.CPU += cpu
+			sum.CPUMax = max(sum.CPUMax, cpu)
 		}
 		if seen > 0 {
 			sum.CPU = round1(sum.CPU / float64(seen))
