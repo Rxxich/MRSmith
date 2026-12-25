@@ -138,7 +138,7 @@ func (s *Server) dispatch(w http.ResponseWriter, r *http.Request) {
 		r2 := r.Clone(r.Context())
 		r2.URL.Path = "/" + strings.TrimPrefix(p, panel)
 		r2.URL.RawPath = ""
-		s.api.ServeHTTP(w, r2)
+		s.api.ServeHTTP(mayPack(w, r2), r2)
 	case strings.HasPrefix(p, panel) || p+"/" == panel:
 		setPanelHeaders(w.Header())
 		s.spa.ServeHTTP(w, r)

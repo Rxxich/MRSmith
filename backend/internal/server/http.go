@@ -1,6 +1,7 @@
 package server
 
 import (
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"net/netip"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"mrsmith/internal/apperr"
@@ -19,10 +21,76 @@ import (
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(status)
-	enc := json.NewEncoder(w)
+	out := &jsonWriter{w: w, status: status}
+	enc := json.NewEncoder(out)
 	enc.SetEscapeHTML(true)
 	_ = enc.Encode(v)
+	out.close()
+}
+
+// packable marks an answer that may go gzipped: data of a page, asked for by
+// a browser that takes gzip. Only writeJSON looks at it, files go as they are.
+type packable struct{ http.ResponseWriter }
+
+func (w packable) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+// mayPack lets the answer go gzipped. A proxy in front may not do it: most
+// are set up without. Answers about the session stay plain: their size must
+// tell nothing about the keys in them.
+func mayPack(w http.ResponseWriter, r *http.Request) http.ResponseWriter {
+	if strings.HasPrefix(r.URL.Path, "/api/auth/") {
+		return w
+	}
+	w.Header().Add("Vary", "Accept-Encoding")
+	if !acceptsGzip(r) {
+		return w
+	}
+	return packable{w}
+}
+
+// packFrom: a smaller answer fits into one packet anyway.
+const packFrom = 1 << 10
+
+// The fastest level: the next ones take four times as long to save a tenth.
+var packers = sync.Pool{New: func() any {
+	zw, _ := gzip.NewWriterLevel(io.Discard, gzip.BestSpeed)
+	return zw
+}}
+
+// jsonWriter takes what an encoder writes, all of it at once, and sends it
+// packed if that is allowed and worth it.
+type jsonWriter struct {
+	w      http.ResponseWriter
+	status int
+	begun  bool
+	zw     *gzip.Writer
+}
+
+func (o *jsonWriter) Write(b []byte) (int, error) {
+	if !o.begun {
+		o.begun = true
+		if _, ok := o.w.(packable); ok && len(b) >= packFrom {
+			o.w.Header().Set("Content-Encoding", "gzip")
+			o.zw = packers.Get().(*gzip.Writer)
+			o.zw.Reset(o.w)
+		}
+		o.w.WriteHeader(o.status)
+	}
+	if o.zw != nil {
+		return o.zw.Write(b)
+	}
+	return o.w.Write(b)
+}
+
+func (o *jsonWriter) close() {
+	if !o.begun { // nothing could be encoded
+		o.w.WriteHeader(o.status)
+	}
+	if o.zw != nil {
+		_ = o.zw.Close()
+		o.zw.Reset(io.Discard) // holds no answer while it waits
+		packers.Put(o.zw)
+	}
 }
 
 type errorBody struct {
