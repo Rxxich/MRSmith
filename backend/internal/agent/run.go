@@ -54,6 +54,7 @@ type Agent struct {
 	jobs    *jobs
 	watch   *nodeWatch
 	protect *protector
+	tor     *torrents
 	// runCtx lives as long as the agent: jobs outlast a sync.
 	runCtx context.Context
 
@@ -93,6 +94,7 @@ func New(cfg *Config, log *slog.Logger) *Agent {
 	a.out = newOutbound(cfg.Panel, a.now)
 	a.nearby = newNearby(a.client, cfg, a.now, log)
 	a.protect = newProtector(a)
+	a.tor = newTorrents(a)
 	a.runCtx = context.Background()
 	return a
 }
@@ -172,6 +174,7 @@ func (a *Agent) gather(ctx context.Context) (req nodeproto.SyncRequest, pkgsGen 
 		info.Guard = &gs
 	}
 	req.Guard = a.guard.report()
+	info.Torrent, req.Torrent = a.tor.status(), a.tor.take()
 	info.Remnanode = a.watch.status(sysCtx)
 	req.Job = a.jobs.report()
 	// A job that ended goes out with the server as it left it.
@@ -202,6 +205,7 @@ func (a *Agent) sync(ctx context.Context, failures *int) time.Duration {
 			a.xray.putBack(req.Xray, req.XrayErrors)
 		}
 		a.cs.putBackAlerts(req.CrowdSecAlerts)
+		a.tor.putBack(req.Torrent)
 		*failures++
 		var se *StatusError
 		if errors.As(err, &se) && (se.Status == http.StatusUnauthorized || se.Status == http.StatusForbidden) {
@@ -239,6 +243,9 @@ func (a *Agent) sync(ctx context.Context, failures *int) time.Duration {
 	a.protect.confirm(ctx)
 	a.protect.handle(ctx, res.Guard)
 	protectMoved := a.protect.state() != before
+	watched := *a.tor.status()
+	a.tor.handle(ctx, res.Torrent)
+	torrentMoved := *a.tor.status() != watched
 	for _, st := range req.Certs {
 		if cur := a.certState[st.ID+"/"+st.Target]; cur == st {
 			delete(a.certDirty, st.ID+"/"+st.Target)
@@ -258,7 +265,7 @@ func (a *Agent) sync(ctx context.Context, failures *int) time.Duration {
 		interval = jobPollFast
 	}
 	// The panel hears at once that a protection is applied or confirmed.
-	if protectMoved || len(a.unbanned) > 0 {
+	if protectMoved || torrentMoved || len(a.unbanned) > 0 {
 		interval = 3 * time.Second
 	}
 	return interval
@@ -273,6 +280,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		access: &tailer{path: rooted(dir + "/access.log")},
 		errs:   &tailer{path: rooted(dir + "/error.log")},
 		now:    a.now,
+		visit:  a.tor.visit,
 	}
 	probeLeftovers()
 	go a.xray.run(ctx)
@@ -280,6 +288,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	go a.nearby.run(ctx)
 	go a.waitLoop(ctx)
 	go a.out.run(ctx)
+	go a.tor.run(ctx)
 	go a.keepLoop(ctx)
 	go a.packagesLoop(ctx)
 	ports := time.NewTicker(sampleEvery)

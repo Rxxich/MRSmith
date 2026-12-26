@@ -6,6 +6,7 @@ import {
   IconFileSearch,
   IconInbox,
   IconListDetails,
+  IconMagnet,
   IconServer2,
   IconSettings,
   IconShieldCheck,
@@ -31,6 +32,7 @@ export const SERVERS: Section[] = [
   { to: '/infra/protect', label: 'Защита', icon: IconShieldCheck, words: 'nftables флуд блок-листы ddos' },
   { to: '/infra/security', label: 'Безопасность', icon: IconShieldLock, words: 'crowdsec баны срабатывания разбан' },
   { to: '/infra/xray', label: 'Логи Xray', icon: IconFileSearch, words: 'клиенты подключения куда ходили россия' },
+  { to: '/infra/torrents', label: 'Торренты', icon: IconMagnet, words: 'torrent bittorrent раздачи кто качает отчёт' },
   { to: '/infra/certs', label: 'Сертификаты', icon: IconCertificate, words: 'ssl tls let’s encrypt dns cloudflare' },
 ]
 

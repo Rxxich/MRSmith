@@ -18,7 +18,7 @@ func TestParseXray(t *testing.T) {
 		ok   bool
 	}{
 		{"2026/12/16 10:00:01.123456 from 1.2.3.4:5555 accepted tcp:www.x.com:443 [VLESS_TCP >> DIRECT] email: 101", xrayLine{IP: "1.2.3.4", Accepted: true, Host: "www.x.com", Port: 443, Out: "DIRECT", User: "101"}, true},
-		{"2026/12/16 10:00:02.000001 from tcp:5.6.7.8:6000 accepted udp:8.8.8.8:53 [IN -> BLOCK] email: 102", xrayLine{IP: "5.6.7.8", Accepted: true, Host: "8.8.8.8", Port: 53, Out: "BLOCK", User: "102"}, true},
+		{"2026/12/16 10:00:02.000001 from tcp:5.6.7.8:6000 accepted udp:8.8.8.8:53 [IN -> BLOCK] email: 102", xrayLine{IP: "5.6.7.8", Accepted: true, Host: "8.8.8.8", Port: 53, Out: "BLOCK", User: "102", UDP: true}, true},
 		{"2026/12/16 10:00:03.000001 from [2a00:1640::5]:7000 accepted tcp:[2001:db8::1]:443 [IN ==> OUT] email: 103", xrayLine{IP: "2a00:1640::5", Accepted: true, Host: "2001:db8::1", Port: 443, Out: "OUT", User: "103"}, true},
 		{"2026/12/16 10:00:04.000001 from [::ffff:9.9.9.9]:7000 accepted tcp:API.Telegram.org:443 [IN >> DIRECT] email: 104", xrayLine{IP: "9.9.9.9", Accepted: true, Host: "api.telegram.org", Port: 443, Out: "DIRECT", User: "104"}, true},
 		{"2026/12/16 10:00:05.000001 from 4.4.4.4:1111 rejected  proxy/vless/encoding: invalid request user id", xrayLine{IP: "4.4.4.4"}, true},

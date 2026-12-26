@@ -136,9 +136,10 @@ func (s *Store) EachOut(from, to time.Time, node string, fn func(node string, at
 	})
 }
 
-func (s *Store) pruneOut(tx *bolt.Tx) error {
+// pruneDays drops the days of a bucket older than the keep period.
+func (s *Store) pruneDays(tx *bolt.Tx, bucket []byte) error {
 	cut := string(day(s.now().Add(-s.keep)))
-	root := tx.Bucket(bOut)
+	root := tx.Bucket(bucket)
 	var old [][]byte
 	_ = root.ForEachBucket(func(name []byte) error {
 		if string(name) < cut {
@@ -154,8 +155,9 @@ func (s *Store) pruneOut(tx *bolt.Tx) error {
 	return nil
 }
 
-func forgetOut(tx *bolt.Tx, node string) error {
-	root := tx.Bucket(bOut)
+// forgetIn drops the "unix|node" rows of a node from a bucket of days.
+func forgetIn(tx *bolt.Tx, bucket []byte, node string) error {
+	root := tx.Bucket(bucket)
 	return root.ForEachBucket(func(name []byte) error {
 		b := root.Bucket(name)
 		var gone [][]byte

@@ -47,6 +47,7 @@ type Info struct {
 	Xray     *XrayStatus     `json:"xray,omitempty"`
 	CrowdSec *CrowdSecStatus `json:"crowdsec,omitempty"`
 	Guard    *GuardStatus    `json:"guard,omitempty"`
+	Torrent  *TorrentStatus  `json:"torrent,omitempty"`
 	// Remnanode is the node software, when Docker is there.
 	Remnanode *RemnanodeStatus `json:"remnanode,omitempty"`
 	// System is the tuning of the server: optimization, sshd, updates.
@@ -212,6 +213,8 @@ type SyncRequest struct {
 	Xray []XrayWindow `json:"xray,omitempty"`
 	// Out says where the server itself connected to.
 	Out []OutWindow `json:"out,omitempty"`
+	// Torrent holds finished 5-minute windows of the torrent watch.
+	Torrent []TorrentWindow `json:"torrent,omitempty"`
 	// XrayErrors are new warnings and errors from the Xray error log.
 	XrayErrors []LogLine `json:"xrayErrors,omitempty"`
 	// CrowdSec is the full list of active local decisions, sent when it
@@ -429,6 +432,8 @@ type SyncResponse struct {
 	Job *Job `json:"job,omitempty"`
 	// Guard is the protection this node should have (nil: no word on it).
 	Guard *GuardSpec `json:"guard,omitempty"`
+	// Torrent is what this node should do about torrents (nil: no word on it).
+	Torrent *TorrentSpec `json:"torrent,omitempty"`
 	// Unban lists addresses to let in again: their CrowdSec decisions and
 	// guard bans go (only for nodes in manage mode).
 	Unban []string `json:"unban,omitempty"`

@@ -587,7 +587,7 @@ function ServerFacts({ node: n, outdated, onAgent }: { node: NodeView; outdated:
   )
 }
 
-const AGENT_OFF = 'systemctl disable --now mrsmith-agent; rm -rf /usr/local/bin/mrsmith-agent /etc/mrsmith-agent /etc/systemd/system/mrsmith-agent.service'
+const AGENT_OFF = 'systemctl disable --now mrsmith-agent; nft delete table inet mrsmith_torrent 2>/dev/null; rm -rf /usr/local/bin/mrsmith-agent /etc/mrsmith-agent /etc/systemd/system/mrsmith-agent.service'
 
 /** Two ways to delete: the data stays for some days, or goes at once. */
 function DeleteNode({ node: n, open, onClose, onDone }: { node: NodeView; open: boolean; onClose: () => void; onDone: () => void }) {

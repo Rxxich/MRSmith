@@ -450,6 +450,35 @@ async function run() {
     if (own.includes('202')) throw new Error(`Others are there too: ${own}`)
   })
 
+  await step('Torrents are watched on a server and told of, the report names nobody', async () => {
+    await page.go(`${base}/infra/nodes`)
+    const own = await addNode({ hostname: 'Раздающий', torrent: { mode: 'watch' }, xray: { accessLog: '/var/log/remnanode/access.log' } })
+    await page.text('подключилась', 15_000)
+    await page.click('dialog[open] button', 'Готово')
+    await page.go(`${base}/infra/torrents`)
+    const box = `[...document.querySelectorAll('.tor-nodes .switch')].find((x) => x.innerText.includes('Раздающий'))`
+    await page.until('the switch', `${box}?.innerText.includes('выключается')`)
+    await page.get(`${box}.querySelector('input').click()`)
+    await page.until('the watch', `${box}?.innerText.includes('считает') && ${box}.querySelector('input').checked`)
+    const from = new Date(Math.floor(Date.now() / 300_000) * 300_000 - 300_000).toISOString()
+    await own.sync({
+      torrent: [{
+        from, secs: 300, all: 4e9, udp: 9e8, tcp: 1e8,
+        users: [{ u: 'качает', ip: '198.51.100.9', ports: 1, conns: 2, udp: 8e8, tcp: 1e8, maybe: 4 }, { ports: 1, udp: 1e8 }],
+        others: [{ u: 'играет', ip: '198.51.100.10', h: '203.0.113.5', p: 5222, n: 3 }],
+      }],
+    })
+    await page.go(`${base}/infra/torrents?range=hour`)
+    await page.until('the client', `[...document.querySelectorAll('.dest-row')].some((x) => x.innerText.includes('качает') && x.innerText.includes('858 МБ'))`)
+    await page.until('whom blocking would hit', `[...document.querySelectorAll('.rej-tr')].some((x) => x.innerText.includes('203.0.113.5:5222') && x.innerText.includes('играет'))`)
+    await page.text('25% трафика')
+    const text = await page.get(`fetch('api/torrents/report?range=hour', { headers: { 'X-Requested-With': 'MRSmith' } }).then((r) => r.text())`)
+    if (!text.includes('клиент 1: 800.0 МБ / 100.0 МБ')) throw new Error(`Not in the report: ${text}`)
+    for (const name of ['качает', 'играет', '198.51.100', '203.0.113', 'Раздающий']) if (text.includes(name)) throw new Error(`The report tells ${name}`)
+    own.stop()
+    await send('DELETE', `nodes/${own.id}`)
+  })
+
   await step('«Россия» passes over a server ticked in its settings', async () => {
     const from = Math.floor(Date.now() / 300_000) * 300_000 - 900_000
     await node.sync({ xray: [{ from: new Date(from).toISOString(), conns: [{ u: '101', ip: '198.51.100.9', n: 7 }], dests: [{ u: '101', ip: '198.51.100.9', h: 'shop.ozon.ru', p: 443, n: 7, s: 10 }] }] })
@@ -557,7 +586,7 @@ async function run() {
   const pages = [
     '/', '/infra/nodes', `/infra/nodes/${node.id}`, ...['docker', 'protect', 'server', 'updates', 'check', 'certs'].map((t) => `/infra/nodes/${node.id}?tab=${t}`),
     '/infra/map', '/infra/protect', '/infra/protect?tab=profile', '/infra/protect?tab=lists', '/infra/security', '/infra/security?tab=bans', '/infra/security?tab=lists',
-    '/infra/xray', '/infra/xray?tab=visits', '/infra/xray?tab=users', '/infra/xray?tab=errors', '/infra/certs', '/rulesets', '/rulesets/new', `/rulesets/${set}`, `/rulesets/${set}/edit`, `/rulesets/${bad}`,
+    '/infra/xray', '/infra/xray?tab=visits', '/infra/xray?tab=users', '/infra/xray?tab=errors', '/infra/torrents', '/infra/certs', '/rulesets', '/rulesets/new', `/rulesets/${set}`, `/rulesets/${set}/edit`, `/rulesets/${bad}`,
     '/audit', '/convert', '/storage', '/mirror', '/downloads', ...['access', 'nodes', 'notify', 'ip', 'backup', 'server'].map((t) => `/settings?tab=${t}`),
   ]
   for (const [w, h, name] of [[1366, 860, 'on a computer'], [390, 844, 'on a phone']]) {

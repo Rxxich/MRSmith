@@ -64,6 +64,7 @@ export const RulesetForm = page(() => import('../pages/RulesetForm').then((m) =>
 export const Protect = page(() => import('../pages/Protect').then((m) => m.Protect))
 export const Security = page(() => import('../pages/Security').then((m) => m.Security))
 export const XrayLogs = page(() => import('../pages/XrayLogs').then((m) => m.XrayLogs))
+export const Torrents = page(() => import('../pages/Torrents').then((m) => m.Torrents))
 export const Certs = page(() => import('../pages/Certs').then((m) => m.Certs))
 export const CertDetail = page(() => import('../pages/CertDetail').then((m) => m.CertDetail))
 export const Settings = page(() => import('../pages/Settings').then((m) => m.Settings))

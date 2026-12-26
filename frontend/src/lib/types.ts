@@ -659,6 +659,28 @@ export interface CatalogPreview {
   sample: string[]
 }
 
+// ---- torrents ---------------------------------------------------------------
+
+export interface TorrentReport {
+  secs: number
+  all: number
+  udp: number
+  tcp: number
+  /** Bytes nobody was found for. */
+  unknown: number
+  clients: { user: string; ips: string[] | null; nodes: string[] | null; udp: number; tcp: number; conns: number; maybe: number; first: string; last: string; times: number }[]
+  /** Peers that clients without a torrent went to as well. */
+  others: { host: string; port: number; conns: number; users: string[] | null; last: string; asn?: number; org?: string; country?: string; countryName?: string; city?: string }[]
+  clientsTotal: number
+  othersTotal: number
+  otherConns: number
+  otherUsers: number
+  step: number
+  timeline: { at: string; udp: number; tcp: number }[]
+  xrayBlocked: number
+  keepDays: number
+}
+
 // ---- nodes ------------------------------------------------------------------
 
 export type NodeMode = 'observe' | 'manage'
@@ -683,6 +705,8 @@ export interface NodeInfo {
   crowdsec?: CrowdSecStatus
   /** The nftables guard of remnanode-tools, when the agent found it. */
   guard?: GuardStatus
+  /** The torrent watch; agents before 1.2.2 say nothing of it. */
+  torrent?: { mode?: string; noTcp?: boolean; error?: string }
   /** Public addresses on the node's interfaces. */
   addrs?: string[]
   /** Where the agent found the panel on its own server. */
@@ -1160,6 +1184,8 @@ export interface NodeView {
   /** The attack going on now. */
   attack?: NodeAttack
   protect?: boolean
+  /** 'watch': the node counts torrents. */
+  torrent?: string
   /** A name the panel pointed at the node (A record), and the address. */
   domain?: string
   domainIp?: string

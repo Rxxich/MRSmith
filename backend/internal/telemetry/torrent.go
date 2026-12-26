@@ -1,0 +1,329 @@
+package telemetry
+
+import (
+	"cmp"
+	"encoding/json"
+	"net/netip"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	bolt "go.etcd.io/bbolt"
+
+	"mrsmith/internal/nodeproto"
+)
+
+// What the torrent watch of the nodes counted: windows of five minutes by day.
+var bTorrent = []byte("torrent") // day → "unix|node" → TorrentWindow
+
+const (
+	maxTorrentBytes = 1 << 43 // more no network card moves in five minutes
+	torrentPoints   = 168     // of the chart
+	// TorrentRows bounds the lists of a report.
+	TorrentRows = 200
+)
+
+// AddTorrents saves windows of a node; one sent twice replaces itself.
+func (s *Store) AddTorrents(node string, ws []nodeproto.TorrentWindow) error {
+	if len(ws) == 0 {
+		return nil
+	}
+	if err := s.room(); err != nil {
+		return err
+	}
+	now := s.now()
+	return s.db.Update(func(tx *bolt.Tx) error {
+		for _, w := range ws[:min(len(ws), nodeproto.MaxTorrentWindows)] {
+			w = cleanTorrent(w)
+			if w.Secs == 0 || w.From.Before(now.Add(-s.keep)) || w.From.After(now.Add(time.Hour)) {
+				continue
+			}
+			b, err := tx.Bucket(bTorrent).CreateBucketIfNotExists(day(w.From))
+			if err != nil {
+				return err
+			}
+			raw, err := json.Marshal(w)
+			if err != nil {
+				return err
+			}
+			if err := b.Put([]byte(strconv.FormatInt(w.From.Unix(), 10)+"|"+node), raw); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func cleanTorrent(w nodeproto.TorrentWindow) nodeproto.TorrentWindow {
+	bytes := func(n uint64) uint64 { return min(n, maxTorrentBytes) }
+	times := func(n int) int { return min(max(n, 0), maxTimes) }
+	w.From, w.Secs = w.From.UTC().Truncate(windowLen), min(max(w.Secs, 0), int(windowLen/time.Second))
+	w.All, w.UDP, w.TCP = bytes(w.All), bytes(w.UDP), bytes(w.TCP)
+	users := make([]nodeproto.TorrentUser, 0, min(len(w.Users), nodeproto.MaxTorrentUsers))
+	for _, u := range w.Users {
+		if u.IP != "" {
+			a, err := netip.ParseAddr(u.IP)
+			if err != nil {
+				continue
+			}
+			u.IP = a.Unmap().String()
+		}
+		if len(users) == nodeproto.MaxTorrentUsers {
+			break
+		}
+		u.User, u.Ports, u.Conns, u.Maybe = clip(u.User, 100), times(u.Ports), times(u.Conns), times(u.Maybe)
+		u.UDP, u.TCP = bytes(u.UDP), bytes(u.TCP)
+		users = append(users, u)
+	}
+	others := make([]nodeproto.TorrentOther, 0, min(len(w.Others), nodeproto.MaxTorrentOthers))
+	for _, o := range w.Others {
+		a, err := netip.ParseAddr(o.Host)
+		if err != nil || o.Port < 1 || o.Port > 65535 || o.N < 1 || len(others) == nodeproto.MaxTorrentOthers {
+			continue
+		}
+		if o.IP != "" {
+			from, err := netip.ParseAddr(o.IP)
+			if err != nil {
+				continue
+			}
+			o.IP = from.Unmap().String()
+		}
+		o.Host, o.User, o.N = a.Unmap().String(), clip(o.User, 100), times(o.N)
+		others = append(others, o)
+	}
+	w.Users, w.Others = users, others
+	return w
+}
+
+// TorrentSum is traffic in bytes and how long it was watched.
+type TorrentSum struct {
+	Secs int    `json:"secs"`
+	All  uint64 `json:"all"`
+	UDP  uint64 `json:"udp"`
+	TCP  uint64 `json:"tcp"`
+}
+
+func (t *TorrentSum) add(w *nodeproto.TorrentWindow) {
+	t.Secs += w.Secs
+	t.All += w.All
+	t.UDP += w.UDP
+	t.TCP += w.TCP
+}
+
+type TorrentNode struct {
+	Node string `json:"node"`
+	TorrentSum
+	Clients int `json:"clients"`
+}
+
+// TorrentClient had a torrent proved.
+type TorrentClient struct {
+	User  string    `json:"user"`
+	IPs   []string  `json:"ips"`
+	Nodes []string  `json:"nodes"`
+	UDP   uint64    `json:"udp"`
+	TCP   uint64    `json:"tcp"`
+	Conns int       `json:"conns"`
+	Maybe int       `json:"maybe"`
+	First time.Time `json:"first"`
+	Last  time.Time `json:"last"`
+	// Times is in how many windows of five minutes there was a torrent.
+	Times int `json:"times"`
+}
+
+// TorrentPlace is a peer that clients without a torrent went to as well.
+type TorrentPlace struct {
+	Host  string    `json:"host"`
+	Port  int       `json:"port"`
+	Conns int       `json:"conns"`
+	Users []string  `json:"users"`
+	Last  time.Time `json:"last"`
+	AddrInfo
+}
+
+type TorrentPoint struct {
+	At  time.Time `json:"at"`
+	UDP uint64    `json:"udp"`
+	TCP uint64    `json:"tcp"`
+}
+
+type TorrentReport struct {
+	From time.Time `json:"from"`
+	To   time.Time `json:"to"`
+	TorrentSum
+	// Unknown are the bytes nobody was found for.
+	Unknown uint64          `json:"unknown"`
+	Nodes   []TorrentNode   `json:"nodes"`
+	Clients []TorrentClient `json:"clients"`
+	Others  []TorrentPlace  `json:"others"`
+	// How many there are, the lists are cut to TorrentRows.
+	ClientsTotal int `json:"clientsTotal"`
+	OthersTotal  int `json:"othersTotal"`
+	// OtherConns and OtherUsers: whom blocking would have hit without proof.
+	OtherConns int            `json:"otherConns"`
+	OtherUsers int            `json:"otherUsers"`
+	Step       int            `json:"step"`
+	Timeline   []TorrentPoint `json:"timeline"`
+}
+
+// addOnce keeps a short list of names, each once.
+func addOnce(list []string, v string, most int) []string {
+	if v == "" || len(list) >= most || slices.Contains(list, v) {
+		return list
+	}
+	return append(list, v)
+}
+
+// Torrents sums up the watch of one node or all of them.
+func (s *Store) Torrents(from, to time.Time, node string) (*TorrentReport, error) {
+	from, to = from.UTC(), to.UTC()
+	step := windowLen
+	for _, next := range []time.Duration{10 * time.Minute, 30 * time.Minute, time.Hour, 6 * time.Hour, 24 * time.Hour} {
+		if to.Sub(from)/step > torrentPoints {
+			step = next
+		}
+	}
+	rep := &TorrentReport{From: from, To: to, Step: int(step / time.Second), Nodes: []TorrentNode{}, Clients: []TorrentClient{}, Others: []TorrentPlace{}, Timeline: []TorrentPoint{}}
+	nodes, clients := map[string]*TorrentNode{}, map[string]*TorrentClient{}
+	perNode := map[[2]string]bool{}
+	type moment struct {
+		who string
+		at  int64
+	}
+	busy := map[moment]bool{} // on several nodes at once is one time
+	others, points, hit := map[netip.AddrPort]*TorrentPlace{}, map[int64]*TorrentPoint{}, map[string]bool{}
+	err := s.db.View(func(tx *bolt.Tx) error {
+		return eachDay(tx, bTorrent, from.Add(-windowLen), to, func(v []byte, n string, start time.Time) {
+			if start.Before(from.Add(-windowLen)) || node != "" && n != node {
+				return
+			}
+			var w nodeproto.TorrentWindow
+			if json.Unmarshal(v, &w) != nil {
+				return
+			}
+			rep.add(&w)
+			nd := nodes[n]
+			if nd == nil {
+				nd = &TorrentNode{Node: n}
+				nodes[n] = nd
+			}
+			nd.add(&w)
+			at := start.Truncate(step)
+			p := points[at.Unix()]
+			if p == nil {
+				p = &TorrentPoint{At: at}
+				points[at.Unix()] = p
+			}
+			p.UDP += w.UDP
+			p.TCP += w.TCP
+			end := start.Add(windowLen)
+			if end.After(to) {
+				end = to
+			}
+			for _, u := range w.Users {
+				if u.User == "" && u.IP == "" {
+					rep.Unknown += u.UDP + u.TCP
+					continue
+				}
+				who := cmp.Or(u.User, u.IP)
+				c := clients[who]
+				if c == nil {
+					c = &TorrentClient{User: who, First: start}
+					clients[who] = c
+				}
+				if m := (moment{who, start.Unix()}); u.UDP+u.TCP > 0 && !busy[m] {
+					c.Times++
+					busy[m] = true
+				}
+				c.UDP += u.UDP
+				c.TCP += u.TCP
+				c.Conns += u.Conns
+				c.Maybe += u.Maybe
+				if start.Before(c.First) {
+					c.First = start
+				}
+				if end.After(c.Last) {
+					c.Last = end
+				}
+				c.IPs, c.Nodes = addOnce(c.IPs, u.IP, 20), addOnce(c.Nodes, n, 100)
+				perNode[[2]string{n, who}] = true
+			}
+			for _, o := range w.Others {
+				a, err := netip.ParseAddr(o.Host)
+				if err != nil {
+					continue
+				}
+				k := netip.AddrPortFrom(a, uint16(o.Port))
+				pl := others[k]
+				if pl == nil {
+					pl = &TorrentPlace{Host: o.Host, Port: o.Port}
+					others[k] = pl
+				}
+				who := cmp.Or(o.User, o.IP)
+				pl.Conns += o.N
+				pl.Users = addOnce(pl.Users, who, 50)
+				if end.After(pl.Last) {
+					pl.Last = end
+				}
+				rep.OtherConns += o.N
+				hit[who] = true
+			}
+		})
+	})
+	if err != nil {
+		return nil, err
+	}
+	for k := range perNode {
+		nodes[k[0]].Clients++
+	}
+	for _, n := range nodes {
+		rep.Nodes = append(rep.Nodes, *n)
+	}
+	slices.SortFunc(rep.Nodes, func(a, b TorrentNode) int {
+		return cmp.Or(cmp.Compare(b.UDP+b.TCP, a.UDP+a.TCP), strings.Compare(a.Node, b.Node))
+	})
+	for _, c := range clients {
+		rep.Clients = append(rep.Clients, *c)
+	}
+	slices.SortFunc(rep.Clients, func(a, b TorrentClient) int {
+		return cmp.Or(cmp.Compare(b.UDP+b.TCP, a.UDP+a.TCP), strings.Compare(a.User, b.User))
+	})
+	for _, o := range others {
+		rep.Others = append(rep.Others, *o)
+	}
+	slices.SortFunc(rep.Others, func(a, b TorrentPlace) int {
+		return cmp.Or(cmp.Compare(len(b.Users), len(a.Users)), cmp.Compare(b.Conns, a.Conns), strings.Compare(a.Host, b.Host), cmp.Compare(a.Port, b.Port))
+	})
+	for _, p := range points {
+		rep.Timeline = append(rep.Timeline, *p)
+	}
+	slices.SortFunc(rep.Timeline, func(a, b TorrentPoint) int { return a.At.Compare(b.At) })
+	rep.ClientsTotal, rep.OthersTotal, rep.OtherUsers = len(rep.Clients), len(rep.Others), len(hit)
+	rep.Clients = rep.Clients[:min(len(rep.Clients), TorrentRows)]
+	rep.Others = rep.Others[:min(len(rep.Others), TorrentRows)]
+	return rep, nil
+}
+
+// eachDay walks a bucket of days with "unix|node" keys, the earliest first.
+func eachDay(tx *bolt.Tx, bucket []byte, from, to time.Time, fn func(v []byte, node string, start time.Time)) error {
+	first := []byte(strconv.FormatInt(from.Unix(), 10))
+	for d := from.UTC().Truncate(24 * time.Hour); !d.After(to); d = d.Add(24 * time.Hour) {
+		b := tx.Bucket(bucket).Bucket(day(d))
+		if b == nil {
+			continue
+		}
+		c := b.Cursor()
+		for k, v := c.Seek(first); k != nil; k, v = c.Next() {
+			start, n, ok := winKey(k)
+			if !ok {
+				continue
+			}
+			if start.After(to) {
+				break
+			}
+			fn(v, n, start)
+		}
+	}
+	return nil
+}

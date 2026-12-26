@@ -51,6 +51,7 @@ function App() {
         <Route path="infra/certs" element={<P.Certs />} />
         <Route path="infra/certs/:id" element={<P.CertDetail />} />
         <Route path="infra/xray" element={<P.XrayLogs />} />
+        <Route path="infra/torrents" element={<P.Torrents />} />
         <Route path="infra/security" element={<P.Security />} />
         <Route path="infra/protect" element={<P.Protect />} />
         <Route path="infra/map" element={<P.AttackMap />} />

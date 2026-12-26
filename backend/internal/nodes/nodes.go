@@ -60,6 +60,9 @@ type Node struct {
 	Info      nodeproto.Info `json:"info"`
 	// Protect: the panel's protection profile goes to this node.
 	Protect bool `json:"protect,omitempty"`
+	// Torrent is what the node does about torrents: nodeproto.TorrentWatch or
+	// nothing.
+	Torrent string `json:"torrent,omitempty"`
 	// Domain points at the node: an A record the panel made through the DNS
 	// access DomainAccount, to DomainIP.
 	Domain        string `json:"domain,omitempty"`
@@ -90,6 +93,7 @@ type View struct {
 	Info     nodeproto.Info     `json:"info"`
 	Latest   *nodeproto.Metrics `json:"latest,omitempty"`
 	Protect  bool               `json:"protect,omitempty"`
+	Torrent  string             `json:"torrent,omitempty"`
 	Domain   string             `json:"domain,omitempty"`
 	DomainIP string             `json:"domainIp,omitempty"`
 	// Spark is the last hour in short, for the list of nodes.
@@ -846,7 +850,7 @@ func Average(ms []nodeproto.Metrics) nodeproto.Metrics {
 // ---- admin -------------------------------------------------------------------
 
 func (s *Service) view(n Node) View {
-	v := View{ID: n.ID, Name: n.Name, CreatedAt: n.CreatedAt, JoinedAt: n.CreatedAt, LastSeen: n.LastSeen, IP: n.LastIP, Info: n.Info, Protect: n.Protect, Domain: n.Domain, DomainIP: n.DomainIP}
+	v := View{ID: n.ID, Name: n.Name, CreatedAt: n.CreatedAt, JoinedAt: n.CreatedAt, LastSeen: n.LastSeen, IP: n.LastIP, Info: n.Info, Protect: n.Protect, Torrent: n.Torrent, Domain: n.Domain, DomainIP: n.DomainIP}
 	if n.JoinedAt.After(n.CreatedAt) {
 		v.JoinedAt = n.JoinedAt
 	}
@@ -1141,6 +1145,41 @@ func (s *Service) takeUnban(id string, done []string, manage bool) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// SetTorrent says what a node should do about torrents ("": nothing).
+func (s *Service) SetTorrent(id, mode string) (*View, error) {
+	if !store.IsID(id) {
+		return nil, ErrNotFound
+	}
+	if mode != "" && mode != nodeproto.TorrentWatch {
+		return nil, apperr.Bad("неизвестный режим")
+	}
+	n, err := store.Modify(s.db, store.Nodes, id, func(n *Node) error {
+		if mode != "" && n.Info.Mode != nodeproto.ModeManage {
+			return apperr.Bad("%s: агент в режиме «только наблюдать», таблицу в nftables ставить нельзя", n.Name)
+		}
+		n.Torrent = mode
+		return nil
+	})
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	s.Kick(id)
+	v := s.view(*n)
+	return &v, nil
+}
+
+// TorrentMode is what SetTorrent said.
+func (s *Service) TorrentMode(id string) string {
+	n, err := s.get(id)
+	if err != nil {
+		return ""
+	}
+	return n.Torrent
 }
 
 // Protected says whether a node gets the protection profile.

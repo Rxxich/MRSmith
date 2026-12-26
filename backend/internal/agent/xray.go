@@ -38,6 +38,7 @@ type xrayLine struct {
 	Port     int
 	Out      string // the tag of the outbound
 	User     string
+	UDP      bool
 }
 
 // destKey is what connections of one window are counted by.
@@ -118,6 +119,7 @@ func parseXray(line string) (xrayLine, bool) {
 		return xrayLine{}, false
 	}
 	if len(f) > 5 {
+		l.UDP = strings.HasPrefix(f[5], "udp:")
 		to := stripNet(f[5])
 		host := cutPort(to)
 		l.Port = portOf(to)
@@ -324,6 +326,8 @@ func (t *tailer) read(fn func(string)) {
 type xrayLogs struct {
 	access, errs *tailer
 	now          func() time.Time
+	// visit hears of every line understood (nil: nobody listens).
+	visit func(l xrayLine, at time.Time)
 
 	mu      sync.Mutex
 	cur     *xrayWindowAcc
@@ -356,12 +360,33 @@ func (a *Agent) xrayStatus() *nodeproto.XrayStatus {
 	return st
 }
 
+// lineTime is when Xray wrote a line that was read now. Its clock may run in
+// another time zone (that of the container), so the hour is not looked at,
+// and the quarter of it neither: there are zones of 45 minutes.
+func lineTime(s string, now time.Time) time.Time {
+	const quarter = 15 * time.Minute
+	_, rest, _ := strings.Cut(s, " ")
+	clock, _, _ := strings.Cut(rest, " ")
+	at, err := time.Parse("15:04:05.999999999", clock)
+	if err != nil {
+		return now
+	}
+	ago := (now.Sub(now.Truncate(quarter)) - at.Sub(at.Truncate(quarter)) + quarter) % quarter
+	if ago > time.Minute { // not just written, or the clocks differ
+		return now
+	}
+	return now.Add(-ago)
+}
+
 func (x *xrayLogs) line(s string) {
 	l, ok := parseXray(s)
 	if !ok {
 		return
 	}
 	now := x.now()
+	if x.visit != nil {
+		x.visit(l, lineTime(s, now))
+	}
 	from := now.Truncate(xrayWindow)
 	x.mu.Lock()
 	defer x.mu.Unlock()

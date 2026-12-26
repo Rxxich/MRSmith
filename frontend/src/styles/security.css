@@ -1038,3 +1038,15 @@
 .wm-top .ip-place {
   margin-left: 0;
 }
+
+/* where torrents are watched */
+.tor-nodes {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 14px 24px;
+  padding: 14px 18px 18px;
+}
+
+.tor-bad {
+  color: var(--warn);
+}

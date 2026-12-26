@@ -315,6 +315,9 @@ func (s *Server) agentSync(w http.ResponseWriter, r *http.Request) error {
 		if len(in.Out) > 0 {
 			saved("outgoing connections", s.tm.AddOut(id, in.Out[:min(len(in.Out), 50)]))
 		}
+		if len(in.Torrent) > 0 {
+			saved("torrent watch", s.tm.AddTorrents(id, in.Torrent))
+		}
 		if len(in.XrayErrors) > 0 {
 			if len(in.XrayErrors) > 500 {
 				in.XrayErrors = in.XrayErrors[:500]
@@ -352,6 +355,10 @@ func (s *Server) agentSync(w http.ResponseWriter, r *http.Request) error {
 		} else if g := in.Info.Guard; g != nil && g.Managed {
 			res.Guard = &nodeproto.GuardSpec{Enabled: false}
 		}
+	}
+	// An agent that knows nothing of the watch says nothing of it either.
+	if in.Info.Torrent != nil {
+		res.Torrent = &nodeproto.TorrentSpec{Mode: s.nodes.TorrentMode(id)}
 	}
 	res.Certs = []nodeproto.CertSpec{}
 	if s.certs != nil {
