@@ -1050,3 +1050,7 @@
 .tor-bad {
   color: var(--warn);
 }
+
+.tor-game {
+  color: var(--ok);
+}

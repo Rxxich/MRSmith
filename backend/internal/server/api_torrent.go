@@ -128,6 +128,7 @@ func torrentText(rep *torrentAnswer, list []nodes.View) string {
 	w("Трафик ноды в интернет: %s", sizeText(rep.All))
 	w("Торренты: %s (%s), UDP %s, TCP %s", sizeText(found), share(found, rep.All), sizeText(rep.UDP), sizeText(rep.TCP))
 	w("Клиент не найден: %s (%s торрентов)", sizeText(rep.Unknown), share(rep.Unknown, found))
+	w("Похоже на обновления игр: %s (%s торрентов)", sizeText(rep.Game), share(rep.Game, found))
 	w("Клиентов с торрентами: %d", rep.ClientsTotal)
 	maybe := 0
 	for _, c := range rep.Clients {
@@ -159,15 +160,23 @@ func torrentText(rep *torrentAnswer, list []nodes.View) string {
 	}
 
 	w("")
-	w("КЛИЕНТЫ (UDP / TCP / соединений TCP / неопознанных / минут с торрентом / IP-адресов / ноды / первый — последний раз)")
+	w("КЛИЕНТЫ (UDP / TCP / соединений TCP / неопознанных / минут с торрентом / IP-адресов / ноды / собеседников за 5 минут, до / похоже на обновление игры / порты собеседников / первый — последний раз)")
 	for i, c := range rep.Clients {
 		where := make([]string, len(c.Nodes))
 		for j, n := range c.Nodes {
 			where[j] = fmt.Sprint(number[n])
 		}
 		slices.Sort(where)
-		w("клиент %d: %s / %s / %d / %d / %d / %d / %s / %s — %s", i+1, sizeText(c.UDP), sizeText(c.TCP), c.Conns, c.Maybe, c.Times*5, len(c.IPs),
-			strings.Join(where, ","), c.First.Format(at), c.Last.Format(at))
+		game := "нет"
+		if c.Game > 0 {
+			game = fmt.Sprintf("%s, порт %d", share(c.Game, c.UDP+c.TCP), c.GamePort)
+		}
+		ports := make([]string, len(c.Swarm))
+		for j, p := range c.Swarm {
+			ports[j] = fmt.Sprintf("%d %s", p.Port, share(uint64(p.N), uint64(c.Met)))
+		}
+		w("клиент %d: %s / %s / %d / %d / %d / %d / %s / %d / %s / %s / %s — %s", i+1, sizeText(c.UDP), sizeText(c.TCP), c.Conns, c.Maybe, c.Times*5, len(c.IPs),
+			strings.Join(where, ","), c.Peers, game, cmp.Or(strings.Join(ports, ", "), "—"), c.First.Format(at), c.Last.Format(at))
 	}
 	if more := rep.ClientsTotal - len(rep.Clients); more > 0 {
 		w("и ещё %d", more)

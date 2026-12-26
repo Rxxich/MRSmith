@@ -19,6 +19,7 @@ const RANGES: { value: Range; label: string }[] = [
 ]
 const RANGE_MS: Record<Range, number> = { hour: 3600e3, day: 86400e3, week: 7 * 86400e3 }
 const CLIENTS: [string, string, string] = ['клиент', 'клиента', 'клиентов']
+const PEERS: [string, string, string] = ['собеседника', 'собеседников', 'собеседников']
 const CONNS: [string, string, string] = ['подключение', 'подключения', 'подключений']
 
 const percent = (part: number, all: number) => (all > 0 ? `${((part / all) * 100).toLocaleString('ru', { maximumFractionDigits: 1 })}%` : '—')
@@ -167,6 +168,12 @@ export function Torrents() {
               <b>{percent(r.unknown, found)}</b>
               <span>торрентов без найденного клиента</span>
             </div>
+            {r.game > 0 && (
+              <div title="Лаунчеры некоторых игр качают обновления через BitTorrent. Их собеседники почти все на одном порту, у торрент-программ порты разные">
+                <b>{fmtBytes(r.game)}</b>
+                <span>похоже на обновления игр</span>
+              </div>
+            )}
             <div title="Сколько подключений на IP без имени остановил сам Xray своим правилом BLOCK. Обычно это торренты, но не всегда">
               <b>{fmtNum(r.xrayBlocked)}</b>
               <span>подключений на IP остановил Xray</span>
@@ -218,6 +225,12 @@ export function Torrents() {
                         </Link>
                         <small>
                           <span>{c.times > 0 ? `около ${spent(c.times)} с торрентом` : 'нового трафика не было'}</span>
+                          {c.peers > 0 && <span title="Со сколькими участниками раздач шёл обмен за 5 минут, самое большее">до {count(c.peers, PEERS)}</span>}
+                          {c.game > 0 && (
+                            <span className="tor-game" title={`Больше половины собеседников были на порту ${c.gamePort}: так качают обновления лаунчеры игр`}>
+                              {c.game * 2 > c.udp + c.tcp ? 'похоже на обновление игры' : `из них похоже на обновление игры: ${fmtBytes(c.game)}`}
+                            </span>
+                          )}
                           {c.maybe > 0 && <span title="Подключения на IP без имени, похожие на торрент, но без доказательства">ещё под вопросом: {fmtNum(c.maybe)}</span>}
                         </small>
                       </span>

@@ -8,6 +8,49 @@ import (
 	"mrsmith/internal/nodeproto"
 )
 
+func TestTorrentGame(t *testing.T) {
+	port := func(p, n int) nodeproto.TorrentPort { return nodeproto.TorrentPort{Port: p, N: n} }
+	for name, c := range map[string]struct {
+		peers int
+		swarm []nodeproto.TorrentPort
+		want  int
+	}{
+		"a launcher":              {20, []nodeproto.TorrentPort{port(27032, 16), port(6881, 1)}, 27032},
+		"a game and a torrent":    {40, []nodeproto.TorrentPort{port(27032, 16), port(6881, 2)}, 0},
+		"half is not most":        {20, []nodeproto.TorrentPort{port(27032, 10)}, 0},
+		"a torrent program":       {30, []nodeproto.TorrentPort{port(6881, 3), port(51413, 2)}, 0},
+		"a torrent, usual ports":  {4, []nodeproto.TorrentPort{port(6881, 4)}, 0},
+		"a torrent, usual port 2": {4, []nodeproto.TorrentPort{port(51413, 3)}, 0},
+		"too few to tell":         {2, []nodeproto.TorrentPort{port(27032, 2)}, 0},
+		"an agent without it":     {},
+	} {
+		if got := gamePort(&nodeproto.TorrentUser{Peers: c.peers, Swarm: c.swarm}); got != c.want {
+			t.Errorf("%s: %d, want %d", name, got, c.want)
+		}
+	}
+
+	// An update in the morning, a torrent in the evening: only the first is a game.
+	s, now := open(t)
+	n := now.UTC().Truncate(5 * time.Minute)
+	win := func(ago time.Duration, bytes uint64, peers int, swarm ...nodeproto.TorrentPort) nodeproto.TorrentWindow {
+		return nodeproto.TorrentWindow{From: n.Add(-ago), Secs: 300, TCP: bytes, Users: []nodeproto.TorrentUser{{User: "101", TCP: bytes, Peers: peers, Swarm: swarm}}}
+	}
+	if err := s.AddTorrents("nodeA", []nodeproto.TorrentWindow{
+		win(12*time.Hour, 700, 10, port(27032, 9), port(5000, 1)),
+		win(time.Hour, 300, 40, port(6881, 4), port(27032, 1), port(70000, 1), port(5001, 1)),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := s.Torrents(n.Add(-24*time.Hour), *now, "")
+	if err != nil || len(rep.Clients) != 1 {
+		t.Fatalf("%v %+v", err, rep)
+	}
+	c := rep.Clients[0]
+	if rep.Game != 700 || c.Game != 700 || c.GamePort != 27032 || c.Peers != 40 || c.Met != 50 || fmt.Sprint(c.Swarm) != "[{27032 10} {6881 4} {5000 1}]" {
+		t.Errorf("%d %+v", rep.Game, c)
+	}
+}
+
 func TestTorrents(t *testing.T) {
 	s, now := open(t)
 	n := now.UTC().Truncate(5 * time.Minute)

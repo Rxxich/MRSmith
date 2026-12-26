@@ -73,7 +73,14 @@ func cleanTorrent(w nodeproto.TorrentWindow) nodeproto.TorrentWindow {
 			break
 		}
 		u.User, u.Ports, u.Conns, u.Maybe = clip(u.User, 100), times(u.Ports), times(u.Conns), times(u.Maybe)
-		u.UDP, u.TCP = bytes(u.UDP), bytes(u.TCP)
+		u.UDP, u.TCP, u.Peers = bytes(u.UDP), bytes(u.TCP), times(u.Peers)
+		swarm := make([]nodeproto.TorrentPort, 0, nodeproto.MaxTorrentPorts)
+		for _, p := range u.Swarm[:min(len(u.Swarm), nodeproto.MaxTorrentPorts)] {
+			if p.Port >= 1 && p.Port <= 65535 && p.N >= 1 && p.N <= u.Peers {
+				swarm = append(swarm, p)
+			}
+		}
+		u.Swarm = swarm
 		users = append(users, u)
 	}
 	others := make([]nodeproto.TorrentOther, 0, min(len(w.Others), nodeproto.MaxTorrentOthers))
@@ -94,6 +101,21 @@ func cleanTorrent(w nodeproto.TorrentWindow) nodeproto.TorrentWindow {
 	}
 	w.Users, w.Others = users, others
 	return w
+}
+
+// gamePort tells a launcher that fetches an update of its game: that is
+// BitTorrent too, but all who play listen at the one port of the launcher,
+// while the peers of a torrent program are at all kinds of them. The usual
+// ports of torrent programs say nothing.
+func gamePort(u *nodeproto.TorrentUser) int {
+	if u.Peers < 3 || len(u.Swarm) == 0 {
+		return 0
+	}
+	top := slices.MaxFunc(u.Swarm, func(a, b nodeproto.TorrentPort) int { return a.N - b.N })
+	if top.N*2 <= u.Peers || top.Port >= 6881 && top.Port <= 6999 || top.Port == 51413 {
+		return 0
+	}
+	return top.Port
 }
 
 // TorrentSum is traffic in bytes and how long it was watched.
@@ -130,6 +152,19 @@ type TorrentClient struct {
 	Last  time.Time `json:"last"`
 	// Times is in how many windows of five minutes there was a torrent.
 	Times int `json:"times"`
+	// Peers is the most it exchanged data with in five minutes.
+	Peers int `json:"peers"`
+	// Game are the bytes that look like updates of a game, GamePort the port
+	// most of the peers had then.
+	Game     uint64 `json:"game"`
+	GamePort int    `json:"gamePort,omitempty"`
+	// Swarm are the ports most peers had, Met how many peers there were in
+	// all windows together.
+	Swarm []nodeproto.TorrentPort `json:"swarm"`
+	Met   int                     `json:"met"`
+
+	ports map[int]int
+	games map[int]uint64
 }
 
 // TorrentPlace is a peer that clients without a torrent went to as well.
@@ -153,7 +188,9 @@ type TorrentReport struct {
 	To   time.Time `json:"to"`
 	TorrentSum
 	// Unknown are the bytes nobody was found for.
-	Unknown uint64          `json:"unknown"`
+	Unknown uint64 `json:"unknown"`
+	// Game are the bytes that look like updates of games.
+	Game    uint64          `json:"game"`
 	Nodes   []TorrentNode   `json:"nodes"`
 	Clients []TorrentClient `json:"clients"`
 	Others  []TorrentPlace  `json:"others"`
@@ -229,7 +266,7 @@ func (s *Store) Torrents(from, to time.Time, node string) (*TorrentReport, error
 				who := cmp.Or(u.User, u.IP)
 				c := clients[who]
 				if c == nil {
-					c = &TorrentClient{User: who, First: start}
+					c = &TorrentClient{User: who, First: start, ports: map[int]int{}, games: map[int]uint64{}}
 					clients[who] = c
 				}
 				if m := (moment{who, start.Unix()}); u.UDP+u.TCP > 0 && !busy[m] {
@@ -240,6 +277,16 @@ func (s *Store) Torrents(from, to time.Time, node string) (*TorrentReport, error
 				c.TCP += u.TCP
 				c.Conns += u.Conns
 				c.Maybe += u.Maybe
+				c.Peers = max(c.Peers, u.Peers)
+				c.Met += u.Peers
+				for _, p := range u.Swarm {
+					c.ports[p.Port] += p.N
+				}
+				if p := gamePort(&u); p != 0 {
+					c.Game += u.UDP + u.TCP
+					c.games[p] += u.UDP + u.TCP
+					rep.Game += u.UDP + u.TCP
+				}
 				if start.Before(c.First) {
 					c.First = start
 				}
@@ -284,6 +331,17 @@ func (s *Store) Torrents(from, to time.Time, node string) (*TorrentReport, error
 		return cmp.Or(cmp.Compare(b.UDP+b.TCP, a.UDP+a.TCP), strings.Compare(a.Node, b.Node))
 	})
 	for _, c := range clients {
+		c.Swarm = []nodeproto.TorrentPort{}
+		for p, n := range c.ports {
+			c.Swarm = append(c.Swarm, nodeproto.TorrentPort{Port: p, N: n})
+		}
+		slices.SortFunc(c.Swarm, func(a, b nodeproto.TorrentPort) int { return cmp.Or(b.N-a.N, a.Port-b.Port) })
+		c.Swarm = c.Swarm[:min(len(c.Swarm), nodeproto.MaxTorrentPorts)]
+		for p, n := range c.games {
+			if was := c.games[c.GamePort]; n > was || n == was && p < c.GamePort {
+				c.GamePort = p
+			}
+		}
 		rep.Clients = append(rep.Clients, *c)
 	}
 	slices.SortFunc(rep.Clients, func(a, b TorrentClient) int {

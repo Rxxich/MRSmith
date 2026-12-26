@@ -464,12 +464,12 @@ async function run() {
     await own.sync({
       torrent: [{
         from, secs: 300, all: 4e9, udp: 9e8, tcp: 1e8,
-        users: [{ u: 'качает', ip: '198.51.100.9', ports: 1, conns: 2, udp: 8e8, tcp: 1e8, maybe: 4 }, { ports: 1, udp: 1e8 }],
+        users: [{ u: 'качает', ip: '198.51.100.9', ports: 1, conns: 2, udp: 8e8, tcp: 1e8, maybe: 4, peers: 10, swarm: [{ p: 27032, n: 8 }] }, { ports: 1, udp: 1e8 }],
         others: [{ u: 'играет', ip: '198.51.100.10', h: '203.0.113.5', p: 5222, n: 3 }],
       }],
     })
     await page.go(`${base}/infra/torrents?range=hour`)
-    await page.until('the client', `[...document.querySelectorAll('.dest-row')].some((x) => x.innerText.includes('качает') && x.innerText.includes('858 МБ'))`)
+    await page.until('the client', `[...document.querySelectorAll('.dest-row')].some((x) => x.innerText.includes('качает') && x.innerText.includes('858 МБ') && x.innerText.includes('до 10 собеседников') && x.innerText.includes('похоже на обновление игры'))`)
     await page.until('whom blocking would hit', `[...document.querySelectorAll('.rej-tr')].some((x) => x.innerText.includes('203.0.113.5:5222') && x.innerText.includes('играет'))`)
     await page.text('25% трафика')
     const text = await page.get(`fetch('api/torrents/report?range=hour', { headers: { 'X-Requested-With': 'MRSmith' } }).then((r) => r.text())`)

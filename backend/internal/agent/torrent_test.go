@@ -56,7 +56,9 @@ func TestTorrentWatch(t *testing.T) {
 	log("9.9.9.4:1 accepted udp:8.8.4.4:6881 [IN >> OUT] email: 404")
 	log("9.9.9.5:1 accepted udp:8.8.4.4:6881 [IN >> OUT] email: 505")
 
-	r := torrentRead{all: 10_000, ports: map[uint16]uint64{40001: 1000, 40004: 70, 40007: 7}, conns: map[torrentFlow]uint64{
+	// 101 exchanges data with two over uTP, one of them over TCP too.
+	mates := []torrentFlow{torFlow("5.5.5.5:6881", 40001), torFlow("5.5.5.6:6881", 40001), torFlow("5.5.5.7:50123", 40001), torFlow("8.8.4.4:6881", 40004)}
+	r := torrentRead{all: 10_000, mates: mates, ports: map[uint16]uint64{40001: 1000, 40004: 70, 40007: 7}, conns: map[torrentFlow]uint64{
 		torFlow("5.5.5.5:6881", 50001): 300, torFlow("6.6.6.6:5222", 50002): 40,
 	}, firsts: map[uint16]torrentFirst{
 		40001: {netip.MustParseAddrPort("5.5.5.5:6881"), 30 * time.Second},
@@ -83,7 +85,7 @@ func TestTorrentWatch(t *testing.T) {
 		t.Errorf("sums: %+v", g)
 	}
 	want := []nodeproto.TorrentUser{
-		{User: "101", IP: "9.9.9.1", Ports: 1, Conns: 1, UDP: 5000, TCP: 300, Maybe: 1},
+		{User: "101", IP: "9.9.9.1", Ports: 1, Conns: 1, UDP: 5000, TCP: 300, Maybe: 1, Peers: 3, Swarm: []nodeproto.TorrentPort{{Port: 6881, N: 2}, {Port: 50123, N: 1}}},
 		{Ports: 1, UDP: 70}, // two clients asked the same node: nobody is blamed
 		{User: "707", IP: "9.9.9.7", Ports: 1, UDP: 7},
 	}
@@ -120,6 +122,63 @@ func TestTorrentPortReused(t *testing.T) {
 	got := w.take()
 	if len(got) != 2 || got[0].Users[0].User != "101" || got[1].Users[0].User != "202" || got[1].Users[0].UDP != 9 {
 		t.Fatalf("windows: %+v", got)
+	}
+}
+
+// The same without a quiet time long enough to notice, and a torrent that
+// paused: it is still the same client's unless the port began anew.
+func TestTorrentPortOwner(t *testing.T) {
+	start := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	for name, c := range map[string]struct {
+		quiet int    // polls without the port
+		began bool   // the port asked anew after a pause
+		line  string // whose stream the log says it was
+		want  string // whose the last 9 bytes are; the first 1000 are 101's
+	}{
+		"goes on":                    {want: "101"},
+		"paused":                     {quiet: 2, want: "101"},
+		"asks again, never gone":     {began: true, want: "101"},
+		"another client at once":     {began: true, line: "202", want: "202"},
+		"another client after it":    {quiet: 2, began: true, line: "202", want: "202"},
+		"began anew, nobody knows":   {quiet: 2, began: true},
+		"too long ago to be the one": {quiet: 11},
+	} {
+		now := start
+		w := testTorrents(t, &now)
+		see := func(user, to string) {
+			l, _ := parseXray("2026/12/26 12:00:01 from 9.9.9.9:1 accepted udp:" + to + " [IN >> OUT] email: " + user)
+			w.visit(l, now)
+		}
+		first := func(peer string) map[uint16]torrentFirst {
+			return map[uint16]torrentFirst{40001: {netip.MustParseAddrPort(peer), 30 * time.Second}}
+		}
+		see("101", "5.5.5.5:6881")
+		now = now.Add(torrentPoll)
+		w.account(torrentRead{ports: map[uint16]uint64{40001: 1000}, firsts: first("5.5.5.5:6881")}, now)
+		for range c.quiet {
+			now = now.Add(torrentPoll)
+			w.account(torrentRead{}, now)
+		}
+		if c.line != "" {
+			see(c.line, "5.5.5.6:6881")
+		}
+		now = now.Add(torrentPoll)
+		r := torrentRead{ports: map[uint16]uint64{40001: 9}}
+		if c.began {
+			r.firsts = first("5.5.5.6:6881")
+		}
+		w.account(r, now)
+		now = now.Add(torrentWindow)
+		got, want := map[string]uint64{}, map[string]uint64{"101": 1000}
+		want[c.want] += 9
+		for _, win := range w.take() {
+			for _, u := range win.Users {
+				got[u.User] += u.UDP
+			}
+		}
+		if fmt.Sprint(got) != fmt.Sprint(want) {
+			t.Errorf("%s: %v, want %v", name, got, want)
+		}
 	}
 }
 
@@ -195,8 +254,14 @@ func TestTorrentTable(t *testing.T) {
 		}
 		// One lookup of a port for each packet and direction: every one adds
 		// the bytes again.
-		if n := strings.Count(s, "sport @tsock") + strings.Count(s, "dport @tsock"); n != 2 {
-			t.Errorf("%d lookups of a port", n)
+		if n := strings.Count(s, "update @tsock"); n != 2 || strings.Contains(s, "port @tsock") {
+			t.Errorf("the bytes of a port are counted in %d places", n)
+		}
+		// A site or a name server never counts, whatever the port was before.
+		for _, dir := range []string{"udp dport < 1024 return\n        udp sport @live", "udp sport < 1024 return\n        udp dport @live"} {
+			if !strings.Contains(s, dir) {
+				t.Errorf("not in the table: %q", dir)
+			}
 		}
 	}
 	if p := os.Getenv("MRSMITH_TORRENT_TABLE"); p != "" { // for a try in a lab

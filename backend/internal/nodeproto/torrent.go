@@ -50,6 +50,16 @@ type TorrentUser struct {
 	// Maybe counts TCP connections of this client to bare addresses on high
 	// ports that were not proved: encrypted torrents are among them.
 	Maybe int `json:"maybe,omitempty"`
+	// Peers is how many it exchanged data with, over uTP and TCP: those only
+	// asked by DHT are not among them. Swarm are the ports most of them have.
+	Peers int           `json:"peers,omitempty"`
+	Swarm []TorrentPort `json:"swarm,omitempty"`
+}
+
+// TorrentPort is a port of peers and how many of them have it.
+type TorrentPort struct {
+	Port int `json:"p"`
+	N    int `json:"n"`
 }
 
 type TorrentOther struct {
@@ -64,4 +74,5 @@ const (
 	MaxTorrentWindows = 80
 	MaxTorrentUsers   = 500
 	MaxTorrentOthers  = 200
+	MaxTorrentPorts   = 3
 )

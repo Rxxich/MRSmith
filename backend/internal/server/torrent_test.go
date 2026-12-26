@@ -42,7 +42,7 @@ func TestTorrentWatch(t *testing.T) {
 	info.Torrent = &nodeproto.TorrentStatus{Mode: nodeproto.TorrentWatch}
 	at := time.Now().UTC().Truncate(5 * time.Minute).Add(-10 * time.Minute)
 	sp := sync(nodeproto.TorrentWindow{From: at, Secs: 300, All: 4e9, UDP: 9e8, TCP: 1e8,
-		Users:  []nodeproto.TorrentUser{{User: "secret-user", IP: "198.51.100.77", Ports: 1, Conns: 2, UDP: 9e8, TCP: 1e8, Maybe: 7}},
+		Users:  []nodeproto.TorrentUser{{User: "secret-user", IP: "198.51.100.77", Ports: 1, Conns: 2, UDP: 9e8, TCP: 1e8, Maybe: 7, Peers: 10, Swarm: []nodeproto.TorrentPort{{Port: 27032, N: 8}, {Port: 6881, N: 1}}}},
 		Others: []nodeproto.TorrentOther{{User: "other-user", IP: "198.51.100.78", Host: "203.0.113.5", Port: 5222, N: 3}}})
 	if sp == nil || sp.Mode != nodeproto.TorrentWatch {
 		t.Fatalf("not told to watch: %+v", sp)
@@ -58,7 +58,7 @@ func TestTorrentWatch(t *testing.T) {
 	if !strings.Contains(r.Header.Get("Content-Disposition"), "torrents-") {
 		t.Errorf("header: %v", r.Header)
 	}
-	for _, want := range []string{"Торренты: 1.00 ГБ (25.0%)", "клиент 1: 900.0 МБ / 100.0 МБ / 2 / 7 / 5", "нода 1: наблюдали 5m0s", "3 соединений, клиентов 1"} {
+	for _, want := range []string{"Торренты: 1.00 ГБ (25.0%)", "клиент 1: 900.0 МБ / 100.0 МБ / 2 / 7 / 5 / 1 / 1 / 10 / 100.0%, порт 27032 / 27032 80.0%, 6881 10.0% / ", "обновления игр: 1.00 ГБ (100.0%", "нода 1: наблюдали 5m0s", "3 соединений, клиентов 1"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("no %q in\n%s", want, text)
 		}

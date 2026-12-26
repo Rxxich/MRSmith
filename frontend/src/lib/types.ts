@@ -668,7 +668,9 @@ export interface TorrentReport {
   tcp: number
   /** Bytes nobody was found for. */
   unknown: number
-  clients: { user: string; ips: string[] | null; nodes: string[] | null; udp: number; tcp: number; conns: number; maybe: number; first: string; last: string; times: number }[]
+  /** Bytes that look like updates of games. */
+  game: number
+  clients: { user: string; ips: string[] | null; nodes: string[] | null; udp: number; tcp: number; conns: number; maybe: number; first: string; last: string; times: number; peers: number; game: number; gamePort?: number }[]
   /** Peers that clients without a torrent went to as well. */
   others: { host: string; port: number; conns: number; users: string[] | null; last: string; asn?: number; org?: string; country?: string; countryName?: string; city?: string }[]
   clientsTotal: number
