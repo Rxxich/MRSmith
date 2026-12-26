@@ -535,7 +535,7 @@ function Preview({ o, isPublic, readOnly, onClose, onEdit, onDelete }: PreviewPr
     }
     let alive = true
     fetch(rawURL(o), { credentials: 'same-origin', cache: 'no-store' })
-      .then((r) => r.text())
+      .then((r) => (r.ok ? r.text() : Promise.reject(new Error(String(r.status)))))
       .then((t) => alive && setText(t))
       .catch(() => alive && setText('Не удалось загрузить содержимое.'))
     return () => {
@@ -677,7 +677,7 @@ function TextEditor({ o, onClose, onSaved }: { o: StorageObject | null; onClose:
     onClose()
   }
   const save = async () => {
-    if (!o || !dirty) return
+    if (!o || !dirty || busy) return
     setBusy(true)
     setError('')
     try {

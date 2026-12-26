@@ -13,6 +13,7 @@ import (
 type fakeRelease struct {
 	tag   string
 	pre   bool
+	old   bool              // a fix of an old version: newer than the latest
 	files map[string]string // name -> content
 }
 
@@ -96,6 +97,16 @@ func (g *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	if len(parts) == 5 && parts[3] == "tags" {
 		for _, rel := range rels {
 			if rel.tag == parts[4] {
+				json.NewEncoder(w).Encode(g.api(rel))
+				return
+			}
+		}
+		http.NotFound(w, r)
+		return
+	}
+	if len(parts) == 4 && parts[3] == "latest" {
+		for _, rel := range rels {
+			if !rel.pre && !rel.old {
 				json.NewEncoder(w).Encode(g.api(rel))
 				return
 			}
@@ -201,6 +212,13 @@ func TestMirrorGitHubReleases(t *testing.T) {
 	}
 	if code, _ := get("/f/mirror/core/v1.0.0/core-linux-amd64-v1.0.0.gz"); code != 404 {
 		t.Fatalf("the old release stayed = %d", code)
+	}
+
+	// A fix of the old version comes out later: the mirror does not go back.
+	gh.push("o/core", fakeRelease{tag: "v1.0.1", old: true, files: map[string]string{"core-linux-amd64-v1.0.1.gz": "linux 1.0.1"}})
+	e.do("POST", "/api/mirrors/core/sync", map[string]any{}, nil)
+	if st, ver, msg := e.waitMirror("core"); st != "ok" || ver != "v1.2.0" {
+		t.Fatalf("a fix of an old version: %s %s %s", st, ver, msg)
 	}
 
 	// Pre-releases only when asked for.

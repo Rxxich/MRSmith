@@ -5,6 +5,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -179,6 +180,27 @@ func parseIfaces(r io.Reader) map[string]netCounters {
 		out[name] = netCounters{rxBytes: num(0), rxPackets: num(1), txBytes: num(8), txPackets: num(9)}
 	}
 	return out
+}
+
+// ownTraffic leaves the interfaces whose traffic is counted nowhere else. A
+// bond, a VLAN, a bridge or a tunnel carries what a network card has counted
+// already. A container has no cards: there all but the stacked ones stay.
+func ownTraffic(m map[string]netCounters) map[string]netCounters {
+	cards, rest := map[string]netCounters{}, map[string]netCounters{}
+	for name, c := range m {
+		dir := procRoot + "sys/class/net/" + name
+		if lower, _ := filepath.Glob(dir + "/lower_*"); len(lower) > 0 {
+			continue
+		}
+		rest[name] = c
+		if exists(dir + "/device") {
+			cards[name] = c
+		}
+	}
+	if len(cards) > 0 {
+		return cards
+	}
+	return rest
 }
 
 // parseNetDev sums /proc/net/dev over the physical interfaces.

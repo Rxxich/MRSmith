@@ -118,7 +118,9 @@ func (a *Agent) updateNode(ctx context.Context, st *stepper) error {
 		if _, err := runCmd(ctx, 5*time.Minute, "docker", "compose", "-f", composeFile(l.NginxDir), "up", "-d"); err != nil {
 			return "", err
 		}
-		return changed(old, imageID(ctx, l.NginxName)), nil
+		cur := imageID(ctx, l.NginxName)
+		dropImage(ctx, old, cur)
+		return changed(old, cur), nil
 	}); err != nil {
 		return err
 	}
@@ -148,14 +150,20 @@ func (a *Agent) updateNode(ctx context.Context, st *stepper) error {
 			return "", err
 		}
 		cur := imageID(ctx, l.NodeName)
-		if old != "" && cur != "" && old != cur {
-			_, _ = runCmd(ctx, time.Minute, "docker", "rmi", old)
-		}
+		dropImage(ctx, old, cur)
 		return changed(old, cur), nil
 	}); err != nil {
 		return err
 	}
 	return st.do("check", func() (string, error) { return waitRunning(ctx, l.NodeName, 30*time.Second) })
+}
+
+// dropImage removes the image an update replaced; Docker keeps it when
+// another container uses it.
+func dropImage(ctx context.Context, old, cur string) {
+	if old != "" && cur != "" && old != cur {
+		_, _ = runCmd(ctx, time.Minute, "docker", "rmi", old)
+	}
 }
 
 func changed(old, cur string) string {
@@ -211,6 +219,7 @@ func cleanLog(s string) string {
 // nodeWatch looks at the node containers; slow facts are cached.
 type nodeWatch struct {
 	coreAt  time.Time
+	coreOf  time.Time // the start of the container it was read from
 	core    string
 	docker  string
 	checked time.Time
@@ -241,13 +250,13 @@ func (w *nodeWatch) status(ctx context.Context) *nodeproto.RemnanodeStatus {
 	}
 	st.Proxy = inspect(ctx, l.NginxName).State.Status
 	now := time.Now()
-	if st.State == "running" && now.Sub(w.coreAt) > 10*time.Minute {
+	if st.State == "running" && (now.Sub(w.coreAt) > 10*time.Minute || !st.StartedAt.Equal(w.coreOf)) {
 		if v, err := runCmd(ctx, 15*time.Second, "docker", "exec", l.NodeName, "xray", "version"); err == nil {
 			if f := strings.Fields(v); len(f) > 1 {
 				w.core = f[1]
 			}
 		}
-		w.coreAt = now
+		w.coreAt, w.coreOf = now, st.StartedAt
 	}
 	if now.Sub(w.checked) > 10*time.Minute {
 		if v, err := runCmd(ctx, 15*time.Second, "docker", "version", "--format", "{{.Server.Version}}"); err == nil {

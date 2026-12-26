@@ -416,7 +416,7 @@ function UpdatesRow({ sys, node, children }: { sys: SystemStatus; node: NodeView
             {!!pk?.total && (
               <div>
                 Ждут установки: {pk.total}
-                {!!pk.security && <span className="pt-error">, для безопасности {pk.security}</span>}. <Link to={`/infra/nodes/${node.id}`}>Список — в «Мониторинге»</Link>
+                {!!pk.security && <span className="pt-error">, для безопасности {pk.security}</span>}. <Link to={`/infra/nodes/${node.id}?tab=updates`}>Список во вкладке «Обновления»</Link>
               </div>
             )}
           </>

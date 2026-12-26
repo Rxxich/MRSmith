@@ -269,14 +269,11 @@ func (s *Service) Enroll(code string, info nodeproto.Info, ip string) (*nodeprot
 	}
 	key := hashSecret(code)
 	var c enrollCode
-	if err := s.db.Get(store.NodeCodes, key, &c); err != nil {
+	// One use only, even when the rest fails.
+	if err := s.db.Take(store.NodeCodes, key, &c); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return nil, ErrBadCode
 		}
-		return nil, err
-	}
-	// One use only, even when the rest fails.
-	if err := s.db.Delete(store.NodeCodes, key); err != nil {
 		return nil, err
 	}
 	now := s.now()
@@ -563,7 +560,7 @@ func saneMetrics(m *nodeproto.Metrics) bool {
 			*v = 0
 		}
 	}
-	m.Secs = 0 // the panel counts it itself
+	m.Secs, m.Peak = 0, nil // the panel counts them itself
 	if len(m.Cores) > maxCores {
 		m.Cores = nil
 	}
@@ -685,8 +682,52 @@ func (s *Service) Sync(id string, req nodeproto.SyncRequest, ip string) (*nodepr
 
 var errUnchanged = errors.New("unchanged")
 
+// peakOf is the highest a sample has seen: its own figures, or those of the
+// samples it is the average of.
+func peakOf(m *nodeproto.Metrics) nodeproto.Peak {
+	var p nodeproto.Peak
+	if m.Peak != nil {
+		p = *m.Peak
+	}
+	own, lists := 0.0, 0.0
+	for k, v := range m.Guard {
+		if strings.HasPrefix(k, "c_bl_") {
+			lists += v
+		} else {
+			own += v
+		}
+	}
+	p.Guard, p.Lists = max(p.Guard, own), max(p.Lists, lists)
+	if m.HTTP != nil {
+		p.HTTP = max(p.HTTP, m.HTTP.Req)
+	}
+	p.CPU, p.MemUsed = max(p.CPU, m.CPU), max(p.MemUsed, m.MemUsed)
+	p.RxBps, p.TxBps = max(p.RxBps, m.RxBps), max(p.TxBps, m.TxBps)
+	p.DiskRead, p.DiskWrite = max(p.DiskRead, m.DiskRead), max(p.DiskWrite, m.DiskWrite)
+	p.TCPEstab, p.Conntrack = max(p.TCPEstab, m.TCPEstab), max(p.Conntrack, m.Conntrack)
+	return p
+}
+
+// peakOver is the peak of samples, rounded the way their average is.
+func peakOver(ms []nodeproto.Metrics) nodeproto.Peak {
+	var p nodeproto.Peak
+	for i := range ms {
+		q := peakOf(&ms[i])
+		p.CPU, p.MemUsed = max(p.CPU, q.CPU), max(p.MemUsed, q.MemUsed)
+		p.RxBps, p.TxBps = max(p.RxBps, q.RxBps), max(p.TxBps, q.TxBps)
+		p.DiskRead, p.DiskWrite = max(p.DiskRead, q.DiskRead), max(p.DiskWrite, q.DiskWrite)
+		p.TCPEstab, p.Conntrack = max(p.TCPEstab, q.TCPEstab), max(p.Conntrack, q.Conntrack)
+		p.HTTP, p.Guard, p.Lists = max(p.HTTP, q.HTTP), max(p.Guard, q.Guard), max(p.Lists, q.Lists)
+	}
+	r2 := func(v float64) float64 { return math.Round(v*100) / 100 }
+	p.CPU, p.HTTP, p.Guard, p.Lists = r2(p.CPU), r2(p.HTTP), r2(p.Guard), r2(p.Lists)
+	p.RxBps, p.TxBps = math.Round(p.RxBps), math.Round(p.TxBps)
+	p.DiskRead, p.DiskWrite = math.Round(p.DiskRead), math.Round(p.DiskWrite)
+	return p
+}
+
 // Average combines samples into one: rates and gauges are averaged,
-// capacities take the last value.
+// capacities take the last value. A surge is kept as the peak.
 func Average(ms []nodeproto.Metrics) nodeproto.Metrics {
 	var a nodeproto.Metrics
 	if len(ms) == 0 {
@@ -762,13 +803,14 @@ func Average(ms []nodeproto.Metrics) nodeproto.Metrics {
 	}
 	last := ms[len(ms)-1]
 	a.At = last.At
-	a.MemUsed, a.SwapUsed, a.DiskUsed = uint64(memUsed), uint64(swapUsed), uint64(diskUsed)
-	a.Conntrack, a.TCPEstab = uint64(ct), uint64(estab)
+	whole := func(v float64) uint64 { return uint64(math.Round(v)) }
+	a.MemUsed, a.SwapUsed, a.DiskUsed = whole(memUsed), whole(swapUsed), whole(diskUsed)
+	a.Conntrack, a.TCPEstab = whole(ct), whole(estab)
 	a.MemTotal, a.SwapTotal, a.DiskTotal, a.ConntrackMax = last.MemTotal, last.SwapTotal, last.DiskTotal, last.ConntrackMax
 	if httpN > 0 {
-		a.HTTP = &nodeproto.HTTPStats{Req: httpReq / httpN, Conns: uint64(httpConns / httpN)}
+		a.HTTP = &nodeproto.HTTPStats{Req: httpReq / httpN, Conns: whole(httpConns / httpN)}
 	}
-	a.MemCache = uint64(memCache)
+	a.MemCache = whole(memCache)
 	r1 := func(v float64) float64 { return math.Round(v*10) / 10 }
 	if partsN > 0 {
 		a.CPUParts = &nodeproto.CPUParts{
@@ -794,6 +836,9 @@ func Average(ms []nodeproto.Metrics) nodeproto.Metrics {
 	}
 	for k, v := range a.Guard {
 		a.Guard[k] = r2(v)
+	}
+	if p := peakOver(ms); p != peakOf(&a) {
+		a.Peak = &p
 	}
 	return a
 }

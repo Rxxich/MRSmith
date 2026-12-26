@@ -58,22 +58,41 @@ func (j Job) view() Job {
 	return j
 }
 
-// settle marks jobs that will not move any more.
+// settle marks jobs that will not move any more. An ended one has no use for
+// its secret.
 func (s *Service) settle(j *Job) bool {
 	now := s.now()
 	switch {
 	case j.Status == JobQueued && now.Sub(j.CreatedAt) > jobPickup:
 		j.Status, j.UpdatedAt = nodeproto.JobFailed, now.UTC()
 		j.State = &nodeproto.JobState{ID: j.ID, Kind: j.Kind, Status: nodeproto.JobFailed, Error: "агент не забрал задание за час: нода не на связи?", Steps: []nodeproto.JobStep{}}
-		return true
 	case j.Status == nodeproto.JobRunning && now.Sub(j.UpdatedAt) > jobSilence:
 		j.Status, j.UpdatedAt = nodeproto.JobFailed, now.UTC()
 		if j.State != nil {
 			j.State.Status, j.State.Error = nodeproto.JobFailed, "агент перестал сообщать о ходе работы"
 		}
-		return true
+	case active(*j) || j.Secret == "":
+		return false
 	}
-	return false
+	j.Secret = ""
+	return true
+}
+
+// settled is a job as it stands now; a change is saved.
+func (s *Service) settled(j Job) Job {
+	if !s.settle(&j) {
+		return j
+	}
+	// The agent may have reported meanwhile, or the job was deleted: only
+	// what the database holds is settled.
+	cur, err := store.Modify(s.db, store.NodeJobs, j.ID, func(x *Job) error {
+		s.settle(x)
+		return nil
+	})
+	if err != nil {
+		return j
+	}
+	return *cur
 }
 
 func (s *Service) nodeJobs(node string) ([]Job, error) {
@@ -84,10 +103,7 @@ func (s *Service) nodeJobs(node string) ([]Job, error) {
 	out := []Job{}
 	for _, j := range all {
 		if j.Node == node {
-			if s.settle(&j) {
-				_ = s.db.Put(store.NodeJobs, j.ID, j)
-			}
-			out = append(out, j)
+			out = append(out, s.settled(j))
 		}
 	}
 	sort.Slice(out, func(a, b int) bool { return out[a].CreatedAt.After(out[b].CreatedAt) })
@@ -284,7 +300,7 @@ func (s *Service) conntrackPeak(node string) int {
 	}
 	peak := 0
 	for i := range list {
-		peak = max(peak, int(list[i].Conntrack))
+		peak = max(peak, int(peakOf(&list[i]).Conntrack))
 	}
 	return peak
 }
@@ -316,10 +332,7 @@ func (s *Service) Job(node, id string) (*Job, error) {
 		}
 		return nil, err
 	}
-	if s.settle(&j) {
-		_ = s.db.Put(store.NodeJobs, j.ID, j)
-	}
-	v := j.view()
+	v := s.settled(j).view()
 	return &v, nil
 }
 

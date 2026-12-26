@@ -206,3 +206,80 @@ func TestSendFileWaitsForTheLimit(t *testing.T) {
 		t.Fatalf("calls %v", calls)
 	}
 }
+
+// While Telegram is out of reach a notice waits, for those who did not get it.
+func TestNoticeWaitsForTelegram(t *testing.T) {
+	var mu sync.Mutex
+	got := map[int64][]string{}
+	tries := 0
+	tg, _ := fakeAPI(t, func(chat int64, text string) (int, string) {
+		mu.Lock()
+		defer mu.Unlock()
+		if tries++; chat == 3 {
+			return 403, `{"ok":false,"error_code":403,"description":"Forbidden: bot was blocked by the user"}`
+		}
+		if chat == 2 && tries < 8 {
+			if tries%2 == 0 {
+				return 502, "bad gateway"
+			}
+			return 500, `{"ok":false,"error_code":500,"description":"Internal Server Error"}`
+		}
+		got[chat] = append(got[chat], text)
+		return 200, `{"ok":true}`
+	})
+	tg.chats, tg.pauses = []int64{1, 2, 3}, []time.Duration{time.Millisecond}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go tg.Run(ctx)
+	tg.Enqueue("down")
+	tg.Enqueue("up")
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := len(got[1]) + len(got[2])
+		mu.Unlock()
+		if n == 4 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for _, chat := range []int64{1, 2} {
+		if strings.Join(got[chat], ",") != "down,up" {
+			t.Fatalf("chat %d got %v", chat, got[chat])
+		}
+	}
+}
+
+func TestLateNotice(t *testing.T) {
+	last := ""
+	tg, _ := fakeAPI(t, func(_ int64, text string) (int, string) { last = text; return 200, `{"ok":true}` })
+	tg.deliver(context.Background(), notice{"x", time.Now().Add(-25*time.Minute - time.Second)})
+	if !strings.HasPrefix(last, "x\n") || !strings.Contains(last, "опозданием на 25 мин") {
+		t.Fatalf("late notice: %q", last)
+	}
+	tg.deliver(context.Background(), notice{"x", time.Now()})
+	if last != "x" {
+		t.Fatalf("notice on time: %q", last)
+	}
+}
+
+func TestNoticeGivenUp(t *testing.T) {
+	tg, got := fakeAPI(t, func(int64, string) (int, string) { return 502, "" })
+	tg.pauses = []time.Duration{time.Hour}
+	tg.deliver(context.Background(), notice{"x", time.Now().Add(-giveUp - time.Minute)})
+	if got() != 1 {
+		t.Fatalf("%d tries of a notice a day old", got())
+	}
+}
+
+func TestFullQueueDropsTheOldest(t *testing.T) {
+	tg, _ := fakeAPI(t, func(int64, string) (int, string) { return 200, `{"ok":true}` })
+	for i := range queueLen + 3 {
+		tg.Enqueue(string(rune('a' + i)))
+	}
+	if n := <-tg.queue; n.html != "d" || len(tg.queue) != queueLen-1 {
+		t.Fatalf("first in the queue: %q, %d more", n.html, len(tg.queue))
+	}
+}

@@ -277,11 +277,11 @@ func addRule(set *Set, s string, opt ParseOptions) bool {
 
 	// AdBlock: ||example.com^ and ||example.com^$important
 	if strings.HasPrefix(s, "||") {
-		rest := s[2:]
-		if i := strings.IndexAny(rest, "^$/"); i >= 0 {
-			rest = rest[:i]
+		host, tail := s[2:], ""
+		if i := strings.IndexAny(host, "^$/"); i >= 0 {
+			host, tail = host[:i], host[i:]
 		}
-		return addDomain(set, prefixSuffix+rest)
+		return wholeSite(tail) && addDomain(set, prefixSuffix+host)
 	}
 	if strings.HasPrefix(s, "@@") || strings.HasPrefix(s, "|") {
 		return false
@@ -305,7 +305,7 @@ func addRule(set *Set, s string, opt ParseOptions) bool {
 	}
 
 	// v2fly / sing-box style prefixes.
-	if i := strings.IndexByte(s, ':'); i > 0 && !strings.Contains(s, ",") {
+	if i := strings.IndexByte(s, ':'); i > 0 && (!strings.Contains(s, ",") || lower[:i] == "regexp" || lower[:i] == "domain_regex") {
 		key, val := lower[:i], strings.TrimSpace(s[i+1:])
 		if at := strings.Index(val, " @"); at >= 0 {
 			val = strings.TrimSpace(val[:at])
@@ -371,6 +371,29 @@ func addRule(set *Set, s string, opt ParseOptions) bool {
 	return addDomain(set, rule)
 }
 
+// wholeSite: an AdBlock rule with this after its host is about the whole
+// site. A rule about one page, or about what one other site may load, must
+// not block all of it.
+func wholeSite(tail string) bool {
+	pattern, options, _ := strings.Cut(tail, "$")
+	if strings.Trim(pattern, "^/|*") != "" {
+		return false
+	}
+	for _, o := range strings.Split(options, ",") {
+		o = strings.ToLower(strings.TrimSpace(o))
+		name, val, _ := strings.Cut(o, "=")
+		switch name {
+		case "domain", "from":
+			if !strings.HasPrefix(val, "~") { // "everywhere but there" is still a block
+				return false
+			}
+		case "badfilter", "removeparam", "csp", "permissions", "replace":
+			return false
+		}
+	}
+	return true
+}
+
 func isHostsNoise(h string) bool {
 	switch strings.ToLower(h) {
 	case "localhost", "localhost.localdomain", "local", "broadcasthost", "ip6-localhost",
@@ -424,10 +447,7 @@ func addClassical(set *Set, s string) bool {
 		return false
 	}
 	// First payload field, without trailing params like "no-resolve" or a policy name.
-	payload := rest
-	if j := strings.IndexByte(rest, ','); j >= 0 {
-		payload = strings.TrimSpace(rest[:j])
-	}
+	payload, params := cutPayload(typ, rest)
 	switch typ {
 	case "DOMAIN":
 		return addDomain(set, strings.TrimPrefix(payload, "."))
@@ -448,16 +468,57 @@ func addClassical(set *Set, s string) bool {
 		set.Classical[typ+","+rest] = struct{}{}
 		return true
 	}
-	set.Classical[typ+","+payload+classicalParams(rest)] = struct{}{}
+	set.Classical[typ+","+payload+classicalParams(params)] = struct{}{}
 	return true
+}
+
+// Payload splits a classical rule into its type and value.
+func Payload(rule string) (typ, value string) {
+	typ, rest, _ := strings.Cut(rule, ",")
+	value, _ = cutPayload(typ, rest)
+	return typ, value
+}
+
+// cutPayload parts the value of a rule from what follows it. A regular
+// expression has commas of its own: a{1,3}, [a,b].
+func cutPayload(typ, rest string) (value, params string) {
+	i := strings.IndexByte(rest, ',')
+	if strings.HasSuffix(typ, "-REGEX") {
+		i = regexEnd(rest)
+	}
+	if i < 0 {
+		return strings.TrimSpace(rest), ""
+	}
+	return strings.TrimSpace(rest[:i]), rest[i+1:]
+}
+
+// regexEnd is the first comma outside of every bracket, or -1.
+func regexEnd(s string) int {
+	depth, class := 0, false
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; {
+		case c == '\\':
+			i++
+		case class:
+			class = c != ']'
+		case c == '[':
+			class = true
+		case c == '{' || c == '(':
+			depth++
+		case c == '}' || c == ')':
+			depth--
+		case c == ',' && depth == 0:
+			return i
+		}
+	}
+	return -1
 }
 
 // classicalParams keeps "no-resolve"/"src" flags and drops policy names that
 // some lists append (they are not valid inside a rule-provider).
-func classicalParams(rest string) string {
-	parts := strings.Split(rest, ",")
+func classicalParams(params string) string {
 	var b strings.Builder
-	for _, p := range parts[1:] {
+	for _, p := range strings.Split(params, ",") {
 		p = strings.TrimSpace(p)
 		if p == "no-resolve" || p == "src" {
 			b.WriteString(",")

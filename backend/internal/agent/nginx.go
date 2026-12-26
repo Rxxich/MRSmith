@@ -31,7 +31,9 @@ func (c *nginxCounter) sample(ctx context.Context, now time.Time) *nodeproto.HTT
 		c.ok = false
 		return nil
 	}
+	// One connection a question: kept open, they pile up and nginx counts them.
 	client := &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{
+		DisableKeepAlives: true,
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return (&net.Dialer{}).DialContext(ctx, "unix", rooted(nginxStatusSock))
 		},
@@ -48,7 +50,7 @@ func (c *nginxCounter) sample(ctx context.Context, now time.Time) *nodeproto.HTT
 		c.ok = false
 		return nil
 	}
-	st := &nodeproto.HTTPStats{Conns: active}
+	st := &nodeproto.HTTPStats{Conns: max(active, 1) - 1} // without this very question
 	// A restarted nginx counts from zero: that sample has no rate.
 	if c.ok && total >= c.prev {
 		if dt := now.Sub(c.at).Seconds(); dt > 0 {

@@ -233,9 +233,7 @@ func (s *Service) RecentJobs(since time.Time) ([]Job, error) {
 	}
 	out := []Job{}
 	for _, j := range all {
-		if s.settle(&j) {
-			_ = s.db.Put(store.NodeJobs, j.ID, j)
-		}
+		j = s.settled(j)
 		if active(j) || j.UpdatedAt.After(since) {
 			out = append(out, j.view())
 		}

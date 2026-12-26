@@ -665,7 +665,7 @@ func TestAuditBroadAndExclusionPreview(t *testing.T) {
 		}
 		return rs.ID
 	}
-	narrow := create("Narrow", []string{"link.example.com", "other.org"})
+	narrow := create("Narrow", []string{"link.example.com", "two.example.com", "other.org"})
 	wide := create("Wide", []string{"+.example.com", "+.keep.net"})
 
 	_, b := e.do("POST", "/api/audit", map[string]any{}, nil)
@@ -674,12 +674,13 @@ func TestAuditBroadAndExclusionPreview(t *testing.T) {
 	_, b = e.do("GET", "/api/audit/"+rep.ID+"/findings?kind=covered", nil, nil)
 	var page struct{ Items []struct{ ID int } }
 	json.Unmarshal(b, &page)
-	if len(page.Items) != 1 {
+	if len(page.Items) != 2 {
 		t.Fatalf("covered findings: %s", b)
 	}
-	// keep the narrow rule, remove the broad one
-	fid := strconv.Itoa(page.Items[0].ID)
-	r, b := e.do("POST", "/api/audit/"+rep.ID+"/fix", map[string]any{"findings": []int{page.Items[0].ID}, "broad": map[string]bool{fid: true}}, nil)
+	// keep the narrow rule, remove the broad one; the other narrow rule was
+	// to go because of the broad one, so it stays too
+	fid := strconv.Itoa(page.Items[1].ID)
+	r, b := e.do("POST", "/api/audit/"+rep.ID+"/fix", map[string]any{"findings": []int{page.Items[0].ID, page.Items[1].ID}, "broad": map[string]bool{fid: true}}, nil)
 	if r.StatusCode != 200 {
 		t.Fatalf("fix broad: %d %s", r.StatusCode, b)
 	}
@@ -688,7 +689,7 @@ func TestAuditBroadAndExclusionPreview(t *testing.T) {
 		t.Fatalf("wide after broad fix: %s", b)
 	}
 	_, b = e.do("GET", "/api/rulesets/"+narrow+"/entries", nil, nil)
-	if !strings.Contains(string(b), "link.example.com") {
+	if !strings.Contains(string(b), "link.example.com") || !strings.Contains(string(b), "two.example.com") {
 		t.Fatalf("narrow lost its rule: %s", b)
 	}
 	_, b = e.do("GET", "/api/rulesets/"+wide, nil, nil)

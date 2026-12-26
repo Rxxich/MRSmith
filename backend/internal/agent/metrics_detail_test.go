@@ -1,6 +1,10 @@
 package agent
 
 import (
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -67,5 +71,32 @@ func TestDiskAndIfaces(t *testing.T) {
 	}
 	if m.DiskRead != 102400 || m.DiskWrite != 204800 {
 		t.Fatalf("disk rate: %v %v", m.DiskRead, m.DiskWrite)
+	}
+}
+
+// Traffic of a bond, a VLAN or a tunnel has passed through a card already.
+func TestOwnTraffic(t *testing.T) {
+	old := procRoot
+	t.Cleanup(func() { procRoot = old })
+	for _, c := range []struct {
+		name  string
+		links map[string]string // interface -> what is in its folder
+		want  []string
+	}{
+		{"cards under a bond with a VLAN", map[string]string{"eth0": "device", "eth1": "device", "bond0": "lower_eth0", "bond0.100": "lower_bond0"}, []string{"eth0", "eth1"}},
+		{"a tunnel next to a card", map[string]string{"ens3": "device", "warp": "", "awg0": ""}, []string{"ens3"}},
+		{"a container", map[string]string{"eth0": ""}, []string{"eth0"}},
+	} {
+		procRoot = t.TempDir() + "/"
+		m := map[string]netCounters{}
+		for n, sub := range c.links {
+			if err := os.MkdirAll(filepath.Join(procRoot, "sys/class/net", n, sub), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			m[n] = netCounters{rxBytes: 1}
+		}
+		if got := slices.Sorted(maps.Keys(ownTraffic(m))); !slices.Equal(got, c.want) {
+			t.Errorf("%s: %v", c.name, got)
+		}
 	}
 }

@@ -13,13 +13,12 @@ import (
 	"fmt"
 	"net/netip"
 	"path"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
-
-	"go4.org/netipx"
 
 	"mrsmith/internal/apperr"
 	"mrsmith/internal/rules"
@@ -62,7 +61,6 @@ type Provider struct {
 	Error    string         `json:"error,omitempty"`
 
 	set       *rules.Set
-	ips       *netipx.IPSet
 	rulesetID string
 	bucket    string
 	key       string
@@ -75,7 +73,6 @@ type Occurrence struct {
 	Remove bool   `json:"remove,omitempty"` // suggested for removal
 	Keep   bool   `json:"keep,omitempty"`   // the copy that stays
 	Inner  bool   `json:"inner,omitempty"`  // also redundant inside its own provider
-	Union  bool   `json:"union,omitempty"`  // covered only by several networks together
 }
 
 type Finding struct {
@@ -258,13 +255,6 @@ func (s *Service) load(c Candidate) Provider {
 		return p
 	}
 	p.Rules = p.set.Len()
-	if len(p.set.CIDRs) > 0 {
-		var b netipx.IPSetBuilder
-		for x := range p.set.CIDRs {
-			b.AddPrefix(x)
-		}
-		p.ips, _ = b.IPSet()
-	}
 	return p
 }
 
@@ -426,12 +416,10 @@ func (a *analysis) add(f Finding) {
 				pr.Same++
 			case KindCovered:
 				pr.Covered++
-				if !k.Union {
-					if a.wide[key] == nil {
-						a.wide[key] = map[string]bool{}
-					}
-					a.wide[key][k.Rule] = true
+				if a.wide[key] == nil {
+					a.wide[key] = map[string]bool{}
 				}
+				a.wide[key][k.Rule] = true
 			case KindInner:
 				pr.Inner++
 			}
@@ -505,20 +493,18 @@ func (a *analysis) run() {
 				a.add(Finding{Kind: KindInner, Value: x.String(), Occ: []Occurrence{{P: p, Rule: x.String(), Remove: true}, {P: p, Rule: sup.String(), Keep: true}}})
 				continue
 			}
+			// Smaller networks elsewhere that make up this one together are not
+			// reported: each of them is covered by this one, and removing both
+			// sides would lose the addresses.
 			var cross []Occurrence
-			for q := range a.provs {
-				other := a.provs[q]
-				if q == p || other.ips == nil {
-					continue
+			seen := map[int]bool{}
+			for _, sup := range rules.Supernets(x) {
+				for _, q := range ipOwners[sup] {
+					if !seen[q] {
+						seen[q] = true
+						cross = append(cross, Occurrence{P: q, Rule: sup.String(), Keep: true})
+					}
 				}
-				if _, exact := other.set.CIDRs[x]; exact || !other.ips.ContainsPrefix(x) {
-					continue
-				}
-				occ := Occurrence{P: q, Rule: "несколько сетей вместе", Keep: true, Union: true}
-				if sup, ok := ownSupernet(other.set, x); ok {
-					occ.Rule, occ.Union = sup.String(), false
-				}
-				cross = append(cross, occ)
 			}
 			if cross != nil {
 				a.add(Finding{Kind: KindCovered, Value: x.String(), Occ: append([]Occurrence{{P: p, Rule: x.String(), Remove: true}}, cross...)})
@@ -652,14 +638,19 @@ func (pl *plan) drop(p int, rule string) {
 	pl.remove[p][rule] = true
 }
 
-// dropBroad removes the broader rules of a finding. A network covered only
-// by several smaller networks together has no single rule to remove.
+// dropBroad removes the broader rules of a finding.
 func (pl *plan) dropBroad(f Finding) {
 	for _, o := range f.Occ {
-		if o.Keep && !o.Union {
+		if o.Keep {
 			pl.drop(o.P, o.Rule)
 		}
 	}
+}
+
+// covered: some broader rule of a finding stays. When another choice takes
+// them all away, the narrow rule is no longer a repeat.
+func (pl *plan) covered(f Finding) bool {
+	return slices.ContainsFunc(f.Occ, func(o Occurrence) bool { return o.Keep && !pl.remove[o.P][o.Rule] })
 }
 
 // Fix applies suggestions. Rule sets get exclusions of exactly the chosen
@@ -676,6 +667,11 @@ func (s *Service) Fix(ctx context.Context, id string, req FixRequest) ([]FixResu
 		if fid < 0 || fid >= len(r.findings) {
 			return nil, apperr.Bad("неизвестная находка %d", fid)
 		}
+		if f := r.findings[fid]; f.Kind != KindSame && req.Broad[strconv.Itoa(fid)] {
+			pl.dropBroad(f)
+		}
+	}
+	for _, fid := range req.Findings {
 		f := r.findings[fid]
 		key := strconv.Itoa(fid)
 		switch {
@@ -690,9 +686,7 @@ func (s *Service) Fix(ctx context.Context, id string, req FixRequest) ([]FixResu
 					pl.drop(o.P, o.Rule)
 				}
 			}
-		case req.Broad[key]:
-			pl.dropBroad(f)
-		default:
+		case !req.Broad[key] && pl.covered(f):
 			pl.drop(f.Occ[0].P, f.Occ[0].Rule)
 		}
 	}
@@ -712,7 +706,7 @@ func (s *Service) Fix(ctx context.Context, id string, req FixRequest) ([]FixResu
 				if pr.Broad {
 					if f.Kind == KindCovered {
 						for _, o := range f.Occ {
-							if o.P == pr.To && o.Keep && !o.Union {
+							if o.P == pr.To && o.Keep {
 								pl.drop(o.P, o.Rule)
 							}
 						}

@@ -54,8 +54,11 @@ func compiled(expr string) *regexp.Regexp {
 		return re
 	}
 	re, err := regexp.Compile(expr)
-	if err != nil || len(regexCache) > 5000 {
+	if err != nil {
 		re = nil
+	}
+	if len(regexCache) >= 5000 {
+		clear(regexCache)
 	}
 	regexCache[expr] = re
 	return re
@@ -110,8 +113,7 @@ func (s *Service) Lookup(query string) (*LookupResult, error) {
 				}
 			}
 			for c := range set.Classical {
-				typ, val, _ := strings.Cut(c, ",")
-				val, _, _ = strings.Cut(val, ",")
+				typ, val := rules.Payload(c)
 				switch typ {
 				case "DOMAIN-KEYWORD":
 					if val != "" && strings.Contains(host, strings.ToLower(val)) {

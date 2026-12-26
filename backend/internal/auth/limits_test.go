@@ -131,3 +131,61 @@ func TestEvictKeepsTheRecent(t *testing.T) {
 		t.Errorf("%d left, blocked %v, recent %v", len(l.entries), l.entries["blocked"], l.entries["recent"])
 	}
 }
+
+// A request on its way while the session ends must not write the session back.
+func TestEndedSessionStaysEnded(t *testing.T) {
+	s, user := testService(t)
+	u := user()
+	for range 100 {
+		token := store.RandomHex(16)
+		now := time.Now()
+		if err := s.db.Put(store.Sessions, hashToken(token), &Session{UserID: u.ID, CreatedAt: now, LastSeen: now.Add(-2 * time.Minute), ExpiresAt: now.Add(time.Hour)}); err != nil {
+			t.Fatal(err)
+		}
+		together(2, func(i int) error {
+			if i == 0 {
+				_, _, err := s.Authenticate(token)
+				return err
+			}
+			s.Logout(token)
+			return nil
+		})
+		if _, _, err := s.Authenticate(token); !errors.Is(err, ErrNoSession) {
+			t.Fatalf("a session works after its end: %v", err)
+		}
+	}
+}
+
+func TestSessionLastSeen(t *testing.T) {
+	s, user := testService(t)
+	was := time.Now().Add(-2 * time.Minute)
+	if err := s.db.Put(store.Sessions, hashToken("t"), &Session{UserID: user().ID, IP: "203.0.113.5", LastSeen: was, ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.Authenticate("t"); err != nil {
+		t.Fatal(err)
+	}
+	var x Session
+	if err := s.db.Get(store.Sessions, hashToken("t"), &x); err != nil || !x.LastSeen.After(was.Add(time.Minute)) || x.IP != "203.0.113.5" {
+		t.Fatalf("saved session: %+v %v", x, err)
+	}
+}
+
+func TestChangeUsername(t *testing.T) {
+	s, user := testService(t)
+	old := user()
+	// What changed since the page was opened stays.
+	if _, err := store.Modify(s.db, store.Users, "owner", func(u *User) error { u.TOTPSecret = "set meanwhile"; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ChangeUsername(context.Background(), old, "Boss", "a-long-password-1"); err != nil {
+		t.Fatal(err)
+	}
+	var u User
+	if err := s.db.Get(store.Users, "boss", &u); err != nil || u.Username != "Boss" || u.TOTPSecret != "set meanwhile" || u.ID != old.ID {
+		t.Fatalf("renamed: %+v %v", u, err)
+	}
+	if err := s.db.Get(store.Users, "owner", &u); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("the old name still works: %v", err)
+	}
+}

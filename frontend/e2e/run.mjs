@@ -139,6 +139,25 @@ async function run() {
     if (!got.ok || file.length < 20) throw new Error(`${link}: ${got.status}, ${file.length} bytes`)
   })
 
+  await step(
+    'A rule that is refused stays in its field, one with a comma after it is added',
+    async () => {
+      const field = `document.querySelector('.add-form input')`
+      const [{ id }] = await sets()
+      await page.type('Добавить правило', 'NONSENSE,example.net')
+      await page.click('.add-form button', 'Добавить')
+      await page.text('не удалось разобрать: NONSENSE,example.net')
+      const left = await page.get(`${field}.value`)
+      if (left !== 'NONSENSE,example.net') throw new Error(`The field says «${left}»`)
+      await page.type('Добавить правило', '+.example.net,')
+      await page.click('.add-form button', 'Добавить')
+      await page.until('an empty field', `${field}.value === ''`)
+      const { items } = await api(`rulesets/${id}/entries?q=example.net`)
+      if (items.length !== 1) throw new Error(`Rules found: ${JSON.stringify(items)}`)
+    },
+    /HTTP 4\d\d .*\/entries/,
+  )
+
   await step('A set whose source does not open says so in «Внимание»', async () => {
     const set = { name: 'Недоступный', behavior: 'domain', formats: ['mrs'], intervalMin: 60, sources: [{ type: 'url', url: 'https://127.0.0.1/a-rather-long-address-without-a-single-space/that-has-to-wrap-somewhere/list.txt' }] }
     await send('POST', 'rulesets', set)
@@ -449,6 +468,44 @@ async function run() {
     await page.until('the requests', `document.querySelectorAll('.hit:not(.fetcher-th)').length === 2 && document.querySelector('.who-chip')?.innerText.includes('303')`)
   })
 
+  // A month of a chart is made of averages: a surge must not drown in them.
+  await step('A surge stays visible on the chart of a month', async () => {
+    const from = Date.now()
+    const calm = { load: [0, 0, 0], memUsed: 1e9, memTotal: 8e9, swapUsed: 0, swapTotal: 0, diskUsed: 1e9, diskTotal: 4e10, rxBps: 0, txBps: 0, rxPps: 0, txPps: 0, conntrack: 0, conntrackMax: 0, tcpEstab: 0, synCookies: 0, listenDrops: 0 }
+    await node.sync({ samples: [5, 97, 5].map((cpu, i) => ({ ...calm, at: new Date(from + i * 300).toISOString(), cpu })) })
+    await page.go(`${base}/infra/nodes/${node.id}`)
+    await page.click('.drawer .segmented button', '30 дней')
+    // The former period stays on the chart until the month has come.
+    let tip = ''
+    for (let i = 0; i < 40 && !/среднее за .* [чд]$/.test(tip); i++) {
+      await wait(100)
+      await page.get(`document.querySelector('.drawer .chart-box')?.focus()`)
+      await page.key('ArrowLeft', 37)
+      tip = (await page.get(`document.querySelector('.drawer .chart-tip')?.innerText`)) || ''
+    }
+    if (!tip.includes('пик 97%')) throw new Error(`The hint says: ${tip}`)
+  })
+
+  await step('What is said of updates leads to «Обновления»', async () => {
+    await page.go(`${base}/infra/nodes`)
+    const other = await addNode({ hostname: 'updates-1', system: { updates: 'agent', rebootRequired: true }, packages: { total: 3, security: 1 } })
+    try {
+      const there = `location.pathname.endsWith('${other.id}') && location.search === '?tab=updates'`
+      await page.go(`${base}/infra/nodes/${other.id}?tab=server`)
+      await page.click('.drawer a', 'Список во вкладке')
+      await page.until('the tab', there)
+      await send('POST', `nodes/${other.id}/jobs`, { kind: 'packages' })
+      await page.go(`${base}/infra/nodes`)
+      await page.click('.side-job', 'Проверка обновлений')
+      await page.until('the tab', there)
+    } finally {
+      other.stop()
+      await send('DELETE', `nodes/${other.id}`)
+    }
+    await page.go(`${base}/infra/nodes`)
+    await page.until('the row', `__see.find('row', 'Испытание')`)
+  })
+
   await step('The search finds a server and a page', async () => {
     await page.key('k', 75, { code: 'KeyK', modifiers: 2 })
     await page.until('the search', `document.activeElement?.closest('dialog, .finder')`)
@@ -456,6 +513,13 @@ async function run() {
     await page.until('the server', `document.querySelector('dialog[open]').innerText.includes('Испытание')`)
     await page.key('Enter', 13)
     await page.until('its panel', `/nodes\\/\\w+/.test(location.pathname) && document.querySelector('.drawer')`)
+    await page.until('the search to leave', `!document.querySelector('.finder input')`)
+    await page.key('k', 75, { code: 'KeyK', modifiers: 2 })
+    await page.until('the search', `document.activeElement?.closest('.finder')`)
+    await page.cmd('Input.insertText', { text: 'испыт обновления' })
+    await page.until('the page of updates', `document.querySelector('dialog[open]')?.innerText.includes('Испытание: Обновления')`)
+    await page.key('Enter', 13)
+    await page.until('the tab', `location.search === '?tab=updates'`)
   })
 
   // Every page, wide and as on a phone: something on it, nothing broken, nothing past the edge.

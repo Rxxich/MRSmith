@@ -23,6 +23,8 @@ export const SERIES_COLORS = ['var(--series-1)', 'var(--series-2)', 'var(--serie
 export interface Series {
   name: string
   values: (number | null)[]
+  /** The highest sample behind each value, when the values are averages. */
+  peaks?: (number | null)[]
 }
 
 // ---- charts that belong together ------------------------------------------------
@@ -228,6 +230,7 @@ interface Points {
   peak: (number | null)[][]
   /** Milliseconds one point stands for. */
   span: number
+  /** Points are averages. */
   merged: boolean
 }
 
@@ -241,7 +244,7 @@ function merge(times: number[], series: Series[], step: number, span: number, wi
   const k = Math.ceil(span / (step * S) / Math.max(40, width / 4))
   let size = k * step * S
   if (span >= 30 * M) size = Math.ceil(size / M) * M
-  if (size <= step * S) return { times, avg: series.map((s) => s.values), peak: series.map((s) => s.values), span: step * S, merged: false }
+  if (size <= step * S) return { times, avg: series.map((s) => s.values), peak: series.map((s) => s.peaks || s.values), span: step * S, merged: step >= 60 && series.some((s) => s.peaks) }
   const out: Points = { times: [], avg: series.map(() => []), peak: series.map(() => []), span: size, merged: true }
   let i = 0
   while (i < times.length) {
@@ -259,7 +262,7 @@ function merge(times: number[], series: Series[], step: number, span: number, wi
         if (v === null || v === undefined) continue
         sum += v
         cnt++
-        if (v > hi) hi = v
+        hi = Math.max(hi, v, s.peaks?.[x] ?? v)
       }
       out.avg[n].push(cnt ? sum / cnt : null)
       out.peak[n].push(cnt ? hi : null)

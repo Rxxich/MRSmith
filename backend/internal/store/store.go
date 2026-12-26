@@ -94,6 +94,22 @@ func (d *DB) Get(table []byte, key string, v any) error {
 	})
 }
 
+// Take decodes the record into v and removes it in the same transaction: of
+// several callers one gets it, the others get ErrNotFound.
+func (d *DB) Take(table []byte, key string, v any) error {
+	return d.db.Update(func(tx *bolt.Tx) error {
+		b := tx.Bucket(table)
+		raw := b.Get([]byte(key))
+		if raw == nil {
+			return ErrNotFound
+		}
+		if err := json.Unmarshal(raw, v); err != nil {
+			return err
+		}
+		return b.Delete([]byte(key))
+	})
+}
+
 func (d *DB) Put(table []byte, key string, v any) error {
 	raw, err := json.Marshal(v)
 	if err != nil {
@@ -120,28 +136,6 @@ func (d *DB) Insert(table []byte, key string, v any) (bool, error) {
 		return b.Put([]byte(key), raw)
 	})
 	return created, err
-}
-
-// Move stores v under a new key and removes the old one, atomically. It
-// returns false when the new key is already taken.
-func (d *DB) Move(table []byte, from, to string, v any) (bool, error) {
-	raw, err := json.Marshal(v)
-	if err != nil {
-		return false, err
-	}
-	moved := false
-	err = d.db.Update(func(tx *bolt.Tx) error {
-		b := tx.Bucket(table)
-		if b.Get([]byte(to)) != nil {
-			return nil
-		}
-		if err := b.Put([]byte(to), raw); err != nil {
-			return err
-		}
-		moved = true
-		return b.Delete([]byte(from))
-	})
-	return moved, err
 }
 
 func (d *DB) Delete(table []byte, key string) error {

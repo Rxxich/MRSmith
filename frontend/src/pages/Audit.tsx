@@ -745,7 +745,7 @@ interface RowProps {
 function FindingRow({ f, providers, checked, onCheck, keep, onKeep, broad, onBroad, fixing, onFix }: RowProps) {
   const keepable = f.kind === 'same' ? f.occ.filter((o) => !o.inner) : []
   const keeper = keep ?? f.occ.find((o) => o.keep)?.p
-  const canBroad = f.kind !== 'same' && f.occ.some((o) => o.keep && !o.union)
+  const canBroad = f.kind !== 'same' && f.occ.some((o) => o.keep)
   const shown = f.occ.slice(0, 8)
   return (
     <div className={checked ? 'finding is-checked' : 'finding'}>
@@ -762,7 +762,7 @@ function FindingRow({ f, providers, checked, onCheck, keep, onKeep, broad, onBro
             let remove = f.kind === 'same' && keep !== undefined ? o.p !== keep && !o.inner : !!o.remove
             let stays = f.kind === 'same' ? o.p === keeper : !!o.keep
             if (f.kind !== 'same' && broad) {
-              remove = !!o.keep && !o.union
+              remove = !!o.keep
               stays = !!o.remove
             }
             return (

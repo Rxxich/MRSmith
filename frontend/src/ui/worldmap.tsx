@@ -431,11 +431,15 @@ let worldCache: Promise<World> | null = null
 
 function loadWorld(): Promise<World> {
   worldCache ??= fetch(worldUrl)
-    .then((r) => r.json() as Promise<Topology<{ countries: GeometryCollection }>>)
+    .then((r) => (r.ok ? (r.json() as Promise<Topology<{ countries: GeometryCollection }>>) : Promise.reject(new Error(String(r.status)))))
     .then((topo) => ({
       land: feature(topo, topo.objects.countries),
       borders: mesh(topo, topo.objects.countries, (a, b) => a !== b),
     }))
+    .catch((e) => {
+      worldCache = null // the next visit tries again
+      throw e
+    })
   return worldCache
 }
 

@@ -253,6 +253,8 @@ export function Earth(p: Props) {
         if (globe!.stat?.drawn && (globe!.hot || performance.now() - began > 6000)) {
           earth.classList.add('is-on')
           setSlow(false)
+          // it has held for a while: a failure days later starts the count anew
+          timers.push(window.setTimeout(() => (tries.current = 0), 60_000))
           return
         }
         if (performance.now() - began > 1500) setSlow(true)

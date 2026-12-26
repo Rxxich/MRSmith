@@ -148,6 +148,24 @@ type Metrics struct {
 	// on for ten minutes of an hour did not send an hour of traffic. The
 	// panel sets it; 0: the whole period.
 	Secs int `json:"secs,omitempty"`
+	// Peak holds the highest samples behind an average (nil: none was higher,
+	// or the point is older than 1.2.2). The panel sets it.
+	Peak *Peak `json:"peak,omitempty"`
+}
+
+// Peak keeps what an average over ten minutes or an hour hides.
+type Peak struct {
+	CPU       float64 `json:"cpu,omitempty"`
+	MemUsed   uint64  `json:"memUsed,omitempty"`
+	RxBps     float64 `json:"rxBps,omitempty"`
+	TxBps     float64 `json:"txBps,omitempty"`
+	DiskRead  float64 `json:"diskRead,omitempty"`
+	DiskWrite float64 `json:"diskWrite,omitempty"`
+	TCPEstab  uint64  `json:"tcpEstab,omitempty"`
+	Conntrack uint64  `json:"conntrack,omitempty"`
+	HTTP      float64 `json:"http,omitempty"`  // requests a second
+	Guard     float64 `json:"guard,omitempty"` // dropped by the protection
+	Lists     float64 `json:"lists,omitempty"` // dropped by the block lists
 }
 
 // CPUParts splits CPU time, percent of all cores; IRQ includes softirq.

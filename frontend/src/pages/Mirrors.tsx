@@ -1,4 +1,4 @@
-import { type FormEvent, useEffect, useState } from 'react'
+import { type FormEvent, useEffect, useRef, useState } from 'react'
 import { IconAdjustments, IconBrandGithub, IconCloudDownload, IconFile, IconFileCode, IconPlus, IconRefresh, IconTrash } from '@tabler/icons-react'
 import { useMe } from '../app/auth'
 import { ApiError, api, errorText } from '../lib/api'
@@ -373,15 +373,19 @@ function MirrorForm({ mirror, onClose, onSaved }: { mirror: Mirror | 'new' | nul
   // The repository has nothing but pre-releases: offer to show them.
   const [onlyPre, setOnlyPre] = useState(false)
   const parsed = parseFields(fieldsText)
+  // Only the answer to the last question counts: the dialog may be open for another mirror by then.
+  const asked = useRef(0)
 
   const inspect = async (url: string, keep?: MirrorInput, pre = keep?.prerelease ?? false) => {
     if (!url.trim()) return
+    const my = ++asked.current
     setLooking(true)
     setLookError('')
     setOnlyPre(false)
     setPreview(null)
     try {
       const p = await api.post<MirrorPreview>('mirrors/inspect', { url: url.trim(), prerelease: pre })
+      if (my !== asked.current) return
       setPreview(p)
       setForm((f) =>
         keep
@@ -389,14 +393,17 @@ function MirrorForm({ mirror, onClose, onSaved }: { mirror: Mirror | 'new' | nul
           : { ...f, url: url.trim(), kind: p.kind, name: p.name, id: p.id, all: false, assets: [], prerelease: pre },
       )
     } catch (e) {
+      if (my !== asked.current) return
       setLookError(errorText(e))
       if (e instanceof ApiError && (e.body?.preview as MirrorPreview | undefined)?.hasPrerelease) setOnlyPre(true)
     } finally {
-      setLooking(false)
+      if (my === asked.current) setLooking(false)
     }
   }
 
   useEffect(() => {
+    asked.current++
+    setLooking(false)
     if (!mirror) return
     setError('')
     setLookError('')
@@ -494,7 +501,10 @@ function MirrorForm({ mirror, onClose, onSaved }: { mirror: Mirror | 'new' | nul
                 value={form.url}
                 onChange={(e) => {
                   set('url', e.target.value)
-                  if (!editing) setPreview(null)
+                  // what was found belongs to the link that was there
+                  asked.current++
+                  setLooking(false)
+                  setPreview(null)
                 }}
                 placeholder="https://"
                 required

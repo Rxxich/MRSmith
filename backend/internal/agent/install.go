@@ -20,6 +20,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -1051,6 +1052,9 @@ func waitRunning(ctx context.Context, name string, within time.Duration) (string
 	return "", fmt.Errorf("%s не работает (%s): %s", name, last, tail(logs, 5))
 }
 
+// socketListen is a line of systemctl show: "[::]:22 (Stream)".
+var socketListen = regexp.MustCompile(`(\d+) \(Stream\)`)
+
 // sshPorts finds the ports sshd listens on (22 when nothing is found).
 func sshPorts(ctx context.Context) []int {
 	seen := map[int]bool{}
@@ -1073,6 +1077,15 @@ func sshPorts(ctx context.Context) []int {
 				if p, err := strconv.Atoi(f[3][i+1:]); err == nil {
 					seen[p] = true
 				}
+			}
+		}
+	}
+	// With socket activation systemd listens, on ports of its own setting.
+	if _, err := runCmd(ctx, 10*time.Second, "systemctl", "is-active", "--quiet", "ssh.socket"); err == nil {
+		out, _ := runCmd(ctx, 10*time.Second, "systemctl", "show", "ssh.socket", "-p", "Listen", "--value")
+		for _, m := range socketListen.FindAllStringSubmatch(out, -1) {
+			if p, err := strconv.Atoi(m[1]); err == nil {
+				seen[p] = true
 			}
 		}
 	}

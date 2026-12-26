@@ -82,6 +82,51 @@ func TestParseMixedNotations(t *testing.T) {
 	}
 }
 
+// A regular expression has commas of its own.
+func TestRegexWithCommas(t *testing.T) {
+	r := parseText(t, `DOMAIN-REGEX,^ad[0-9]{1,3}\.example\.com$
+DOMAIN-REGEX,^(?:a|b{2,})[,x]\.example\.org$,PROXY
+regexp:^cdn\d{2,4}\.example\.net$ @ads
+PROCESS-NAME-REGEX,(?i)^app{1,2}$
+DOMAIN-KEYWORD,track,REJECT
+`, ParseOptions{})
+	want := []string{
+		`DOMAIN-KEYWORD,track`,
+		`DOMAIN-REGEX,^(?:a|b{2,})[,x]\.example\.org$`,
+		`DOMAIN-REGEX,^ad[0-9]{1,3}\.example\.com$`,
+		`DOMAIN-REGEX,^cdn\d{2,4}\.example\.net$`,
+		`PROCESS-NAME-REGEX,(?i)^app{1,2}$`,
+	}
+	if got := r.Set.SortedClassical(); !slices.Equal(got, want) || r.InvalidCount != 0 {
+		t.Fatalf("%d invalid %v\n got %q\nwant %q", r.InvalidCount, r.Invalid, got, want)
+	}
+	if typ, val := Payload(want[1]); typ != "DOMAIN-REGEX" || val != `^(?:a|b{2,})[,x]\.example\.org$` {
+		t.Fatalf("payload: %q %q", typ, val)
+	}
+	if typ, val := Payload("IP-ASN,13335,no-resolve"); typ != "IP-ASN" || val != "13335" {
+		t.Fatalf("payload: %q %q", typ, val)
+	}
+}
+
+// A rule about one page must not block the whole site.
+func TestAdBlockWholeSite(t *testing.T) {
+	r := parseText(t, `||ads.example^
+||cdn.example^$third-party,important
+||plain.example
+||slash.example/
+||everywhere.example^$domain=~friend.example
+||page.example/banner/*
+||path.example^ads.js
+||embedded.example^$script,domain=news.example
+||undone.example^$badfilter
+||clean.example^$removeparam=utm
+`, ParseOptions{})
+	want := []string{"+.ads.example", "+.cdn.example", "+.everywhere.example", "+.plain.example", "+.slash.example"}
+	if got := r.Set.SortedDomains(); !sameElements(got, want) || r.InvalidCount != 5 {
+		t.Fatalf("%d invalid, got %v", r.InvalidCount, got)
+	}
+}
+
 func TestParseYAML(t *testing.T) {
 	text := "# rules\npayload:\n  - '+.google.com'\n  - \"example.org\"\n  - 'DOMAIN-SUFFIX,youtube.com'\n"
 	r := parseText(t, text, ParseOptions{})

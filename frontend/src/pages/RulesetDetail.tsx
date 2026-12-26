@@ -403,8 +403,10 @@ function Entries({ rs, version, onChanged }: { rs: Ruleset; version: number; onC
       onChanged(await api.post<Ruleset>(`rulesets/${rs.id}/entries`, body))
       toast(done)
       await data.reload()
+      return true
     } catch (e) {
       toast(errorText(e), 'error')
+      return false
     } finally {
       setBusy(false)
     }
@@ -444,10 +446,10 @@ function Entries({ rs, version, onChanged }: { rs: Ruleset; version: number; onC
 
   const submitAdd = async (e: FormEvent) => {
     e.preventDefault()
-    const items = add.split(/\s+/).filter(Boolean)
+    const items = add.split(/\s+/).map((s) => s.replace(/,+$/, '')).filter(Boolean)
     if (!items.length) return
-    await edit({ add: items }, items.length === 1 ? `${items[0]} добавлено` : `Добавлено ${count(items.length, RULES)}`)
-    setAdd('')
+    // what was not taken stays, to be put right
+    if (await edit({ add: items }, items.length === 1 ? `${items[0]} добавлено` : `Добавлено ${count(items.length, RULES)}`)) setAdd('')
   }
 
   return (
@@ -735,6 +737,7 @@ function Overrides({ rs, onChanged }: { rs: Ruleset; onChanged: (r: Ruleset) => 
       <ExcludeDialog
         rs={rs}
         rule={excluding}
+        initialMode={rs.exclude.find((x) => x.rule === excluding)?.mode}
         onClose={() => setExcluding(null)}
         onDone={(updated) => {
           setExcluding(null)

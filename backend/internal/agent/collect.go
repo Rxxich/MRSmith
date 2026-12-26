@@ -49,7 +49,7 @@ type Collector struct {
 
 func (c *Collector) snapshot(now time.Time) counters {
 	cpu, _ := parseStat(bytes.NewReader(readProc("/proc/stat")))
-	ifaces := parseIfaces(bytes.NewReader(readProc("/proc/net/dev")))
+	ifaces := ownTraffic(parseIfaces(bytes.NewReader(readProc("/proc/net/dev"))))
 	cur := counters{at: now, cpu: cpu, net: sumIfaces(ifaces), ifaces: ifaces}
 	cur.disk = parseDiskstats(bytes.NewReader(readProc("/proc/diskstats")), physicalDisk)
 	ext := parseProtoTable(bytes.NewReader(readProc("/proc/net/netstat")))["TcpExt"]

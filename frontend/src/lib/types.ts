@@ -354,7 +354,6 @@ export interface AuditOcc {
   remove?: boolean
   keep?: boolean
   inner?: boolean
-  union?: boolean
 }
 
 export type AuditKind = 'same' | 'covered' | 'inner'
@@ -1111,6 +1110,21 @@ export interface NodeMetrics {
   diskWrite?: number
   /** Bytes a second of each physical interface. */
   ifaces?: Record<string, { rx: number; tx: number }>
+  /** The highest samples behind an average, where one was higher; zeros are left out. */
+  peak?: {
+    cpu?: number
+    memUsed?: number
+    rxBps?: number
+    txBps?: number
+    diskRead?: number
+    diskWrite?: number
+    tcpEstab?: number
+    conntrack?: number
+    /** Requests a second; packets a second dropped by the protection and by the block lists. */
+    http?: number
+    guard?: number
+    lists?: number
+  }
 }
 
 /** An attack the panel saw in the samples of a node; peaks a second, bytes for rxBps. */

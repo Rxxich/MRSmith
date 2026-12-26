@@ -191,7 +191,7 @@ func (s *Service) Save(in Settings, lists []ListInput) (Settings, error) {
 			return Settings{}, err
 		}
 		for _, l := range all {
-			if !slices.ContainsFunc(next, func(n List) bool { return n.ID == l.ID }) {
+			if !slices.ContainsFunc(next, func(n List) bool { return n.ID == l.ID && n.Version == l.Version }) {
 				_ = os.Remove(s.file(l.ID))
 			}
 		}
@@ -371,11 +371,10 @@ func applyLists(all []List, in []ListInput) ([]List, error) {
 			return nil, err
 		}
 		l := List{ID: id, Group: GroupOwn}
-		if i := slices.IndexFunc(all, func(l List) bool { return l.ID == id }); i >= 0 {
+		// Other links make another list: it is downloaded anew, and how long
+		// the former one was says nothing about it.
+		if i := slices.IndexFunc(all, func(l List) bool { return l.ID == id }); i >= 0 && slices.Equal(all[i].URLs, urls) {
 			l = all[i]
-			if !slices.Equal(l.URLs, urls) {
-				l.Updated, l.Status = time.Time{}, "" // to download anew
-			}
 		}
 		l.Name, l.URLs, l.Enabled = name, urls, x.Enabled
 		out = append(out, l)
@@ -527,8 +526,12 @@ func (s *Service) UpdateDue(ctx context.Context, force bool) {
 		s.mu.Lock()
 		all, lerr := s.Lists()
 		if lerr == nil {
-			i := slices.IndexFunc(all, func(x List) bool { return x.ID == l.ID })
-			if i >= 0 {
+			// Its links may have changed during the download: then this is not
+			// what the list wants any more.
+			i := slices.IndexFunc(all, func(x List) bool { return x.ID == l.ID && slices.Equal(x.URLs, l.URLs) })
+			if i < 0 {
+				s.Wake()
+			} else {
 				cur := &all[i]
 				cur.Updated = s.now().UTC()
 				switch {

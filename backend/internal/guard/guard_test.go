@@ -225,3 +225,84 @@ func TestPasses(t *testing.T) {
 		}
 	}
 }
+
+// Other links make another list: how long the former one was does not matter.
+func TestOtherLinks(t *testing.T) {
+	hold, held := make(chan struct{}), make(chan struct{}, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/slow":
+			held <- struct{}{}
+			<-hold
+			io.WriteString(w, "9.9.9.9\n")
+		case "/small":
+			io.WriteString(w, "7.7.7.7\n")
+		default:
+			for i := 1; i <= 100; i++ {
+				io.WriteString(w, "5.5.5."+itoa(i)+"\n")
+			}
+		}
+	}))
+	defer srv.Close()
+	s := newService(t)
+	// Tests have no https, the form wants it: the links are set on both sides.
+	point := func(path string) {
+		t.Helper()
+		all, err := s.Lists()
+		if err != nil {
+			t.Fatal(err)
+		}
+		in := []ListInput{{ID: "mine", Name: "Мой", URLs: []string{"https://example.com" + path}, Enabled: true}}
+		for _, p := range presets {
+			in = append(in, ListInput{ID: p.ID})
+		}
+		next, err := applyLists(all, in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Save(s.Settings(), in); err != nil {
+			t.Fatal(err)
+		}
+		next[len(next)-1].URLs = []string{srv.URL + path}
+		if err := s.saveLists(next); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mine := func() List {
+		all, _ := s.Lists()
+		return all[len(all)-1]
+	}
+	point("/big")
+	s.UpdateDue(context.Background(), false)
+	if m := mine(); m.Status != "ok" || m.V4 != 100 {
+		t.Fatalf("first links: %+v", m)
+	}
+	point("/small")
+	if m := mine(); m.Status != "" || m.V4 != 0 || m.Version != "" {
+		t.Fatalf("the former addresses are still there: %+v", m)
+	}
+	if _, err := s.Body("mine"); err == nil {
+		t.Fatal("the former addresses are still served")
+	}
+	s.UpdateDue(context.Background(), false)
+	if b, err := s.Body("mine"); mine().Status != "ok" || err != nil || !slices.Equal(b.V4, []string{"7.7.7.7"}) {
+		t.Fatalf("other links: %+v %+v %v", mine(), b, err)
+	}
+
+	// Links that change during a download: what it brings is of the old ones.
+	point("/slow")
+	done := make(chan struct{})
+	go func() { s.UpdateDue(context.Background(), false); close(done) }()
+	<-held
+	point("/big")
+	close(hold)
+	<-done
+	if m := mine(); m.Status != "" || m.V4 != 0 {
+		t.Fatalf("a download of other links was taken: %+v", m)
+	}
+	select {
+	case <-s.wake:
+	default:
+		t.Fatal("nobody asked for the new links")
+	}
+}

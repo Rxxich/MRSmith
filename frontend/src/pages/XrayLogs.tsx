@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { IconAlertTriangle, IconBan, IconEraser, IconFileAlert, IconListDetails, IconShieldX, IconUser, IconUsers, IconWorldSearch, IconX } from '@tabler/icons-react'
 import { api, errorText } from '../lib/api'
@@ -43,7 +43,13 @@ export function XrayLogs() {
   // Refused before they went anywhere: no rule there.
   const tab: Tab = TABS.includes(wanted) && !(blocked && wanted === 'rejects') ? wanted : 'dests'
   const [text, setText] = useState(params.get('q') || '')
-  const q = useDebounced(text.trim(), 350)
+  // What is typed waits for a pause; what is clicked is looked for at once,
+  // or the old words would be asked for in the new field meanwhile.
+  const [q, setQ] = useState(text.trim())
+  useEffect(() => {
+    const id = window.setTimeout(() => setQ(text.trim()), 350)
+    return () => window.clearTimeout(id)
+  }, [text])
   // A client beside the site or the address looked for.
   const who = kind === 'user' ? '' : params.get('who') || ''
   const set = (patch: Record<string, string>) => {
@@ -71,7 +77,10 @@ export function XrayLogs() {
   const withLogs = all.filter((n) => n.online && n.info.xray?.accessLog)
   const without = all.filter((n) => n.online && !n.info.xray?.accessLog)
   const look = (patch: Record<string, string>) => {
-    if ('q' in patch) setText(patch.q)
+    if ('q' in patch) {
+      setText(patch.q)
+      setQ(patch.q)
+    }
     set(patch)
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }
@@ -99,6 +108,7 @@ export function XrayLogs() {
         nodeName={nodeName}
         onShow={(r) => {
           setText('')
+          setQ('')
           set({ ru: '1', block: '', q: '', who: '', node: '', range: 'day', list: r.sites > 0 ? '' : 'ip', tab: '' })
         }}
       />

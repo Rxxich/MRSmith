@@ -42,7 +42,7 @@ function Jobs() {
   return (
     <div className="side-jobs" aria-live="polite">
       {jobs.slice(0, 3).map((j) => (
-        <Link key={j.id} className="side-job" to={`/infra/nodes/${j.node}?tab=${j.kind === 'packages' || j.kind === 'agent' ? 'charts' : JOB_NAMES[j.kind]?.tab || 'charts'}`}>
+        <Link key={j.id} className="side-job" to={`/infra/nodes/${j.node}?tab=${j.kind === 'agent' ? 'charts' : JOB_NAMES[j.kind]?.tab || 'charts'}`}>
           <b className="truncate">{JOB_NAMES[j.kind]?.title || j.kind}</b>
           <span className="truncate">
             {j.name}

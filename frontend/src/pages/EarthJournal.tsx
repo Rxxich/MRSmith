@@ -146,6 +146,7 @@ export function EarthJournal({ ref, open, onClose, events, total, loading, fresh
   }, [open, tab, points, need])
 
   const down = (e: Pointer) => {
+    skip.current = false // a finger's pull ends without a click
     drag.current = { y: e.clientY, by: 0, t: performance.now() }
     e.currentTarget.setPointerCapture(e.pointerId)
     sheet.current?.classList.add('is-dragged')

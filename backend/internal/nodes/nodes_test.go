@@ -4,9 +4,11 @@ import (
 	bolt "go.etcd.io/bbolt"
 
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -209,5 +211,71 @@ func TestAfter(t *testing.T) {
 	}
 	if _, ok := After(list, t0.Add(time.Second)); ok {
 		t.Fatal("found a moment without a sample")
+	}
+}
+
+// Two servers with one code at the same moment: one gets in.
+func TestCodeWorksOnceAtOnce(t *testing.T) {
+	s, _ := newService(t)
+	for i := range 50 {
+		code, _, err := s.CreateCode()
+		if err != nil {
+			t.Fatal(err)
+		}
+		errs := make([]error, 2)
+		var wg sync.WaitGroup
+		for k := range errs {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				_, errs[k] = s.Enroll(code, nodeproto.Info{Hostname: "h", Arch: "amd64", Mode: "manage"}, fmt.Sprintf("203.0.%d.%d", i, k+1))
+			}()
+		}
+		wg.Wait()
+		if (errs[0] == nil) == (errs[1] == nil) {
+			t.Fatalf("one code, two servers: %v", errs)
+		}
+	}
+}
+
+// A job that ended by itself has no use for its secret, and neither do those
+// an older panel left with one.
+func TestEndedJobGivesUpItsSecret(t *testing.T) {
+	s, now := newService(t)
+	put := func(id, status string) {
+		t.Helper()
+		j := Job{ID: id, Node: "n", Kind: nodeproto.JobInstall, Status: status, Secret: "sealed", CreatedAt: *now, UpdatedAt: *now}
+		if err := s.db.Put(store.NodeJobs, id, j); err != nil {
+			t.Fatal(err)
+		}
+	}
+	get := func(id string) (j Job) {
+		t.Helper()
+		if err := s.db.Get(store.NodeJobs, id, &j); err != nil {
+			t.Fatal(err)
+		}
+		return j
+	}
+	put("waits", JobQueued)
+	put("runs", nodeproto.JobRunning)
+	put("old", nodeproto.JobFailed)
+	if _, err := s.nodeJobs("n"); err != nil {
+		t.Fatal(err)
+	}
+	if get("waits").Secret == "" || get("runs").Secret == "" || get("old").Secret != "" {
+		t.Fatalf("secrets: %q %q %q", get("waits").Secret, get("runs").Secret, get("old").Secret)
+	}
+	*now = now.Add(2 * time.Hour)
+	if _, err := s.nodeJobs("n"); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"waits", "runs"} {
+		if j := get(id); j.Status != nodeproto.JobFailed || j.Secret != "" {
+			t.Fatalf("%s: %s, secret %q", id, j.Status, j.Secret)
+		}
+	}
+	// A deleted job does not come back.
+	if j := s.settled(Job{ID: "gone", Node: "n", Status: JobQueued}); j.Status != nodeproto.JobFailed || s.db.Get(store.NodeJobs, "gone", &j) == nil {
+		t.Fatal("a deleted job was written back")
 	}
 }

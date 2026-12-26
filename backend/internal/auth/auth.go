@@ -332,7 +332,15 @@ func (s *Service) Authenticate(token string) (*Session, *User, error) {
 	}
 	if now.Sub(sess.LastSeen) > time.Minute {
 		sess.LastSeen = now.UTC()
-		_ = s.db.Put(store.Sessions, th, &sess)
+		// Writing back what was read above would bring to life a session that
+		// was ended meanwhile.
+		_, err := store.Modify(s.db, store.Sessions, th, func(x *Session) error {
+			x.LastSeen = sess.LastSeen
+			return nil
+		})
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, nil, ErrNoSession
+		}
 	}
 	return &sess, u, nil
 }
@@ -398,9 +406,7 @@ func (s *Service) ChangeUsername(ctx context.Context, user *User, next, password
 		})
 		return err
 	}
-	u := *user
-	u.Username = next
-	moved, err := s.db.Move(store.Users, userKey(user.Username), userKey(next), &u)
+	_, moved, err := store.Rekey(s.db, store.Users, userKey(user.Username), userKey(next), func(u *User) { u.Username = next })
 	if err != nil {
 		return err
 	}

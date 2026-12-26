@@ -57,10 +57,12 @@ type ghRelease struct {
 	Assets     []ghAsset `json:"assets"`
 }
 
-// release finds the release a mirror follows: the pinned tag, else the
-// newest one that is not a draft (and not a pre-release unless pre).
-// hasPre tells whether the repository has pre-releases among the recent ones.
-func (s *Service) release(ctx context.Context, link string, pre bool) (rel *ghRelease, hasPre bool, err error) {
+// release finds the release a mirror follows: the pinned tag, else the one
+// GitHub calls the latest, or with pre the newest of all. A fix of an old
+// version that comes out later is newer, but not the latest.
+// look also tells whether the repository has pre-releases among the recent
+// ones, for one more request.
+func (s *Service) release(ctx context.Context, link string, pre, look bool) (rel *ghRelease, hasPre bool, err error) {
 	owner, repo, tag, ok := ReleaseLink(link)
 	if !ok {
 		return nil, false, errors.New("это не страница релизов на GitHub")
@@ -73,10 +75,25 @@ func (s *Service) release(ctx context.Context, link string, pre bool) (rel *ghRe
 		}
 		return &r, r.Prerelease, nil
 	}
-	// One request answers both: GitHub lists releases newest first, and
-	// "latest" is the newest that is neither a draft nor a pre-release.
+	if !pre {
+		var r ghRelease
+		err := s.apiGet(ctx, base+"/latest", &r)
+		var se *fetch.StatusError
+		switch {
+		case err == nil:
+			rel = &r
+		case !errors.As(err, &se) || se.Code != http.StatusNotFound: // 404: none but pre-releases, or no such repository
+			return nil, false, githubError(err, "репозиторий")
+		}
+		if rel != nil && !look {
+			return rel, false, nil
+		}
+	}
 	var list []ghRelease
 	if err := s.apiGet(ctx, base+"?per_page=30", &list); err != nil {
+		if rel != nil {
+			return rel, false, nil
+		}
 		return nil, false, githubError(err, "репозиторий")
 	}
 	for i := range list {
@@ -85,7 +102,7 @@ func (s *Service) release(ctx context.Context, link string, pre bool) (rel *ghRe
 			continue
 		}
 		hasPre = hasPre || r.Prerelease
-		if rel == nil && (pre || !r.Prerelease) {
+		if rel == nil && pre {
 			rel = r
 		}
 	}
@@ -187,7 +204,7 @@ func isAlnum(b byte) bool { return isDigit(b) || b >= 'a' && b <= 'z' || b >= 'A
 // inspectRelease shows what a releases link offers.
 func (s *Service) inspectRelease(ctx context.Context, link string, pre bool) (*Preview, error) {
 	_, repo, _, _ := ReleaseLink(link)
-	rel, hasPre, err := s.release(ctx, link, pre)
+	rel, hasPre, err := s.release(ctx, link, pre, true)
 	if err != nil {
 		var p *Preview
 		if hasPre && !pre {
@@ -209,7 +226,7 @@ func (s *Service) inspectRelease(ctx context.Context, link string, pre bool) (*P
 // syncRelease downloads the picked files of the release the mirror follows,
 // then removes the files of the one before.
 func (s *Service) syncRelease(ctx context.Context, m *Mirror) error {
-	rel, _, err := s.release(ctx, m.URL, m.Prerelease)
+	rel, _, err := s.release(ctx, m.URL, m.Prerelease, false)
 	if err != nil {
 		return err
 	}

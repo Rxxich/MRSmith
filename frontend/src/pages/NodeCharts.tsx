@@ -40,8 +40,12 @@ interface Figures {
   times: number[]
   cur?: NodeMetrics
   common: { times: number[]; from: number; to: number; step: number }
-  pick: (f: (s: NodeMetrics) => number | null | undefined) => (number | null)[]
+  pick: (f: Figure) => (number | null)[]
+  /** Averages with the highest samples behind them. */
+  both: (f: Figure, top: Top) => Omit<Series, 'name'>
 }
+type Figure = (s: NodeMetrics) => number | null | undefined
+type Top = (p: NonNullable<NodeMetrics['peak']>, s: NodeMetrics) => number | undefined
 type Ctx = Figures & { node: NodeView }
 
 /** The right edge moves on with every answer; the charts stay as drawn until then. */
@@ -54,10 +58,20 @@ function useFigures(samples: NodeMetrics[], step: number, range: Range, zoom: Zo
       times,
       cur: samples.length ? samples[samples.length - 1] : undefined,
       common: { times, from: zoom ? zoom.from : to - RANGE_SPAN[range], to, step },
-      pick: (f: (s: NodeMetrics) => number | null | undefined) => samples.map((s) => f(s) ?? null),
+      pick: (f: Figure) => samples.map((s) => f(s) ?? null),
+      both: (f: Figure, top: Top) => ({
+        values: samples.map((s) => f(s) ?? null),
+        peaks: samples.map((s) => (s.peak && top(s.peak, s)) || (f(s) ?? null)),
+      }),
     }
   }, [samples, step, range, zoom, clock])
 }
+
+const memory = (both: Figures['both']) =>
+  both(
+    (s) => (s.memTotal ? (s.memUsed / s.memTotal) * 100 : null),
+    (p, s) => (s.memTotal && p.memUsed ? (p.memUsed / s.memTotal) * 100 : undefined),
+  )
 
 const LIVE_KEEP = 80e3
 
@@ -225,7 +239,7 @@ export function NodeCharts({
   const cpu = cpuLine(node)
   const addrs = node.info.addrs?.join(', ')
   const grid = useMemo(() => {
-    const { samples, cur, pick, common } = data
+    const { samples, cur, pick, both, common } = data
     if (samples.length === 0) return null
     const hasIO = samples.some((s) => s.diskRead !== undefined || s.diskWrite !== undefined || !!s.cpuParts)
     // An HTTP flood on kept-alive connections shows only here: nftables sees few new connections.
@@ -246,7 +260,7 @@ export function NodeCharts({
           title="CPU"
           sub={cpu || undefined}
           value={cur ? pct(cur.cpu) : undefined}
-          series={[{ name: 'CPU', values: pick((s) => s.cpu) }]}
+          series={[{ name: 'CPU', ...both((s) => s.cpu, (p) => p.cpu) }]}
           format={pct}
           max={100}
           onOpen={() => setOpen('cpu')}
@@ -256,7 +270,7 @@ export function NodeCharts({
           title="Память"
           sub={memSub}
           value={cur ? fmtPercent(cur.memUsed, cur.memTotal) : undefined}
-          series={[{ name: 'Память', values: pick((s) => (s.memTotal ? (s.memUsed / s.memTotal) * 100 : null)) }]}
+          series={[{ name: 'Память', ...memory(both) }]}
           format={pct}
           max={100}
           onOpen={() => setOpen('mem')}
@@ -267,8 +281,8 @@ export function NodeCharts({
           sub={addrs || undefined}
           value={cur ? `↓ ${fmtBits(cur.rxBps)}  ↑ ${fmtBits(cur.txBps)}` : undefined}
           series={[
-            { name: 'Входящий', values: pick((s) => s.rxBps) },
-            { name: 'Исходящий', values: pick((s) => s.txBps) },
+            { name: 'Входящий', ...both((s) => s.rxBps, (p) => p.rxBps) },
+            { name: 'Исходящий', ...both((s) => s.txBps, (p) => p.txBps) },
           ]}
           format={fmtBits}
           axisFormat={bitsAxis}
@@ -291,8 +305,8 @@ export function NodeCharts({
             sub={cur ? `занято ${fmtBytes(cur.diskUsed)} из ${fmtBytes(cur.diskTotal)} (${fmtPercent(cur.diskUsed, cur.diskTotal)})` : undefined}
             value={cur ? `R ${byteRate(cur.diskRead || 0)}  W ${byteRate(cur.diskWrite || 0)}` : undefined}
             series={[
-              { name: 'Чтение', values: pick((s) => (s.cpuParts ? s.diskRead || 0 : s.diskRead)) },
-              { name: 'Запись', values: pick((s) => (s.cpuParts ? s.diskWrite || 0 : s.diskWrite)) },
+              { name: 'Чтение', ...both((s) => (s.cpuParts ? s.diskRead || 0 : s.diskRead), (p) => p.diskRead) },
+              { name: 'Запись', ...both((s) => (s.cpuParts ? s.diskWrite || 0 : s.diskWrite), (p) => p.diskWrite) },
             ]}
             format={byteRate}
             axisFormat={byteAxis}
@@ -316,7 +330,7 @@ export function NodeCharts({
           title="Соединения TCP"
           sub={cur?.conntrackMax ? `conntrack ${fmtCompact(cur.conntrack)} из ${fmtCompact(cur.conntrackMax)}` : undefined}
           value={cur ? fmtCompact(cur.tcpEstab) : undefined}
-          series={[{ name: 'Соединения', values: pick((s) => s.tcpEstab) }]}
+          series={[{ name: 'Соединения', ...both((s) => s.tcpEstab, (p) => p.tcpEstab) }]}
           format={fmtCompact}
           integer
           onOpen={() => setOpen('conn')}
@@ -340,7 +354,7 @@ export function NodeCharts({
             title="HTTP-запросы в секунду"
             sub="nginx ноды, отказы тоже"
             value={cur?.http ? `${fmtCompact(cur.http.req)}/с · соединений ${fmtCompact(cur.http.conns)}` : undefined}
-            series={[{ name: 'Запросы nginx', values: pick((s) => (s.http ? s.http.req : null)) }]}
+            series={[{ name: 'Запросы nginx', ...both((s) => (s.http ? s.http.req : null), (p) => p.http) }]}
             format={(v) => `${fmtCompact(v)} запр/с`}
             axisFormat={fmtCompact}
             {...common}
@@ -351,8 +365,8 @@ export function NodeCharts({
             title="Отбито nftables, пакетов/с"
             value={cur?.guard ? perSec((guardSum(cur, false) || 0) + (guardSum(cur, true) || 0)) : undefined}
             series={[
-              { name: 'Защита', values: pick((s) => guardSum(s, false)) },
-              { name: 'Блок-листы', values: pick((s) => guardSum(s, true)) },
+              { name: 'Защита', ...both((s) => guardSum(s, false), (p) => p.guard) },
+              { name: 'Блок-листы', ...both((s) => guardSum(s, true), (p) => p.lists) },
             ]}
             format={(v) => `${fmtCompact(v)} пак/с`}
             axisFormat={fmtCompact}
@@ -395,7 +409,7 @@ export function NodeCharts({
 
 /** The four that say most, for places where a node is not the only thing. */
 export function FewCharts({ samples, step, range, attacks }: { samples: NodeMetrics[]; step: number; range: Range; attacks?: NodeAttack[] }) {
-  const { cur, pick, common } = useFigures(samples, step, range, null)
+  const { cur, both, common } = useFigures(samples, step, range, null)
   const marks = useMemo(
     () => attacks?.map((a) => ({ from: new Date(a.start).getTime(), to: a.end ? new Date(a.end).getTime() : Date.now() + 60e3 })),
     [attacks],
@@ -408,18 +422,18 @@ export function FewCharts({ samples, step, range, attacks }: { samples: NodeMetr
           title="Трафик"
           value={cur ? `↓ ${fmtBits(cur.rxBps)}  ↑ ${fmtBits(cur.txBps)}` : undefined}
           series={[
-            { name: 'Входящий', values: pick((s) => s.rxBps) },
-            { name: 'Исходящий', values: pick((s) => s.txBps) },
+            { name: 'Входящий', ...both((s) => s.rxBps, (p) => p.rxBps) },
+            { name: 'Исходящий', ...both((s) => s.txBps, (p) => p.txBps) },
           ]}
           format={fmtBits}
           axisFormat={bitsAxis}
           {...common}
         />
-        <LineChart title="CPU" value={cur ? pct(cur.cpu) : undefined} series={[{ name: 'CPU', values: pick((s) => s.cpu) }]} format={pct} max={100} {...common} />
+        <LineChart title="CPU" value={cur ? pct(cur.cpu) : undefined} series={[{ name: 'CPU', ...both((s) => s.cpu, (p) => p.cpu) }]} format={pct} max={100} {...common} />
         <LineChart
           title="Соединения TCP"
           value={cur ? fmtCompact(cur.tcpEstab) : undefined}
-          series={[{ name: 'Соединения', values: pick((s) => s.tcpEstab) }]}
+          series={[{ name: 'Соединения', ...both((s) => s.tcpEstab, (p) => p.tcpEstab) }]}
           format={fmtCompact}
           integer
           {...common}
@@ -427,7 +441,7 @@ export function FewCharts({ samples, step, range, attacks }: { samples: NodeMetr
         <LineChart
           title="Память"
           value={cur ? fmtPercent(cur.memUsed, cur.memTotal) : undefined}
-          series={[{ name: 'Память', values: pick((s) => (s.memTotal ? (s.memUsed / s.memTotal) * 100 : null)) }]}
+          series={[{ name: 'Память', ...memory(both) }]}
           format={pct}
           max={100}
           {...common}
@@ -631,7 +645,7 @@ function MemSheet({ c }: { c: Ctx }) {
 }
 
 function DiskSheet({ c }: { c: Ctx }) {
-  const { cur, pick, common, samples } = c
+  const { cur, pick, both, common, samples } = c
   const hasIO = samples.some((s) => s.diskRead !== undefined || s.diskWrite !== undefined || !!s.cpuParts)
   return (
     <div className="stack">
@@ -656,8 +670,8 @@ function DiskSheet({ c }: { c: Ctx }) {
           title="Чтение и запись"
           sub="все физические диски"
           series={[
-            { name: 'Чтение', values: pick((s) => (s.cpuParts ? s.diskRead || 0 : s.diskRead)) },
-            { name: 'Запись', values: pick((s) => (s.cpuParts ? s.diskWrite || 0 : s.diskWrite)) },
+            { name: 'Чтение', ...both((s) => (s.cpuParts ? s.diskRead || 0 : s.diskRead), (p) => p.diskRead) },
+            { name: 'Запись', ...both((s) => (s.cpuParts ? s.diskWrite || 0 : s.diskWrite), (p) => p.diskWrite) },
           ]}
           format={byteRate}
           axisFormat={byteAxis}
@@ -673,7 +687,7 @@ function DiskSheet({ c }: { c: Ctx }) {
 }
 
 function NetSheet({ c }: { c: Ctx }) {
-  const { node, cur, pick, common, samples } = c
+  const { node, cur, pick, both, common, samples } = c
   const names = useMemo(() => {
     const set = new Set<string>()
     for (const s of samples) for (const k of Object.keys(s.ifaces || {})) set.add(k)
@@ -694,8 +708,8 @@ function NetSheet({ c }: { c: Ctx }) {
         title="Трафик"
         sub="все физические интерфейсы"
         series={[
-          { name: 'Входящий', values: pick((s) => s.rxBps) },
-          { name: 'Исходящий', values: pick((s) => s.txBps) },
+          { name: 'Входящий', ...both((s) => s.rxBps, (p) => p.rxBps) },
+          { name: 'Исходящий', ...both((s) => s.txBps, (p) => p.txBps) },
         ]}
         format={fmtBits}
         axisFormat={bitsAxis}
@@ -735,7 +749,7 @@ function NetSheet({ c }: { c: Ctx }) {
 }
 
 function ConnSheet({ c }: { c: Ctx }) {
-  const { cur, pick, common, samples } = c
+  const { cur, pick, both, common, samples } = c
   const hasCT = samples.some((s) => s.conntrackMax)
   // Agents before 1.1.2 did not send these, and a zero is left out.
   const first = samples.findIndex((s) => s.newConns !== undefined || s.udpIn !== undefined)
@@ -753,7 +767,7 @@ function ConnSheet({ c }: { c: Ctx }) {
       <LineChart
         title="Соединения TCP"
         sub="установленные сейчас"
-        series={[{ name: 'Соединения', values: pick((s) => s.tcpEstab) }]}
+        series={[{ name: 'Соединения', ...both((s) => s.tcpEstab, (p) => p.tcpEstab) }]}
         format={fmtCompact}
         integer
         {...common}
@@ -762,7 +776,7 @@ function ConnSheet({ c }: { c: Ctx }) {
         <LineChart
           title="Таблица conntrack"
           sub={`предел ${fmtCompact(cur?.conntrackMax || 0)}: при заполнении ядро сбрасывает новые соединения`}
-          series={[{ name: 'Записей', values: pick((s) => (s.conntrackMax ? s.conntrack : null)) }]}
+          series={[{ name: 'Записей', ...both((s) => (s.conntrackMax ? s.conntrack : null), (p) => p.conntrack) }]}
           format={fmtCompact}
           integer
           {...common}

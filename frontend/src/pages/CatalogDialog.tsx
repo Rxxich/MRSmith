@@ -220,7 +220,7 @@ function PreviewPane({ pick }: { pick: Pick | null }) {
         <p className="small muted">Нажмите на название, чтобы увидеть, что в списке.</p>
       ) : res.error ? (
         <Notice tone="error">{errorText(res.error)}</Notice>
-      ) : !res.data ? (
+      ) : !res.data || res.loading ? (
         <Loading />
       ) : (
         <div className="stack-s">

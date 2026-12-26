@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -552,6 +553,36 @@ func TestInstallPortTaken(t *testing.T) {
 	}
 	if strings.Contains(strings.Join(h.cmds, "\n"), "docker stop") {
 		t.Error("stopped a node that cannot be put back")
+	}
+}
+
+// systemd listens for sshd on the ports of ssh.socket: the firewall must
+// not close them.
+func TestSSHPortsOfSocket(t *testing.T) {
+	old := runCmd
+	t.Cleanup(func() { runCmd = old })
+	active := true
+	runCmd = func(_ context.Context, _ time.Duration, name string, args ...string) (string, error) {
+		switch {
+		case name == "sshd":
+			return "port 22\npermitrootlogin yes\n", nil
+		case name == "ss":
+			return `LISTEN 0 4096 0.0.0.0:2222 0.0.0.0:* users:(("systemd",pid=1,fd=60))`, nil
+		case name == "systemctl" && args[0] == "is-active":
+			if !active {
+				return "", errors.New("exit status 3")
+			}
+		case name == "systemctl" && args[0] == "show":
+			return "0.0.0.0:2222 (Stream)\n[::]:2222 (Stream)\n", nil
+		}
+		return "", nil
+	}
+	if got := sshPorts(t.Context()); !slices.Equal(got, []int{22, 2222}) {
+		t.Fatalf("socket: %v", got)
+	}
+	active = false
+	if got := sshPorts(t.Context()); !slices.Equal(got, []int{22}) {
+		t.Fatalf("socket off: %v", got)
 	}
 }
 

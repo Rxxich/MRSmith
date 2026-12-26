@@ -169,7 +169,7 @@ func (c *crowdsec) poll(ctx context.Context) {
 		c.status = nodeproto.CrowdSecStatus{Note: "LAPI не принял ключ из " + c.keyFile}
 		if c.manage {
 			_ = os.Remove(rooted(c.keyFile)) // the next round registers anew
-			c.key = ""
+			c.key, c.started = "", false
 		}
 		return
 	}

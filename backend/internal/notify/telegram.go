@@ -28,7 +28,18 @@ const (
 	apiBase  = "https://api.telegram.org"
 	maxText  = 4000 // Telegram allows 4096 characters
 	queueLen = 100
+	// giveUp is how long a notice is tried while Telegram does not answer.
+	giveUp = 24 * time.Hour
 )
+
+// retryPauses are the waits between the tries; the last one repeats.
+var retryPauses = []time.Duration{5 * time.Second, 15 * time.Second, time.Minute, 5 * time.Minute, 10 * time.Minute}
+
+// notice is a message for every admin and when it was written.
+type notice struct {
+	html string
+	at   time.Time
+}
 
 type Telegram struct {
 	token string
@@ -39,8 +50,9 @@ type Telegram struct {
 	upload *http.Client
 	base   string
 	log    *slog.Logger
-	queue  chan string
+	queue  chan notice
 	gap    time.Duration
+	pauses []time.Duration
 }
 
 func NewTelegram(token string, chats []int64, p *netproxy.Proxy, log *slog.Logger) *Telegram {
@@ -62,7 +74,7 @@ func NewTelegram(token string, chats []int64, p *netproxy.Proxy, log *slog.Logge
 	noRedirect := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return &Telegram{
 		token: token, chats: chats, proxy: p, base: apiBase, log: log,
-		queue: make(chan string, queueLen), gap: 1100 * time.Millisecond,
+		queue: make(chan notice, queueLen), gap: 1100 * time.Millisecond, pauses: retryPauses,
 		http:   &http.Client{Timeout: 30 * time.Second, Transport: transport, CheckRedirect: noRedirect},
 		upload: &http.Client{Timeout: 15 * time.Minute, Transport: transport, CheckRedirect: noRedirect},
 	}
@@ -77,10 +89,18 @@ func (t *Telegram) Proxy() *netproxy.Proxy { return t.proxy }
 // Enqueue schedules an HTML message for every admin without blocking. When
 // Telegram is unreachable for long, the oldest notices are dropped.
 func (t *Telegram) Enqueue(html string) {
-	select {
-	case t.queue <- html:
-	default:
-		t.log.Warn("telegram queue is full, notice dropped")
+	n := notice{html, time.Now()}
+	for {
+		select {
+		case t.queue <- n:
+			return
+		default:
+		}
+		select {
+		case <-t.queue:
+			t.log.Warn("telegram queue is full, the oldest notice is dropped")
+		default:
+		}
 	}
 }
 
@@ -91,10 +111,8 @@ func (t *Telegram) Run(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case msg := <-t.queue:
-			if err := t.Send(ctx, msg); err != nil && ctx.Err() == nil {
-				t.log.Warn("telegram notice failed", "err", err)
-			}
+		case n := <-t.queue:
+			t.deliver(ctx, n)
 			select {
 			case <-ctx.Done():
 				return
@@ -102,6 +120,59 @@ func (t *Telegram) Run(ctx context.Context) {
 			}
 		}
 	}
+}
+
+// deliver sends a notice to every admin and tries again while Telegram is
+// out of reach. A refusal is final.
+func (t *Telegram) deliver(ctx context.Context, n notice) {
+	left := t.chats
+	for try := 0; ; try++ {
+		var again []int64
+		var why error
+		wait := t.pauses[min(try, len(t.pauses)-1)]
+		for _, chat := range left {
+			err := t.sendOne(ctx, chat, n.html+lateNote(time.Since(n.at)))
+			var busy *Busy
+			switch {
+			case err == nil:
+			case ctx.Err() != nil:
+				return
+			case errors.As(err, &busy):
+				again, why, wait = append(again, chat), err, max(wait, busy.After)
+			default:
+				t.log.Warn("telegram notice refused", "chat", chat, "err", err)
+			}
+		}
+		if len(again) == 0 {
+			if try > 0 {
+				t.log.Info("telegram notice delivered", "tries", try+1)
+			}
+			return
+		}
+		if time.Since(n.at) > giveUp {
+			t.log.Warn("telegram notice given up", "tries", try+1, "err", why)
+			return
+		}
+		if try == 0 {
+			t.log.Warn("telegram notice waits", "err", why)
+		}
+		if pause(ctx, wait) != nil {
+			return
+		}
+		left = again
+	}
+}
+
+// lateNote says how old the news is when it had to wait.
+func lateNote(d time.Duration) string {
+	if d < 2*time.Minute {
+		return ""
+	}
+	ago := fmt.Sprintf("%d мин", int(d.Minutes()))
+	if d >= 2*time.Hour {
+		ago = fmt.Sprintf("%d ч", int(d.Hours()))
+	}
+	return "\n\n<i>Отправлено с опозданием на " + ago + ": раньше Telegram не отвечал.</i>"
 }
 
 // Send delivers one HTML message to every admin now.
@@ -124,6 +195,7 @@ type apiReply struct {
 	} `json:"parameters"`
 }
 
+// sendOne returns a *Busy when it is worth trying again later.
 func (t *Telegram) sendOne(ctx context.Context, chat int64, html string) error {
 	body, _ := json.Marshal(map[string]any{
 		"chat_id":                  chat,
@@ -134,16 +206,20 @@ func (t *Telegram) sendOne(ctx context.Context, chat int64, html string) error {
 	for attempt := 0; ; attempt++ {
 		reply, err := t.call(ctx, "sendMessage", body)
 		if err != nil {
-			return err
+			return &Busy{err: err}
 		}
 		if reply.OK {
 			return nil
 		}
-		if wait := reply.wait(); wait > 0 && attempt < 2 {
+		wait := reply.wait()
+		if wait > 0 && attempt < 2 {
 			if err := pause(ctx, min(wait, maxPause)); err != nil {
 				return err
 			}
 			continue
+		}
+		if wait > 0 || reply.ErrorCode >= http.StatusInternalServerError {
+			return &Busy{After: wait, err: explain(reply)}
 		}
 		return explain(reply)
 	}
@@ -176,7 +252,7 @@ func (r *apiReply) wait() time.Duration {
 	return time.Duration(min(max(s, 0), 24*3600)) * time.Second
 }
 
-// Busy is a refusal that ends by itself.
+// Busy is a failure that ends by itself: a limit, or Telegram out of reach.
 type Busy struct {
 	After time.Duration
 	err   error
