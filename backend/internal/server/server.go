@@ -364,6 +364,8 @@ func (s *Server) routes() {
 	a.HandleFunc("GET /api/xray", s.authed(s.handleXray))
 	a.HandleFunc("GET /api/xray/dests", s.authed(s.handleXrayDests))
 	a.HandleFunc("GET /api/xray/dest", s.authed(s.handleXrayDest))
+	a.HandleFunc("GET /api/xray/visits", s.authed(s.handleXrayVisits))
+	a.HandleFunc("GET /api/xray/visit", s.authed(s.handleXrayVisit))
 	a.HandleFunc("GET /api/xray/clients", s.authed(s.handleXrayClients))
 	a.HandleFunc("GET /api/xray/rejects", s.authed(s.handleXrayRejects))
 	a.HandleFunc("GET /api/xray/errors", s.authed(s.handleXrayErrors))

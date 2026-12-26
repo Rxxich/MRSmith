@@ -268,24 +268,53 @@ export interface DownloadHit {
   outcome: DownloadOutcome
   bytes?: number
   size?: number
+  /** Whose request it was by the logs of the nodes: one client, or one of these. */
+  users?: string[]
+  /** The node it came through, and the client's own address then. */
+  node?: string
+  from?: string
 }
 
+/** An address or a program of a client, and when it was there last. */
+export interface DownloadSeen {
+  name: string
+  node?: string
+  hits: number
+  lastAt: string
+}
+
+export interface DownloadFile {
+  name: string
+  rulesetId?: string
+  bucket?: string
+  key?: string
+  downloads: number
+  checks: number
+  failed: number
+  lastAt: string
+  outcome: DownloadOutcome
+}
+
+/** Everything one client fetched. The key: u:ID when it is known, n:node or i:IP when not. */
 export interface DownloadClient {
-  ip: string
-  userAgent: string
+  key: string
+  users?: string[]
+  node?: string
   downloads: number
   checks: number
   failed: number
   firstAt: string
   lastAt: string
-  files: string[]
-  moreFiles: number
-  lastFile: string
+  files: DownloadFile[]
+  moreFiles?: number
+  addrs: DownloadSeen[]
+  moreAddrs?: number
+  agents: DownloadSeen[]
 }
 
 /** One page of the journal of public downloads. */
 export interface DownloadJournal {
-  totals: { hits: number; downloads: number; checks: number; failed: number; clients: number; since?: string; keep: number }
+  totals: { hits: number; downloads: number; checks: number; failed: number; clients: number; known: number; since?: string; keep: number }
   total: number
   recent: DownloadHit[]
   clients: DownloadClient[]
@@ -673,6 +702,12 @@ export interface PackagesStatus {
   /** Updates apt keeps back: on hold, or another package would have to go. */
   held?: string[]
   error?: string
+  /** The agent fetches the lists itself so often, in hours; none: it does not. */
+  every?: number
+  /** Repositories that did not answer the last time. */
+  gone?: string[]
+  /** Why the lists could not be fetched the last time. */
+  failed?: string
 }
 
 export interface PackageUpdate {
@@ -1292,6 +1327,44 @@ export interface ClientAddr {
   last: string
 }
 
+/** A client at a site or an address, as long as it was there without a pause. */
+export interface Visit extends AddrInfo {
+  user: string
+  key: string
+  /** The readable name when the key is punycode. */
+  title?: string
+  /** The key is a name, not an address. */
+  site: boolean
+  /** The address the client came from last, and how many there were. */
+  ip?: string
+  ips: number
+  /** The last one first. */
+  nodes: string[]
+  first: string
+  last: string
+  conns: number
+  ru?: RuWhy
+  /** Xray let nothing of it through. */
+  blocked?: boolean
+  /** The times come from an hour told as one. */
+  hourly?: boolean
+  /** An old agent does not tell the time. */
+  rough?: boolean
+}
+
+/** One name of a visit, from one address, through one node, in five minutes. */
+export interface VisitRow {
+  at: string
+  host: string
+  port?: number
+  out?: string
+  ip?: string
+  node: string
+  conns: number
+  /** no time was told: `at` is the end of the window */
+  rough?: boolean
+}
+
 /** A page of a list, and how long the whole list is. */
 export interface Paged<T> {
   rows: T[]
@@ -1317,6 +1390,8 @@ export interface RuWatch {
   owners: boolean
   domains: number
   own: boolean
+  /** The servers where nothing counts as Russian. */
+  free?: string[]
   skipped?: string[]
   report?: RuReport
 }

@@ -28,6 +28,8 @@ type XrayQuery struct {
 	// asks. OnlyRu keeps only such destinations.
 	Ru     func(host string) string
 	OnlyRu bool
+	// RuFree are nodes where no destination counts as Russian.
+	RuFree []string
 	// OnlyBlocked keeps only what Xray sent to a blocking outbound.
 	OnlyBlocked bool
 	// Version changes when the answers of Ru may.
@@ -36,7 +38,7 @@ type XrayQuery struct {
 
 // key tells one question from another, whenever it is asked.
 func (q *XrayQuery) key(kind string) string {
-	return fmt.Sprintf("%q", []string{kind, q.Node, q.User, q.IP, q.Host, q.Version, fmt.Sprint(q.To.Sub(q.From), q.Ru != nil, q.OnlyRu, q.OnlyBlocked)})
+	return fmt.Sprintf("%q", []string{kind, q.Node, q.User, q.IP, q.Host, q.Version, fmt.Sprint(q.To.Sub(q.From), q.Ru != nil, q.OnlyRu, q.OnlyBlocked, q.RuFree)})
 }
 
 // byDest: the filter picks destinations, so connections are counted by them.
@@ -281,6 +283,18 @@ type winFilter struct {
 	blocked known[bool]
 	host    known[bool] // fits Host
 	ru      known[string]
+	free    bool // the window is of a node of RuFree, see on
+}
+
+// on is called with the node of every window before its rows are asked about.
+func (f *winFilter) on(node string) { f.free = slices.Contains(f.RuFree, node) }
+
+// russian says why a host of the window counts as Russian ("": it does not).
+func (f *winFilter) russian(host int32) string {
+	if f.free {
+		return ""
+	}
+	return f.ru.of(host)
 }
 
 func (q *XrayQuery) filter(r *winReader) *winFilter {
@@ -293,11 +307,19 @@ func (q *XrayQuery) filter(r *winReader) *winFilter {
 		}
 		return q.Ru(h)
 	}}
+	if q.User != "" || q.IP != "" {
+		// One client is on a server or two: most windows are not about it.
+		user := known[bool]{n: &r.users, ask: func(u string) bool { return strings.EqualFold(u, q.User) }}
+		ip := known[bool]{n: &r.ips, ask: func(ip string) bool { return ip == q.IP }}
+		r.only = func(users, ips []int32) bool {
+			return (q.User == "" || slices.ContainsFunc(users, user.of)) && (q.IP == "" || slices.ContainsFunc(ips, ip.of))
+		}
+	}
 	return f
 }
 
 func (f *winFilter) destOK(d winDest) bool {
-	return (!f.OnlyBlocked || f.blocked.of(d.out)) && (f.Host == "" || f.host.of(d.host)) && (!f.OnlyRu || f.ru.of(d.host) != "")
+	return (!f.OnlyBlocked || f.blocked.of(d.out)) && (f.Host == "" || f.host.of(d.host)) && (!f.OnlyRu || f.russian(d.host) != "")
 }
 
 // matcher tells which users of a window, and from which address, fit the
@@ -364,6 +386,7 @@ func (s *Store) sumXray(q XrayQuery) (*XrayReport, error) {
 	rep.Step = int(step / time.Second)
 
 	err := s.eachXray(q.From, q.To, q.Node, r, func(node string, start, at time.Time, w *winData) {
+		f.on(node)
 		match := f.matcher(w)
 		bar := start.Truncate(step)
 		pt := timeline[bar.Unix()]
@@ -415,7 +438,7 @@ func (s *Store) sumXray(q XrayQuery) (*XrayReport, error) {
 				}
 				n += int(d.n)
 				u.hosts.add(d.host)
-				if q.Ru != nil && f.ru.of(d.host) != "" && !f.blocked.of(d.out) {
+				if q.Ru != nil && f.russian(d.host) != "" && !f.blocked.of(d.out) {
 					u.ru += int(d.n)
 				}
 			}

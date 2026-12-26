@@ -27,6 +27,8 @@ type Prefs struct {
 	RuDomains []string `json:"ruDomains,omitempty"`
 	// RuSkip are networks whose addresses are not counted as Russian.
 	RuSkip []Network `json:"ruSkip,omitempty"`
+	// RuFree are nodes where nothing counts as Russian.
+	RuFree []string `json:"ruFree,omitempty"`
 	// IPInfoOff turns off the IP databases (on by default); IPCities
 	// takes the city database instead of the country one, IPPrecise adds a
 	// second set of databases to it.

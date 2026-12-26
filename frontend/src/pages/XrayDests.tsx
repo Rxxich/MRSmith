@@ -3,7 +3,7 @@ import { IconChevronDown, IconFilter, IconFlagOff, IconWorld, IconNetwork, IconS
 import { api, errorText } from '../lib/api'
 import { count, dateTime, flagOf, fmtNum, relTime } from '../lib/format'
 import { useAsync, useDebounced, useInterval, useKept } from '../lib/hooks'
-import { setRussian } from '../lib/russian'
+import { setRussian, useRussianRules } from '../lib/russian'
 import type { AddrInfo, DestDetail, DestPart, DestReport, DestRow } from '../lib/types'
 import { Button, CopyButton, Loading, Notice, SearchBox, Segmented, Select } from '../ui/core'
 import { useOverlay } from '../ui/overlay'
@@ -67,7 +67,8 @@ export function Dests({
   kind: DestKind
   onKind: (k: DestKind) => void
   nodeName: (id: string) => string
-  onUser: (u: string) => void
+  /** The journal of a client, at this destination if it can be named. */
+  onUser: (u: string, host?: string) => void
   onHost: (h: string) => void
   onIP: (ip: string) => void
 }) {
@@ -83,6 +84,7 @@ export function Dests({
   const qs = `${list}&page=${at.page}&size=${at.size}`
   const res = useAsync(() => api.get<{ report: DestReport; owners: boolean }>(`xray/dests?${qs}`), [qs])
   useInterval(() => res.poll(), 60_000)
+  useRussianRules(res.reload)
   const r = res.data?.report
   const top = Math.max(1, ...(r?.rows || []).map((x) => x.conns))
   const n = (v?: number) => (v === undefined ? '' : ` ${fmtNum(v)}`)
@@ -188,7 +190,7 @@ export function Dests({
                     {relTime(d.last)}
                   </span>
                 </div>
-                {open === d.key && <Detail d={d} kind={kind} filter={filter} nodeName={nodeName} onUser={onUser} onHost={onHost} onIP={onIP} onSkip={() => void res.reload()} />}
+                {open === d.key && <Detail d={d} kind={kind} filter={filter} nodeName={nodeName} onUser={onUser} onHost={onHost} onIP={onIP} />}
               </Fragment>
             ))}
           </div>
@@ -203,7 +205,7 @@ export function Dests({
 function Address({ ip, looked, onLook }: { ip: string; looked: boolean; onLook: () => void }) {
   return (
     <span className="dest-ip" onClick={(e) => e.stopPropagation()}>
-      <b className="mono truncate">
+      <b className="mono">
         <a
           className={looked ? 'is-looked' : undefined}
           href={`https://ipinfo.io/${ip}`}
@@ -213,7 +215,13 @@ function Address({ ip, looked, onLook }: { ip: string; looked: boolean; onLook: 
           onClick={onLook}
           onAuxClick={onLook}
         >
-          {ip}
+          {/* only an IPv6 address may go on in the next line, and only between its parts */}
+          {ip.split(/(?<=:)/).map((part, i) => (
+            <Fragment key={i}>
+              {i > 0 && <wbr />}
+              {part}
+            </Fragment>
+          ))}
         </a>
       </b>
       <CopyButton text={ip} label="Скопировать адрес" />
@@ -222,7 +230,7 @@ function Address({ ip, looked, onLook }: { ip: string; looked: boolean; onLook: 
 }
 
 /** A Russian address whose network the admin does not mind. */
-function SkipNet({ d, onDone }: { d: DestRow; onDone: () => void }) {
+function SkipNet({ d }: { d: DestRow }) {
   const { toast } = useOverlay()
   const [busy, setBusy] = useState(false)
   if (!d.asn || (d.ru !== 'as' && d.ru !== 'geo')) return null
@@ -231,7 +239,6 @@ function SkipNet({ d, onDone }: { d: DestRow; onDone: () => void }) {
     try {
       await setRussian({ add: `AS${d.asn}${d.org ? ` # ${d.org.replaceAll('#', '')}` : ''}` })
       toast(`AS${d.asn} больше не считается российской. Вернуть можно в настройках фильтра «Россия»`)
-      onDone()
     } catch (e) {
       toast(errorText(e), 'error')
     } finally {
@@ -311,18 +318,18 @@ function Detail({
   onUser,
   onHost,
   onIP,
-  onSkip,
 }: {
-  onSkip: () => void
   d: DestRow
   kind: DestKind
   filter: string
   nodeName: (id: string) => string
-  onUser: (u: string) => void
+  /** The journal of a client, at this destination if it can be named. */
+  onUser: (u: string, host?: string) => void
   onHost: (h: string) => void
   onIP: (ip: string) => void
 }) {
   const res = useAsync(() => api.get<DestDetail>(`xray/dest?${filter}&kind=${kind}&key=${encodeURIComponent(d.key)}`), [filter, kind, d.key])
+  useRussianRules(res.reload)
   const x = res.data
   return (
     <div className="dest-detail">
@@ -360,7 +367,7 @@ function Detail({
               onPick={onHost}
             />
           )}
-          <Who title={count(d.users, USERS)} rows={x.userList} more={x.moreUsers} total={d.conns} onUser={onUser} onIP={onIP} />
+          <Who title={count(d.users, USERS)} rows={x.userList} more={x.moreUsers} onUser={(u) => onUser(u, kind === 'net' ? undefined : d.key)} onIP={onIP} />
         </div>
       )}
       <div className="row-flex">
@@ -369,7 +376,7 @@ function Detail({
             Отфильтровать всю страницу
           </Button>
         )}
-        <SkipNet d={d} onDone={onSkip} />
+        <SkipNet d={d} />
       </div>
     </div>
   )
@@ -422,37 +429,40 @@ function Parts({
   )
 }
 
-const FEW = 3
-
-/** The clients of a destination, each with the addresses it went there from. */
-function Who({ title, rows, more = 0, total, onUser, onIP }: { title: string; rows: DestPart[]; more?: number; total: number; onUser: (u: string) => void; onIP: (ip: string) => void }) {
+/** The clients of a destination: when each was there last, and from which address. */
+function Who({ title, rows, more = 0, onUser, onIP }: { title: string; rows: DestPart[]; more?: number; onUser: (u: string) => void; onIP: (ip: string) => void }) {
   const [all, setAll] = useState<Set<string>>(() => new Set())
   return (
     <div className="dest-parts">
-      <h3>{title} и с каких адресов они шли сюда</h3>
+      <h3>{title}, последние сверху</h3>
       <div className="dest-scroll">
         {rows.map((p) => {
           const addrs = p.addrs || []
-          const few = all.has(p.name) ? addrs : addrs.slice(0, FEW)
+          const open = all.has(p.name)
           return (
             <div key={p.name} className="dest-part dest-who">
+              <span className="tnum small muted nowrap" title="Последнее подключение">
+                {dateTime(p.last)}
+              </span>
               {p.name ? (
-                <button type="button" className="link-btn mono truncate" title="Показать только этого клиента" onClick={() => onUser(p.name)}>
+                <button type="button" className="link-btn mono truncate" title="Когда этот клиент сюда заходил" onClick={() => onUser(p.name)}>
                   {p.name}
                 </button>
               ) : (
                 <span className="muted">без ID</span>
               )}
               <span className="who-ips">
-                {few.map((a) => (
-                  <button key={a.ip} type="button" className="who-ip mono" title={`Подключений отсюда: ${fmtNum(a.conns)}, последнее ${dateTime(a.last)}. Показать всех с этого адреса`} onClick={() => onIP(a.ip)}>
-                    {a.ip}
-                    {addrs.length > 1 && <small>{fmtNum(a.conns)}</small>}
-                  </button>
+                {(open ? addrs : addrs.slice(0, 1)).map((a) => (
+                  <span key={a.ip} className="who-line">
+                    <button type="button" className="who-ip mono" title={`Подключений отсюда: ${fmtNum(a.conns)}, последнее ${dateTime(a.last)}. Показать всех с этого адреса`} onClick={() => onIP(a.ip)}>
+                      {a.ip}
+                    </button>
+                    {open && <small className="nowrap">{dateTime(a.last)}</small>}
+                  </span>
                 ))}
-                {addrs.length > few.length && (
+                {addrs.length > 1 && !open && (
                   <button type="button" className="link-btn small" onClick={() => setAll(new Set(all).add(p.name))}>
-                    ещё {fmtNum(addrs.length - few.length)}
+                    ещё {count(addrs.length - 1, ADDRS)}
                   </button>
                 )}
                 {!!p.unsure && (
@@ -461,10 +471,7 @@ function Who({ title, rows, more = 0, total, onUser, onIP }: { title: string; ro
                   </span>
                 )}
               </span>
-              <span className="dest-bar" aria-hidden>
-                <i style={{ width: `${Math.max(1, (p.conns / Math.max(1, total)) * 100)}%` }} />
-              </span>
-              <span className="tnum small" title={`последнее подключение ${dateTime(p.last)}`}>
+              <span className="tnum small" title="подключений">
                 {fmtNum(p.conns)}
               </span>
             </div>

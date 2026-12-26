@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -236,5 +237,60 @@ func TestNetworksNotRussian(t *testing.T) {
 	put(map[string]any{"skip": ""})
 	if got := e.app.ruWhy(prefs.Load(e.app.db))("5.45.1.1"); got == "" || list() != "" {
 		t.Fatalf("an empty list: %q %q", got, list())
+	}
+}
+
+// TestNodesWithoutTheFilter: «Россия» passes over the nodes the admin ticked.
+func TestNodesWithoutTheFilter(t *testing.T) {
+	e := newEnv(t, "/")
+	e.login("/")
+	home, away := e.enrollNode("home"), e.enrollNode("away")
+	for i, token := range []string{home.Token, away.Token} {
+		e.agentDo(nodeproto.PathSync, token, nodeproto.SyncRequest{Xray: []nodeproto.XrayWindow{{
+			From:  time.Now().UTC().Add(-5 * time.Minute).Truncate(5 * time.Minute),
+			Conns: []nodeproto.XrayConn{{User: "101", IP: "1.2.3.4", N: 9}},
+			Dests: []nodeproto.XrayDest{{User: "101", Host: "ozon.ru", N: 4 + 3*i}}}}})
+	}
+	put := func(body any) (out ruWatch) {
+		t.Helper()
+		r, b := e.do("PUT", "/api/xray/russian", body, nil)
+		if err := json.Unmarshal(b, &out); err != nil || r.StatusCode != 200 {
+			t.Fatalf("%d %s", r.StatusCode, b)
+		}
+		return out
+	}
+	saved := func() []string {
+		_, b := e.do("GET", "/api/xray/russian/list", nil, nil)
+		var out struct{ Free []string }
+		json.Unmarshal(b, &out)
+		return out.Free
+	}
+	total := func(want string) {
+		t.Helper()
+		if _, b := e.do("GET", "/api/xray?range=hour&ru=1", nil, nil); !strings.Contains(string(b), `"conns":`+want+`,`) {
+			t.Fatalf("want %s connections: %s", want, b)
+		}
+	}
+	if w := put(map[string]any{"on": true}); w.Report.Conns != 11 {
+		t.Fatalf("both nodes: %+v", w.Report)
+	}
+	total("11")
+	if w := put(map[string]any{"free": []string{home.NodeID, "no-such-node", home.NodeID}}); w.Report.Conns != 7 || !slices.Equal(w.Free, []string{home.NodeID}) {
+		t.Fatalf("without one: %+v %v", w.Report, w.Free)
+	}
+	total("7")
+	if put(map[string]any{"skip": "AS13238"}); !slices.Equal(saved(), []string{home.NodeID}) {
+		t.Fatalf("another setting drops the nodes: %v", saved())
+	}
+	// A deleted node with its data kept is not in the list to tick, and must
+	// not come back with the filter on.
+	if r, _ := e.do("DELETE", "/api/nodes/"+home.NodeID+"?keep=1", nil, nil); r.StatusCode != 204 {
+		t.Fatal(r.StatusCode)
+	}
+	if put(map[string]any{"free": []string{}}); !slices.Equal(saved(), []string{home.NodeID}) {
+		t.Fatalf("a kept node: %v", saved())
+	}
+	if r, _ := e.do("PUT", "/api/xray/russian", map[string]any{"free": "x"}, nil); r.StatusCode != 400 {
+		t.Fatalf("not a list = %d", r.StatusCode)
 	}
 }

@@ -414,6 +414,7 @@ func cleanInfo(in nodeproto.Info) nodeproto.Info {
 	if p := in.Packages; p != nil {
 		p.Total, p.Security, p.Error = max(p.Total, 0), max(p.Security, 0), clip(p.Error, 400)
 		p.Held = clipList(p.Held, 20, 100)
+		p.Every, p.Gone, p.Failed = min(max(p.Every, 0), 24*7), clipList(p.Gone, 20, 100), clip(p.Failed, 400)
 	}
 	if sy := in.System; sy != nil {
 		sy.Virt, sy.Congestion, sy.Qdisc = clip(sy.Virt, 40), clip(sy.Congestion, 40), clip(sy.Qdisc, 40)

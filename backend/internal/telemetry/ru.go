@@ -145,6 +145,8 @@ type RuQuery struct {
 	// its answers may.
 	Why     func(host string) string
 	Version string
+	// Free are nodes where nothing counts as Russian.
+	Free []string
 }
 
 type RuRow struct {
@@ -279,6 +281,9 @@ func (s *Store) Russian(q RuQuery) (*RuReport, error) {
 	r := m.words.reader(q.Why)
 	err := s.db.View(func(tx *bolt.Tx) error {
 		return eachWindow(tx, q.From, q.To, "", func(k, v []byte, node string, start time.Time) error {
+			if slices.Contains(q.Free, node) {
+				return nil
+			}
 			key, end := string(k), start.Add(lengthOf(v))
 			hits, ok := m.wins[key]
 			if !ok {

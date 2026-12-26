@@ -3,14 +3,19 @@ package server
 import (
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"mrsmith/internal/downloads"
+	"mrsmith/internal/nodeproto"
 	"mrsmith/internal/rulesets"
+	"mrsmith/internal/store"
 )
 
 type counter struct {
@@ -101,11 +106,11 @@ func TestDownloadCounters(t *testing.T) {
 	}
 
 	journal := e.journal("")
-	if journal.Totals.Hits != 6 || journal.Totals.Clients != 2 || len(journal.Clients) != 2 || journal.Total != 2 {
+	if journal.Totals.Hits != 6 || journal.Totals.Clients != 1 || len(journal.Clients) != 1 || journal.Total != 1 {
 		t.Fatalf("journal: %+v", journal)
 	}
 	c := journal.Clients[0]
-	if c.UserAgent != "mihomo/1.19.34" || c.IP != "127.0.0.1" || c.Downloads != 4 || c.Checks != 1 || len(c.Files) != 2 {
+	if c.Key != "i:127.0.0.1" || c.Downloads != 5 || c.Checks != 1 || len(c.Files) != 3 || len(c.Agents) != 2 || c.Agents[0].Hits != 5 || c.Files[0].Name != "assets/list.txt" || c.Files[0].Downloads != 2 {
 		t.Fatalf("latest client: %+v", c)
 	}
 	if j := e.journal("?view=recent"); j.Total != 6 || len(j.Recent) != 6 || j.Recent[0].Outcome != "ok" {
@@ -126,16 +131,25 @@ func TestDownloadCounters(t *testing.T) {
 }
 
 type journalPage struct {
-	Totals struct{ Hits, Downloads, Checks, Failed, Clients int }
+	Totals struct{ Hits, Downloads, Checks, Failed, Clients, Known int }
 	Total  int
 	Recent []struct {
-		Name, IP, UserAgent, Outcome string
-		Bytes, Size                  int64
+		Name, IP, UserAgent, Outcome, Host, Node, From string
+		Users                                          []string
+		Bytes, Size                                    int64
 	}
 	Clients []struct {
-		IP, UserAgent             string
+		Key, Node                 string
+		Users                     []string
 		Downloads, Checks, Failed int
-		Files                     []string
+		Files                     []struct {
+			Name      string
+			Downloads int
+		}
+		Addrs, Agents []struct {
+			Name, Node string
+			Hits       int
+		}
 	}
 }
 
@@ -218,6 +232,96 @@ func TestJournalOutcomesSearchAndPages(t *testing.T) {
 	json.Unmarshal(body, &set)
 	if c := set.Downloads["txt"]; c.Downloads != 3 || c.Checks != 0 {
 		t.Fatalf("counter: %+v", c)
+	}
+}
+
+// Requests are counted by client: known by the address it came to a node
+// from, or by the node that saw it go to the panel.
+func TestDownloadsByClient(t *testing.T) {
+	e := newEnv(t, "/")
+	e.login("/")
+	e.app.dl.Owners = DownloadOwners(e.app.tm, e.app.nodes, "https://panel.example.org")
+	de := e.enrollNode("de-1")
+	now := time.Now().UTC()
+	win := now.Add(-5 * time.Minute).Truncate(5 * time.Minute)
+	e.agentDo(nodeproto.PathSync, de.Token, nodeproto.SyncRequest{
+		Info: nodeproto.Info{Addrs: []string{"45.12.133.10"}},
+		Xray: []nodeproto.XrayWindow{{From: win,
+			Conns: []nodeproto.XrayConn{{User: "101", IP: "94.181.18.239", N: 9, S: 60}, {User: "102", IP: "95.24.1.2", N: 3, S: 60}},
+			Dests: []nodeproto.XrayDest{{User: "102", IP: "95.24.1.2", Host: "panel.example.org", Port: 443, N: 1, S: 100}}}},
+	})
+	e.do("POST", "/api/buckets", map[string]any{"name": "assets", "public": true}, nil)
+	b, ct := multipartBody(nil, "file", "list.txt", []byte("a.example\n"))
+	e.do("POST", "/api/buckets/assets/upload", b, map[string]string{"Content-Type": ct})
+	from := func(ip string) map[string]string {
+		return map[string]string{"User-Agent": "mihomo/1.19.34", "X-Forwarded-For": ip}
+	}
+	e.do("GET", "/f/assets/list.txt", nil, from("94.181.18.239")) // at the address of 101
+	e.do("GET", "/f/assets/list.txt", nil, from("5.5.5.5"))       // nobody knows whose
+	e.do("GET", "/f/assets/none.txt", nil, from("10.1.2.3"))      // a local address
+	e.app.dl.Flush()
+	// One that came through the node when 102 went to the panel.
+	at := win.Add(101 * time.Second)
+	if err := e.app.db.Put(store.Access, store.TimeKey(at), downloads.Hit{Time: at, IP: "45.12.133.10", UserAgent: "mihomo/1.19.34", Kind: "file", Name: "assets/list.txt", Outcome: "ok"}); err != nil {
+		t.Fatal(err)
+	}
+
+	check := func(what string) {
+		t.Helper()
+		j := e.journal("")
+		got := map[string]string{}
+		for _, c := range j.Clients {
+			got[c.Key] = strings.Join(c.Users, "+") + " " + c.Addrs[0].Name
+		}
+		want := map[string]string{"u:101": "101 94.181.18.239", "u:102": "102 95.24.1.2", "i:5.5.5.5": " 5.5.5.5", "i:10.1.2.3": " 10.1.2.3"}
+		if !maps.Equal(got, want) || j.Totals.Known != 2 || j.Totals.Clients != 4 {
+			t.Errorf("%s: %v, %+v", what, got, j.Totals)
+		}
+		if j := e.journal("?view=recent&client=u:102"); j.Total != 1 || j.Recent[0].Node != de.NodeID || j.Recent[0].From != "95.24.1.2" || j.Recent[0].IP != "45.12.133.10" {
+			t.Errorf("%s: of one client: %+v", what, j.Recent)
+		}
+		if j := e.journal("?q=101&sort=name"); j.Total != 1 || j.Clients[0].Key != "u:101" {
+			t.Errorf("%s: search by ID: %+v", what, j.Clients)
+		}
+		if j := e.journal("?sort=name"); j.Clients[0].Key != "u:101" || j.Clients[1].Key != "u:102" {
+			t.Errorf("%s: by name: %+v", what, j.Clients)
+		}
+	}
+	check("at once")
+	// Nobody is known for two of them yet: their logs may be late.
+	find, asked := e.app.dl.Owners, 0
+	e.app.dl.Owners = func(h []downloads.Hit) ([]downloads.Owner, error) { asked = len(h); return find(h) }
+	for _, want := range []int{4, 2, 2} {
+		if err := e.app.dl.Settle(time.Now().Add(time.Minute)); err != nil || asked != want {
+			t.Fatalf("asked about %d, not %d, %v", asked, want, err)
+		}
+	}
+	if err := e.app.dl.Settle(time.Now().Add(2 * time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	e.app.dl.Owners = func([]downloads.Hit) ([]downloads.Owner, error) {
+		t.Error("asked again about what is settled")
+		return nil, nil
+	}
+	check("settled")
+	if err := e.app.dl.Settle(time.Now().Add(2 * time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+
+	// Emptied while the owners were looked for: nothing comes back.
+	e.do("GET", "/f/assets/list.txt", nil, from("5.5.5.5"))
+	e.app.dl.Flush()
+	e.app.dl.Owners = func(h []downloads.Hit) ([]downloads.Owner, error) {
+		if err := e.app.dl.Clear(); err != nil {
+			t.Error(err)
+		}
+		return make([]downloads.Owner, len(h)), nil
+	}
+	if err := e.app.dl.Settle(time.Now().Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if j := e.journal(""); j.Totals.Hits != 0 {
+		t.Fatalf("came back: %+v", j)
 	}
 }
 

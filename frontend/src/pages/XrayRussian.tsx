@@ -1,9 +1,9 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import { IconEyeOff, IconFlag, IconListSearch, IconSettings } from '@tabler/icons-react'
 import { api, errorText } from '../lib/api'
 import { count, fmtNum, relTime } from '../lib/format'
-import { setRussian, useRussian } from '../lib/russian'
-import type { RuReport, RuWhy } from '../lib/types'
+import { setRussian } from '../lib/russian'
+import type { NodeView, RuReport, RuWatch, RuWhy } from '../lib/types'
 import { Button, Field, Loading, Notice, Switch, Textarea } from '../ui/core'
 import { Modal, useOverlay } from '../ui/overlay'
 
@@ -33,8 +33,8 @@ export function RuMark({ why, blocked }: { why?: RuWhy; blocked?: boolean }) {
   )
 }
 
-/** The filter button, the settings and the warning on top of the page. */
-export function RuFilter({ on, onChange }: { on: boolean; onChange: (v: boolean) => void }) {
+/** The filter button and its settings. */
+export function RuFilter({ on, onChange, watch, nodes }: { on: boolean; onChange: (v: boolean) => void; watch?: RuWatch; nodes: NodeView[] }) {
   const [open, setOpen] = useState(false)
   return (
     <span className="ru-filter">
@@ -43,16 +43,28 @@ export function RuFilter({ on, onChange }: { on: boolean; onChange: (v: boolean)
         Россия
       </button>
       <Button variant="ghost" iconOnly icon={<IconSettings size={16} />} aria-label="Настройки фильтра «Россия»" title="Настройки фильтра «Россия»" onClick={() => setOpen(true)} />
-      <RuSettings open={open} onClose={() => setOpen(false)} />
+      <RuSettings open={open} onClose={() => setOpen(false)} w={watch} nodes={nodes} />
     </span>
   )
 }
 
-export function RuAlert({ nodeName, onShow }: { nodeName: (id: string) => string; onShow: (r: RuReport) => void }) {
+/** Why connections are missing while the filter is on. */
+export function RuFree({ watch, nodes, node }: { watch?: RuWatch; nodes: NodeView[]; node: string }) {
+  const free = nodes.filter((n) => watch?.free?.includes(n.id) && (!node || n.id === node))
+  if (free.length === 0) return null
+  return (
+    <p className="small muted">
+      {node
+        ? `На ноде «${free[0].name}» фильтр «Россия» не срабатывает: она исключена в его настройках.`
+        : `Без ${free.length === 1 ? 'ноды' : 'нод'}: ${free.map((n) => n.name).join(', ')}. ${free.length === 1 ? 'Она исключена' : 'Они исключены'} в настройках фильтра.`}
+    </p>
+  )
+}
+
+export function RuAlert({ watch, nodeName, onShow }: { watch?: RuWatch; nodeName: (id: string) => string; onShow: (r: RuReport) => void }) {
   const { toast } = useOverlay()
   const [busy, setBusy] = useState(false)
-  const w = useRussian()
-  const r = w?.report
+  const r = watch?.report
   if (!r || r.conns === 0) return null
   const what = [r.sites > 0 && count(r.sites, SITES), r.ips > 0 && count(r.ips, IPS)].filter(Boolean).join(' и ')
   const hide = async () => {
@@ -97,12 +109,13 @@ export function RuAlert({ nodeName, onShow }: { nodeName: (id: string) => string
   )
 }
 
-function RuSettings({ open, onClose }: { open: boolean; onClose: () => void }) {
+function RuSettings({ open, onClose, w, nodes }: { open: boolean; onClose: () => void; w?: RuWatch; nodes: NodeView[] }) {
   const { toast } = useOverlay()
-  const w = useRussian()
+  const nodesLabel = useId()
   const [on, setOn] = useState(true)
   const [text, setText] = useState<string>()
   const [skip, setSkip] = useState('')
+  const [free, setFree] = useState<string[]>([])
   const [own, setOwn] = useState(false)
   const [busy, setBusy] = useState(false)
   useEffect(() => {
@@ -110,10 +123,11 @@ function RuSettings({ open, onClose }: { open: boolean; onClose: () => void }) {
     setText(undefined)
     setOn(w?.on ?? true)
     api
-      .get<{ text: string; own: boolean; skip: string }>('xray/russian/list')
+      .get<{ text: string; own: boolean; skip: string; free: string[] }>('xray/russian/list')
       .then((v) => {
         setText(v.text)
         setSkip(v.skip)
+        setFree(v.free)
         setOwn(v.own)
       })
       .catch((e) => toast(errorText(e), 'error'))
@@ -122,7 +136,7 @@ function RuSettings({ open, onClose }: { open: boolean; onClose: () => void }) {
   const save = async (list: string) => {
     setBusy(true)
     try {
-      const v = await setRussian({ on, list, skip })
+      const v = await setRussian({ on, list, skip, free })
       const skipped = v.skipped || []
       toast(`Сохранено, ${count(v.domains, DOMAINS)}${skipped.length > 0 ? `. Пропущено: ${skipped.join(', ')}` : ''}`)
       onClose()
@@ -169,6 +183,24 @@ function RuSettings({ open, onClose }: { open: boolean; onClose: () => void }) {
           <Field label="Не считать российскими сети (AS)" hint="По одной в строке, после # можно подписать: AS13238 # Яндекс. Подключения к их IP-адресам не подсвечиваются и не попадают в предупреждения. На домены из списка выше это не влияет">
             {(id) => <Textarea id={id} className="textarea mono" rows={4} value={skip} placeholder="AS13238 # Яндекс" spellCheck={false} onChange={(e) => setSkip(e.target.value)} />}
           </Field>
+          {nodes.length > 0 && (
+            <div className="field" role="group" aria-labelledby={nodesLabel}>
+              <span className="field-label" id={nodesLabel}>
+                Исключить ноды
+              </span>
+              <div className="ru-nodes">
+                {nodes.map((n) => (
+                  <label key={n.id}>
+                    <input type="checkbox" className="pick" checked={free.includes(n.id)} onChange={(e) => setFree(e.target.checked ? [...free, n.id] : free.filter((id) => id !== n.id))} />
+                    <span className="truncate" title={n.name}>
+                      {n.name}
+                    </span>
+                  </label>
+                ))}
+              </div>
+              <span className="field-hint">На отмеченных нодах фильтр не срабатывает совсем, ни по доменам, ни по IP: подключения через них не подсвечиваются и не попадают в предупреждения</span>
+            </div>
+          )}
           {w && !w.owners ? (
             <Notice tone="warn">Подключения сразу по IP не распознаются: для этого включите сведения об IP-адресах в настройках.</Notice>
           ) : (

@@ -180,7 +180,6 @@ func serve() error {
 		log.Info("уведомления в Telegram включены", "recipients", len(cfg.Telegram.Chats), "proxy", proxy)
 	}
 	dl := downloads.New(db, mgr, st, log)
-	go dl.Run(ctx)
 
 	var tgFiles backup.Telegram
 	if tg != nil {
@@ -274,6 +273,8 @@ func serve() error {
 	}
 	tm.Memo = 15 * time.Second
 	defer tm.Close()
+	dl.Owners = server.DownloadOwners(tm, nodeSvc, cfg.PublicURL)
+	go dl.Run(ctx)
 	go func() {
 		if n, err := tm.PackOld(ctx); err != nil && ctx.Err() == nil {
 			log.Warn("старые логи Xray не сжаты", "err", err)

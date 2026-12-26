@@ -1,15 +1,15 @@
-import { useRef, useState } from 'react'
+import { Fragment, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { IconTrash } from '@tabler/icons-react'
+import { IconChevronDown, IconListDetails, IconTrash, IconUser, IconWorldSearch, IconX } from '@tabler/icons-react'
 import { api, errorText } from '../lib/api'
+import { nameOf } from '../lib/attention'
 import { CHECKS, DOWNLOADS, count, dateTime, describeAgent, fmtBytes, fmtNum, relTime } from '../lib/format'
-import { useAsync, useDebounced, useTitle } from '../lib/hooks'
-import type { DownloadHit, DownloadJournal, DownloadOutcome } from '../lib/types'
-import { Button, Loading, Notice, SearchBox, Segmented } from '../ui/core'
+import { useAsync, useDebounced, useInterval, useKept, useTitle } from '../lib/hooks'
+import type { DownloadClient, DownloadHit, DownloadJournal, DownloadOutcome, NodeList } from '../lib/types'
+import { Button, CopyButton, Loading, Notice, SearchBox, Segmented, Select } from '../ui/core'
 import { Pager, usePages } from '../ui/pager'
 import { useOverlay } from '../ui/overlay'
 import { NetworkCard, OwnerLine, useIPInfo } from '../ui/ipinfo'
-import type { IPInfo } from '../lib/types'
 
 type View = 'clients' | 'recent'
 type OutcomeFilter = '' | 'ok' | 'not-modified' | 'failed'
@@ -30,18 +30,8 @@ const OUTCOME: Record<DownloadOutcome, { label: string; cls: string; hint: strin
   error: { label: 'ошибка сервера', cls: 'tag tag-error', hint: 'Панель не смогла отдать файл, подробности в логах контейнера' },
 }
 
-/** The owner and country under a client's address; opens the card. */
-function IPOwner({ info, onOpen }: { info?: IPInfo; onOpen: () => void }) {
-  if (!info || info.notIp || (!info.asn && !info.country)) return null
-  return (
-    <button type="button" className="ip-owner-btn journal-owner" onClick={onOpen} title="Кому принадлежит адрес">
-      <OwnerLine info={info} />
-    </button>
-  )
-}
-
 /** Links a file name from the journal to where it lives in the panel. */
-function FileRef({ hit }: { hit: DownloadHit }) {
+function FileRef({ hit }: { hit: Pick<DownloadHit, 'name' | 'rulesetId' | 'bucket' | 'key'> }) {
   if (hit.rulesetId) return <Link to={`/rulesets/${hit.rulesetId}`}>{hit.name}</Link>
   if (hit.bucket && hit.key) {
     const dir = hit.key.includes('/') ? hit.key.slice(0, hit.key.lastIndexOf('/') + 1) : ''
@@ -66,6 +56,26 @@ function Outcome({ hit }: { hit: DownloadHit }) {
   )
 }
 
+const ADDRS: [string, string, string] = ['адрес', 'адреса', 'адресов']
+const FILES: [string, string, string] = ['файл', 'файла', 'файлов']
+const HITS: [string, string, string] = ['запрос', 'запроса', 'запросов']
+
+const SORTS = ['last', 'hits', 'failed', 'name'] as const
+type Sort = (typeof SORTS)[number]
+
+/** "101", "101 или 205", "101, 205 или 207". */
+function oneOf(users: string[]) {
+  return users.length < 2 ? users.join('') : `${users.slice(0, -1).join(', ')} или ${users[users.length - 1]}`
+}
+
+/** The name a client goes by: its ID, the node it came through, or the address. */
+function clientName(key: string, nodeName: (id: string) => string) {
+  const v = key.slice(2)
+  return key.startsWith('u:') ? `клиент ${v}` : key.startsWith('n:') ? `через ноду ${nodeName(v)}` : v
+}
+
+const keyOf = (h: DownloadHit) => (h.users?.length === 1 ? `u:${h.users[0]}` : h.node ? `n:${h.node}` : `i:${h.ip}`)
+
 export function Journal() {
   useTitle('Загрузки')
   const { toast, confirm } = useOverlay()
@@ -73,17 +83,19 @@ export function Journal() {
   const [q, setQ] = useState('')
   const dq = useDebounced(q.trim())
   const [outcome, setOutcome] = useState<OutcomeFilter>('')
-  const pages = usePages('journal', `${view} ${dq} ${outcome}`)
-  const journal = useAsync(
-    () =>
-      api.get<DownloadJournal>(
-        `downloads?view=${view}&q=${encodeURIComponent(dq)}&outcome=${outcome}&offset=${pages.offset}&limit=${pages.size}`,
-      ),
-    [view, dq, outcome, pages.offset, pages.size],
-  )
+  const [sort, setSort] = useKept('sort.downloads', SORTS, 'last')
+  const [client, setClient] = useState('') // the key of the only one shown
+  const [open, setOpen] = useState('')
+  const query = new URLSearchParams({ view, q: dq, outcome, client, ...(view === 'clients' ? { sort } : {}) }).toString()
+  const pages = usePages('journal', query)
+  const journal = useAsync(() => api.get<DownloadJournal>(`downloads?${query}&offset=${pages.offset}&limit=${pages.size}`), [query, pages.offset, pages.size])
+  useInterval(() => journal.poll(), 60_000)
+  const nodes = useAsync(() => api.get<NodeList>('nodes'), [])
+  const nodeName = (id: string) => nameOf(nodes.data, id, 'удалённая нода')
   const ref = useRef<HTMLElement>(null)
   // Who owns the addresses on this page: a lookup per page, on the server.
-  const ip = useIPInfo([...new Set([...(journal.data?.clients || []), ...(journal.data?.recent || [])].map((x) => x.ip))])
+  const shown = [...(journal.data?.clients || []).map((c) => c.addrs[0]?.name), ...(journal.data?.recent || []).map((h) => h.from || h.ip)]
+  const ip = useIPInfo([...new Set(shown.filter(Boolean))])
   const [card, setCard] = useState<string | null>(null)
 
   const clear = async () => {
@@ -97,15 +109,17 @@ export function Journal() {
     try {
       await api.del('downloads')
       toast('Журнал очищен')
+      setClient('')
       void journal.reload()
     } catch (e) {
       toast(errorText(e), 'error')
     }
   }
 
-  /** Shows every request from one address. */
-  const showIP = (ip: string) => {
-    setQ(ip)
+  /** Shows every request of one client. */
+  const showClient = (key: string) => {
+    setClient(key)
+    setQ('')
     setOutcome('')
     setView('recent')
     ref.current?.scrollIntoView({ block: 'start' })
@@ -114,13 +128,16 @@ export function Journal() {
   const d = journal.data
   const t = d?.totals
   const empty = t && t.hits === 0
-  const filtered = !!dq || !!outcome
+  const filtered = !!dq || !!outcome || !!client
   return (
     <div className="stack">
       <div className="page-head">
         <div>
           <h1>Загрузки</h1>
-          <p>Кто и когда забирал файлы по публичным ссылкам: клиенты mihomo, браузеры и скрипты. Запросы из самой панели сюда не попадают.</p>
+          <p>
+            Кто и когда забирал файлы по публичным ссылкам. Клиента панель узнаёт по логам Xray: с этого IP он подключался к ноде, или нода видела, как он
+            обращался к панели.
+          </p>
         </div>
       </div>
       <section className="panel" ref={ref}>
@@ -129,7 +146,7 @@ export function Journal() {
             <h2>Журнал запросов</h2>
             <p>
               {t && t.hits > 0
-                ? `${count(t.hits, ['запрос', 'запроса', 'запросов'])} по публичным ссылкам с ${dateTime(t.since)}`
+                ? `${count(t.hits, HITS)} с ${dateTime(t.since)}. По ID узнано клиентов: ${fmtNum(t.known)}`
                 : 'Запросы к ссылкам /r/ и /f/ от клиентов mihomo, браузеров и скриптов'}
             </p>
           </div>
@@ -162,7 +179,24 @@ export function Journal() {
           <>
             <div className="panel-body stack-s journal-tools">
               <div className="spread">
-                <SearchBox value={q} onChange={setQ} placeholder="IP, программа или файл" label="Поиск по журналу" className="journal-search" />
+                <div className="row-flex journal-find">
+                  <SearchBox value={q} onChange={setQ} placeholder="ID клиента, IP, программа или файл" label="Поиск по журналу" className="journal-search" />
+                  {client && (
+                    <button type="button" className="btn btn-secondary who-chip" onClick={() => setClient('')} title="Показать всех">
+                      <IconUser size={16} aria-hidden />
+                      <b className="truncate">{clientName(client, nodeName)}</b>
+                      <IconX size={15} aria-label="Убрать" />
+                    </button>
+                  )}
+                  {view === 'clients' && (
+                    <Select value={sort} onChange={(e) => setSort(e.target.value as Sort)} aria-label="Порядок">
+                      <option value="last">Сначала новые</option>
+                      <option value="hits">По скачиваниям</option>
+                      <option value="failed">Сначала с ошибками</option>
+                      <option value="name">По клиенту</option>
+                    </Select>
+                  )}
+                </div>
                 <Segmented
                   label="Результат"
                   value={outcome}
@@ -176,9 +210,8 @@ export function Journal() {
                 />
               </div>
               <p className="small muted">
-                Скачал: панель отдала файл целиком. Не изменился: клиент спросил, не обновился ли файл, и его копия оказалась актуальной, поэтому файл
-                заново не передавался. Так mihomo сверяет копию по interval из rule-providers, и это считается проверкой обновления. Не прошли:
-                загрузка оборвалась, неверный токен, нет файла или бакет закрыт.
+                Не изменился: у клиента уже свежая копия, файл заново не передавался. Так mihomo сверяет наборы по interval. Не прошли: загрузка оборвалась,
+                неверный токен, нет файла или бакет закрыт.
               </p>
             </div>
             {d.total === 0 ? (
@@ -191,6 +224,7 @@ export function Journal() {
                     onClick={() => {
                       setQ('')
                       setOutcome('')
+                      setClient('')
                     }}
                   >
                     Сбросить поиск
@@ -198,91 +232,112 @@ export function Journal() {
                 )}
               </div>
             ) : view === 'clients' ? (
-              <div className="table-wrap">
-                <table className="table">
-                  <thead>
-                    <tr>
-                      <th>Клиент</th>
-                      <th>IP</th>
-                      <th>Файлы</th>
-                      <th className="num">Скачиваний</th>
-                      <th className="num wrap-head" title="Клиент спросил, не изменился ли файл, и получил ответ «не изменился»">
-                        Проверок обновления
-                      </th>
-                      <th className="num">Не прошли</th>
-                      <th>Последний раз</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {d.clients.map((c) => (
-                      <tr key={c.ip + '\u0000' + c.userAgent}>
-                        <td>
-                          <span className="truncate agent" title={c.userAgent || 'Клиент не прислал User-Agent'}>
-                            {describeAgent(c.userAgent)}
-                          </span>
-                        </td>
-                        <td className="nowrap journal-ip">
-                          <button type="button" className="link-btn mono" title="Показать все запросы с этого адреса" onClick={() => showIP(c.ip)}>
-                            {c.ip}
+              <div className="fetchers" role="table" aria-busy={journal.loading}>
+                <div className="fetcher fetcher-th" role="row">
+                  <span role="columnheader">Клиент</span>
+                  <span role="columnheader">Что брал</span>
+                  <span role="columnheader">Скачал</span>
+                  <span role="columnheader" title="Клиент спросил, не изменился ли файл, и получил ответ «не изменился»">
+                    Проверил
+                  </span>
+                  <span role="columnheader">Не прошли</span>
+                  <span role="columnheader">Последний раз</span>
+                </div>
+                {d.clients.map((c) => {
+                  const on = open === c.key
+                  const a = c.addrs[0]
+                  const files = c.files.length + (c.moreFiles || 0)
+                  return (
+                    <Fragment key={c.key}>
+                      <div
+                        className={on ? 'fetcher fetcher-item is-open' : 'fetcher fetcher-item'}
+                        role="row"
+                        onClick={() => {
+                          // text being selected with the mouse is not a click
+                          if (!window.getSelection()?.toString()) setOpen(on ? '' : c.key)
+                        }}
+                      >
+                        <span role="cell" className="dest-name">
+                          {/* its click is the row's; here for the keyboard */}
+                          <button type="button" className="dest-toggle" aria-expanded={on} aria-label={`Подробнее: ${clientName(c.key, nodeName)}`}>
+                            <IconChevronDown size={15} aria-hidden />
                           </button>
-                          <IPOwner info={ip.get(c.ip)} onOpen={() => setCard(c.ip)} />
-                        </td>
-                        <td>
-                          <span className="truncate file-names mono-soft" title={c.files.join('\n')}>
-                            {c.files.join(', ')}
-                            {c.moreFiles > 0 && ` и ещё ${fmtNum(c.moreFiles)}`}
+                          <span>
+                            <Name c={c} nodeName={nodeName} />
+                            <small>
+                              {c.key.startsWith('n:') ? (
+                                <span>{c.users?.length ? `кто-то из клиентов: ${oneOf(c.users)}` : 'чей запрос, нода не сообщила'}</span>
+                              ) : c.key.startsWith('i:') && c.users?.length ? (
+                                <span>с этого адреса подключались {oneOf(c.users)}</span>
+                              ) : null}
+                              {a && !c.key.startsWith('n:') && <OwnerLine info={ip.get(a.name)} />}
+                            </small>
                           </span>
-                        </td>
-                        <td className="num">{c.downloads ? fmtNum(c.downloads) : '—'}</td>
-                        <td className="num muted">{c.checks ? fmtNum(c.checks) : '—'}</td>
-                        <td className="num muted">{c.failed ? <span className="text-error">{fmtNum(c.failed)}</span> : '—'}</td>
-                        <td className="muted nowrap" title={`Первый запрос ${dateTime(c.firstAt)}`}>
+                        </span>
+                        <span role="cell" className="fetcher-files" title={c.files.map((f) => f.name).join('\n')}>
+                          <span className="mono-soft truncate">{c.files[0]?.name}</span>
+                          {files > 1 && <small>и ещё {count(files - 1, FILES)}</small>}
+                        </span>
+                        <span role="cell" className="tnum">
+                          {c.downloads ? fmtNum(c.downloads) : '—'}
+                        </span>
+                        <span role="cell" className="tnum muted">
+                          {c.checks ? fmtNum(c.checks) : '—'}
+                        </span>
+                        <span role="cell" className="tnum muted">
+                          {c.failed ? <span className="text-error">{fmtNum(c.failed)}</span> : '—'}
+                        </span>
+                        <span role="cell" className="small muted" title={`Последний запрос ${dateTime(c.lastAt)}, первый ${dateTime(c.firstAt)}`}>
                           {relTime(c.lastAt)}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                        </span>
+                      </div>
+                      {on && <Inside c={c} nodeName={nodeName} onAll={() => showClient(c.key)} onCard={setCard} />}
+                    </Fragment>
+                  )
+                })}
               </div>
             ) : (
-              <div className="table-wrap">
-                <table className="table">
-                  <thead>
-                    <tr>
-                      <th>Время</th>
-                      <th>Файл</th>
-                      <th>Клиент</th>
-                      <th>IP</th>
-                      <th>Результат</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {d.recent.map((h, i) => (
-                      <tr key={h.time + i}>
-                        <td className="muted nowrap">{dateTime(h.time)}</td>
-                        <td className="mono-soft">
-                          <span className="truncate file-names">
-                            <FileRef hit={h} />
-                          </span>
-                        </td>
-                        <td>
-                          <span className="truncate agent" title={h.userAgent || 'Клиент не прислал User-Agent'}>
-                            {describeAgent(h.userAgent)}
-                          </span>
-                        </td>
-                        <td className="nowrap journal-ip">
-                          <button type="button" className="link-btn mono" title="Показать все запросы с этого адреса" onClick={() => showIP(h.ip)}>
-                            {h.ip}
+              <div className="fetchers" role="table" aria-busy={journal.loading}>
+                <div className="hit fetcher-th" role="row">
+                  <span role="columnheader">Время</span>
+                  <span role="columnheader">Клиент</span>
+                  <span role="columnheader">Файл</span>
+                  <span role="columnheader">Результат</span>
+                </div>
+                {d.recent.map((h, i) => {
+                  const key = keyOf(h)
+                  const addr = h.from || h.ip
+                  return (
+                    <div key={h.time + i} className="hit" role="row">
+                      <span role="cell" className="small muted nowrap tnum">
+                        {dateTime(h.time)}
+                      </span>
+                      <span role="cell" className="hit-who">
+                        <span className="cl-id">
+                          <button type="button" className="link-btn mono truncate" title="Показать все его запросы" onClick={() => showClient(key)}>
+                            {h.users?.length === 1 ? h.users[0] : h.node ? `через ${nodeName(h.node)}` : h.ip}
                           </button>
-                          <IPOwner info={ip.get(h.ip)} onOpen={() => setCard(h.ip)} />
-                        </td>
-                        <td className="nowrap">
-                          <Outcome hit={h} />
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                          {(h.users?.length === 1 || h.node) && (
+                            <span className="mono cl-ip" title={h.node ? (h.from ? `Запрос пришёл через ноду ${nodeName(h.node)}` : `Адрес ноды ${nodeName(h.node)}`) : undefined}>
+                              {addr}
+                            </span>
+                          )}
+                        </span>
+                        <small>
+                          {(h.users?.length || 0) > 1 && <span>{oneOf(h.users || [])}</span>}
+                          <OwnerLine info={ip.get(addr)} />
+                          <span title={h.userAgent || 'Клиент не прислал User-Agent'}>{describeAgent(h.userAgent)}</span>
+                        </small>
+                      </span>
+                      <span role="cell" className="mono-soft hit-file">
+                        <FileRef hit={h} />
+                      </span>
+                      <span role="cell">
+                        <Outcome hit={h} />
+                      </span>
+                    </div>
+                  )
+                })}
               </div>
             )}
             <div className="panel-foot journal-foot">
@@ -296,6 +351,108 @@ export function Journal() {
         )}
       </section>
       <NetworkCard rule={card} onClose={() => setCard(null)} />
+    </div>
+  )
+}
+
+function Name({ c, nodeName }: { c: DownloadClient; nodeName: (id: string) => string }) {
+  const a = c.addrs[0]
+  const v = c.key.slice(2)
+  if (c.key.startsWith('n:')) return <b className="truncate">Через ноду {nodeName(v)}</b>
+  if (c.key.startsWith('i:')) return <b className="mono truncate">{v}</b>
+  return (
+    <span className="cl-id">
+      <b className="mono truncate">{v}</b>
+      {a && <span className="mono cl-ip">{a.name}</span>}
+    </span>
+  )
+}
+
+/** Everything about one client: what it took, from where and with what. */
+function Inside({ c, nodeName, onAll, onCard }: { c: DownloadClient; nodeName: (id: string) => string; onAll: () => void; onCard: (ip: string) => void }) {
+  const info = useIPInfo(c.addrs.map((a) => a.name))
+  const user = c.key.startsWith('u:') ? c.key.slice(2) : ''
+  return (
+    <div className="dest-detail">
+      <div className="dest-parts">
+        <h3>Файлы, последние сверху</h3>
+        <div className="dest-scroll">
+          {c.files.map((f) => (
+            <div key={f.name} className="took">
+              <span className="small muted nowrap tnum" title="Последний запрос">
+                {dateTime(f.lastAt)}
+              </span>
+              <span className="mono-soft">
+                <FileRef hit={f} />
+              </span>
+              <span className="small muted">
+                {[
+                  f.downloads && `скачал ${fmtNum(f.downloads)}`,
+                  f.checks && `проверил ${fmtNum(f.checks)}`,
+                  f.failed && `не прошло ${fmtNum(f.failed)}`,
+                ]
+                  .filter(Boolean)
+                  .join(', ')}
+              </span>
+              <span className={(OUTCOME[f.outcome] || OUTCOME.ok).cls} title={`Последний раз. ${(OUTCOME[f.outcome] || OUTCOME.ok).hint}`}>
+                {(OUTCOME[f.outcome] || OUTCOME.ok).label}
+              </span>
+            </div>
+          ))}
+          {!!c.moreFiles && <p className="small muted">И ещё {count(c.moreFiles, FILES)}.</p>}
+        </div>
+      </div>
+      <div className="dest-cols">
+        <div className="dest-parts">
+          <h3>Откуда</h3>
+          <div className="dest-scroll">
+            {c.addrs.map((a) => (
+              <div key={a.name} className="came">
+                <span className="cl-id">
+                  <button type="button" className="link-btn mono" title="Кому принадлежит адрес" onClick={() => onCard(a.name)}>
+                    {a.name}
+                  </button>
+                  <CopyButton text={a.name} label="Скопировать адрес" />
+                </span>
+                <span className="small muted nowrap" title={dateTime(a.lastAt)}>
+                  {relTime(a.lastAt)}
+                </span>
+                <small>
+                  {a.node && <span>через ноду {nodeName(a.node)}</span>}
+                  <OwnerLine info={info.get(a.name)} />
+                </small>
+              </div>
+            ))}
+            {!!c.moreAddrs && <p className="small muted">И ещё {count(c.moreAddrs, ADDRS)}, они были раньше.</p>}
+          </div>
+        </div>
+        <div className="dest-parts">
+          <h3>Программы</h3>
+          <div className="dest-scroll">
+            {c.agents.map((a) => (
+              <div key={a.name} className="came">
+                <span className="truncate" title={a.name || 'Клиент не прислал User-Agent'}>
+                  {describeAgent(a.name)}
+                </span>
+                <span className="small muted nowrap" title={dateTime(a.lastAt)}>
+                  {count(a.hits, HITS)}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+      <div className="row-flex">
+        <Button size="sm" variant="ghost" icon={<IconListDetails size={15} />} onClick={onAll}>
+          Все его запросы
+        </Button>
+        {user && (
+          <Link className="btn btn-ghost btn-sm" to={`/infra/xray?kind=user&q=${encodeURIComponent(user)}&tab=visits`}>
+            <IconWorldSearch size={15} aria-hidden />
+            Куда он ходил
+          </Link>
+        )}
+      </div>
     </div>
   )
 }

@@ -26,6 +26,12 @@ type PackagesStatus struct {
 	// Held are updates apt keeps back: on hold, or something would have to go.
 	Held  []string `json:"held,omitempty"`
 	Error string   `json:"error,omitempty"`
+	// Every is how often, in hours, the agent fetches the lists itself (0:
+	// it does not). Gone are the repositories that did not answer it last
+	// time, Failed is why it got nothing at all.
+	Every  int      `json:"every,omitempty"`
+	Gone   []string `json:"gone,omitempty"`
+	Failed string   `json:"failed,omitempty"`
 }
 
 // What an update does beyond replacing files.

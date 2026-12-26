@@ -253,10 +253,28 @@ export function fmtClock(iso?: string): string {
   return `${d.toLocaleDateString('ru', { day: 'numeric', month: 'short' })} ${time}`
 }
 
+/** The time of a day: "18:40", "18:40:07". */
+export function dayTime(iso: string, seconds = false): string {
+  return new Date(iso).toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit', ...(seconds ? { second: '2-digit' } : {}) })
+}
+
+/** The day itself: "Сегодня", "Вчера", "24 декабря, четверг". */
+export function dayTitle(iso: string): string {
+  const d = new Date(iso)
+  const back = new Date()
+  if (d.toDateString() === back.toDateString()) return 'Сегодня'
+  back.setDate(back.getDate() - 1)
+  if (d.toDateString() === back.toDateString()) return 'Вчера'
+  return `${d.toLocaleDateString('ru', { day: 'numeric', month: 'long' })}, ${d.toLocaleDateString('ru', { weekday: 'long' })}`
+}
+
 /** How long since a moment: "3 д 4 ч", "5 ч 12 мин". */
 export function fmtSince(iso?: string): string {
   if (!iso) return '—'
-  const s = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000)
+  return fmtDuration(Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000))
+}
+
+export function fmtDuration(s: number): string {
   const d = Math.floor(s / 86400)
   const h = Math.floor((s % 86400) / 3600)
   const m = Math.floor((s % 3600) / 60)

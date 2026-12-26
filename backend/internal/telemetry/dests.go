@@ -10,6 +10,8 @@ import (
 
 	"golang.org/x/net/idna"
 	"golang.org/x/net/publicsuffix"
+
+	"mrsmith/internal/nodeproto"
 )
 
 // Kinds of destination lists.
@@ -252,6 +254,7 @@ func (w *destWalk) run(s *Store, fn func(g *winGroup)) error {
 		w.win, w.node, w.start, w.at = w.win+1, node, start, at
 		bar := int(float64(start.Sub(q.From)) / float64(q.To.Sub(q.From)) * destBuckets)
 		w.bar = min(max(bar, 0), destBuckets-1)
+		w.on(node)
 		match := w.matcher(win)
 		win.addresses()
 		for i := range win.groups {
@@ -267,8 +270,17 @@ func (w *destWalk) run(s *Store, fn func(g *winGroup)) error {
 	})
 }
 
+// when is the last time of a row of the window: the end of the window for the
+// lists, which read no times.
+func (w *destWalk) when(d winDest) time.Time {
+	if !w.r.times {
+		return w.at
+	}
+	return nodeproto.LastIn(w.start, int(d.s), w.at)
+}
+
 func (w *destWalk) into(a *destAcc, user int32, d winDest) {
-	a.add(user, d, w.at)
+	a.add(user, d, w.when(d))
 	if a.win != w.win { // the same for all of the window
 		a.win = w.win
 		a.nodes.add(w.node)
@@ -279,7 +291,7 @@ func (w *destWalk) into(a *destAcc, user int32, d winDest) {
 	if d.out != 0 {
 		a.outs.add(int(d.out), int(d.n))
 	}
-	if why := w.ru.of(d.host); why != "" {
+	if why := w.russian(d.host); why != "" {
 		a.why = why
 		if !w.blocked.of(d.out) {
 			a.through += int(d.n)
@@ -417,8 +429,10 @@ func (s *Store) Dest(q DestQuery, want string) (*DestDetail, error) {
 		q.Limit = 50
 	}
 	w := q.walk()
+	w.r.times = true
 	names, users := map[int32]*partAcc{}, map[int32]*partAcc{}
 	from := map[int32]map[int32]*ipAcc{} // user → address
+	marks := map[int32]string{}          // name → why it is Russian
 	part := func(m map[int32]*partAcc, k int32) *partAcc {
 		p := m[k]
 		if p == nil {
@@ -434,12 +448,16 @@ func (s *Store) Dest(q DestQuery, want string) (*DestDetail, error) {
 				continue
 			}
 			w.into(a, g.user, d)
-			part(names, d.host).add(g.user, d, w.at)
-			part(users, g.user).add(g.user, d, w.at)
+			at := w.when(d)
+			part(names, d.host).add(g.user, d, at)
+			if why := w.russian(d.host); why != "" {
+				marks[d.host] = why
+			}
+			part(users, g.user).add(g.user, d, at)
 			if from[g.user] == nil {
 				from[g.user] = map[int32]*ipAcc{}
 			}
-			addr(from[g.user], g.ip).add(int(d.n), w.node, w.at)
+			addr(from[g.user], g.ip).add(int(d.n), w.node, at)
 		}
 	})
 	if err != nil {
@@ -462,6 +480,8 @@ func (s *Store) Dest(q DestQuery, want string) (*DestDetail, error) {
 		return l
 	}
 	all, who := list(names, &w.r.hosts), list(users, &w.r.users)
+	// The question about clients is who was there and when.
+	slices.SortStableFunc(who, func(a, b DestPart) int { return b.Last.Compare(a.Last) })
 	out.Names, out.UserList = first(all, q.Limit), first(who, q.Limit)
 	out.MoreNames, out.MoreUsers = len(all)-len(out.Names), len(who)-len(out.UserList)
 	for i := range out.UserList {
@@ -473,7 +493,9 @@ func (s *Store) Dest(q DestQuery, want string) (*DestDetail, error) {
 			}
 			u.Addrs = append(u.Addrs, ClientAddr{IP: w.r.ips.list[ip], Conns: a.conns, Nodes: a.nodes.sorted(), Last: a.last})
 		}
-		slices.SortFunc(u.Addrs, func(a, b ClientAddr) int { return cmp.Or(b.Conns-a.Conns, cmp.Compare(a.IP, b.IP)) })
+		slices.SortFunc(u.Addrs, func(a, b ClientAddr) int {
+			return cmp.Or(b.Last.Compare(a.Last), b.Conns-a.Conns, cmp.Compare(a.IP, b.IP))
+		})
 		u.Addrs = u.Addrs[:min(len(u.Addrs), maxAddrs)]
 	}
 	for i := range out.Names {
@@ -481,9 +503,7 @@ func (s *Store) Dest(q DestQuery, want string) (*DestDetail, error) {
 		if q.Kind == DestNet && q.Info != nil {
 			n.AddrInfo = q.Info(n.Name)
 		}
-		if q.Ru != nil {
-			n.Ru = q.Ru(n.Name)
-		}
+		n.Ru = marks[w.r.hosts.id([]byte(n.Name))]
 	}
 	return out, nil
 }

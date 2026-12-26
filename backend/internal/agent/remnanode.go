@@ -15,6 +15,7 @@ import (
 
 // runJob does one job from the panel.
 func (a *Agent) runJob(ctx context.Context, job nodeproto.Job, st *stepper) error {
+	a.pkgs.giveWay()
 	switch job.Kind {
 	case nodeproto.JobInstall:
 		return a.install(ctx, job.Install, st)

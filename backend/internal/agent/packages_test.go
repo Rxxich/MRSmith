@@ -59,6 +59,7 @@ type aptHost struct {
 	sim, install string // the answers of "-s upgrade" and "-s install"
 	after        string // "-s upgrade" after the install
 	broken       string // a command that fails
+	update       string // the answer of "update"
 }
 
 func setupPackages(t *testing.T) (*Agent, *aptHost) {
@@ -70,6 +71,8 @@ func setupPackages(t *testing.T) (*Agent, *aptHost) {
 		switch {
 		case h.broken != "" && strings.Contains(line, h.broken):
 			return "E: broken", errors.New("E: broken")
+		case strings.HasSuffix(line, " update"):
+			return h.update, err
 		case line == "apt-get -s upgrade --with-new-pkgs":
 			return h.sim, nil
 		case line == "apt-get -s install --only-upgrade nginx": // goes alone
@@ -204,17 +207,104 @@ func TestPackagesRefuses(t *testing.T) {
 func TestPackagesCheckOnly(t *testing.T) {
 	a, h := setupPackages(t)
 	st, err := packagesJob(a)
-	if err != nil || len(st.Steps) != 2 || !h.ran("apt-get -y -qq") || h.ran("systemd-run") || h.ran("--download-only") {
+	if err != nil || len(st.Steps) != 2 || !h.ran("apt-get -q ") || h.ran("systemd-run") || h.ran("--download-only") {
 		t.Fatalf("%v %+v %q", err, st.Steps, h.cmds)
 	}
 	if listsTime().Before(modTime(aptStamp).Add(-2 * time.Second)) {
 		t.Fatal("the agent's own refresh does not count")
 	}
-	if m := fetchFailed.FindStringSubmatch("W: Failed to fetch https://download.docker.com/linux/debian/dists/trixie/InRelease  Could not resolve"); m == nil || m[1] != "download.docker.com" {
-		t.Fatalf("%q", m)
+	// Every repository down is a failure, one of them is a note.
+	old := time.Now().Add(-8 * time.Hour)
+	for _, p := range []string{aptLists, aptStamp} {
+		os.Chtimes(rooted(p), old, old)
+	}
+	h.update = "Err:1 https://deb.debian.org/debian trixie InRelease\nW: Failed to fetch https://deb.debian.org/debian/dists/trixie/InRelease  Could not resolve\n"
+	a.fetchLists(context.Background())
+	if s, _, _ := a.pkgs.report(); !strings.Contains(s.Failed, "deb.debian.org") || !listsOld(time.Now(), pkgFetch) || s.Every != 6 {
+		t.Fatalf("nobody answered: %+v", s)
+	}
+	h.update += "Hit:2 https://security.debian.org/debian-security trixie-security InRelease\n"
+	a.fetchLists(context.Background())
+	if s, _, _ := a.pkgs.report(); s.Failed != "" || strings.Join(s.Gone, " ") != "deb.debian.org" || listsOld(time.Now(), pkgFetch) {
+		t.Fatalf("one did: %+v", s)
+	}
+	h.update = "Hit:1 https://deb.debian.org/debian trixie InRelease\n"
+	a.fetchLists(context.Background())
+	if s, _, _ := a.pkgs.report(); len(s.Gone) > 0 {
+		t.Fatalf("all did: %+v", s)
 	}
 	os.Remove(rooted(aptLists + "/deb.debian.org_InRelease"))
 	if !listsTime().IsZero() {
 		t.Fatal("a server without lists has a time of them")
+	}
+}
+
+// Servers take packages from the mirrors of their provider: the names, the
+// ways to list them and a mirror left behind.
+func TestPackagesMirrors(t *testing.T) {
+	const list = "Get:1 file:/etc/apt/mirrors/debian.list Mirrorlist [30 B]\nGet:2 file:/etc/apt/mirrors/debian-security.list Mirrorlist [39 B]\n"
+	for name, c := range map[string]struct{ out, gone, failed string }{
+		"a mirror of the provider": {out: "Hit:1 http://mirror.provider.example/debian trixie InRelease\nGet:2 http://mirror.provider.example/debian-security trixie-security InRelease [43.4 kB]\n"},
+		"mirrors listed in a file": {out: list + "Hit:3 https://deb.debian.org/debian trixie InRelease\n"},
+		"nobody but that file": {
+			out:    list + "Err:3 https://deb.debian.org/debian trixie InRelease\n  Could not resolve 'deb.debian.org'\nW: Failed to fetch mirror+file:/etc/apt/mirrors/debian.list/dists/trixie/InRelease  Could not resolve 'deb.debian.org'\n",
+			failed: "ни один репозиторий не ответил: deb.debian.org, debian.list",
+		},
+		"one of two": {
+			out:  "Hit:1 http://mirror.provider.example/debian trixie InRelease\nErr:2 https://user:secret@packages.example.com/apt stable InRelease\n  401  Unauthorized\nW: Failed to fetch https://user:secret@packages.example.com/apt/dists/stable/InRelease  401  Unauthorized\n",
+			gone: "packages.example.com",
+		},
+	} {
+		a, h := setupPackages(t)
+		old := time.Now().Add(-8 * time.Hour)
+		for _, p := range []string{aptLists, aptStamp} {
+			os.Chtimes(rooted(p), old, old)
+		}
+		h.update = c.out
+		a.fetchLists(context.Background())
+		s, _, _ := a.pkgs.report()
+		if strings.Join(s.Gone, " ") != c.gone || s.Failed != c.failed || listsOld(time.Now(), pkgFetch) != (c.failed != "") {
+			t.Errorf("%s: %+v", name, s)
+		}
+	}
+
+	a, h := setupPackages(t)
+	run := runCmd
+	runCmd = func(ctx context.Context, d time.Duration, name string, args ...string) (string, error) {
+		if args[len(args)-1] == "update" {
+			return "", errors.New("apt-get: exit status 100: E: Release file for http://mirror.provider.example/debian/dists/trixie-updates/InRelease is expired (invalid since 6d 14h). Updates for this repository will not be applied.")
+		}
+		return run(ctx, d, name, args...)
+	}
+	a.fetchLists(context.Background())
+	if s, _, _ := a.pkgs.report(); !strings.Contains(s.Failed, "зеркало mirror.provider.example давно не обновлялось") || s.Total == 0 || !h.ran("-s upgrade") {
+		t.Errorf("a mirror left behind: %+v", s)
+	}
+}
+
+// A job stops a fetch of the lists: apt lets only one in, and a job must not
+// wait for a mirror that does not answer.
+func TestPackagesFetchGivesWay(t *testing.T) {
+	a, h := setupPackages(t)
+	run, began := runCmd, make(chan struct{})
+	runCmd = func(ctx context.Context, d time.Duration, name string, args ...string) (string, error) {
+		if args[len(args)-1] == "update" {
+			close(began)
+			<-ctx.Done()
+			return "", ctx.Err()
+		}
+		return run(ctx, d, name, args...)
+	}
+	done := make(chan struct{})
+	go func() { a.fetchLists(context.Background()); close(done) }()
+	<-began
+	a.pkgs.giveWay()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the fetch goes on")
+	}
+	if st, _, _ := a.pkgs.report(); st != nil || h.ran("-s upgrade") {
+		t.Fatalf("a stopped fetch was reported: %+v", st)
 	}
 }

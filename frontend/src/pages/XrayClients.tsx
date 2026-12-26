@@ -3,10 +3,12 @@ import { IconChevronDown, IconFilter } from '@tabler/icons-react'
 import { api } from '../lib/api'
 import { count, dateTime, fmtNum, relTime } from '../lib/format'
 import { useAsync, useDebounced, useInterval, useKept } from '../lib/hooks'
+import { useRussianRules } from '../lib/russian'
 import type { Paged, XrayUserRow } from '../lib/types'
 import { Button, CopyButton, Loading, Notice, SearchBox, Select } from '../ui/core'
 import { OwnerLine, useIPInfo } from '../ui/ipinfo'
 import { Pager, usePages } from '../ui/pager'
+import { LastVisits } from './XrayVisits'
 
 const ADDRS: [string, string, string] = ['адрес', 'адреса', 'адресов']
 const PLACES: [string, string, string] = ['место', 'места', 'мест']
@@ -20,11 +22,13 @@ interface Props {
   empty: string
   nodeName: (id: string) => string
   onUser: (u: string) => void
+  /** The journal of a client, at one site or everywhere. */
+  onVisits: (u: string, host?: string) => void
   onIP: (ip: string) => void
 }
 
 /** Who connected: a client a row, all of its addresses inside. */
-export function Clients({ filter, empty, nodeName, onUser, onIP }: Props) {
+export function Clients({ filter, empty, nodeName, onUser, onVisits, onIP }: Props) {
   const [text, setText] = useState('')
   const [sort, setSort] = useKept('sort.clients', SORTS, 'conns')
   const q = useDebounced(text.trim(), 300)
@@ -35,6 +39,7 @@ export function Clients({ filter, empty, nodeName, onUser, onIP }: Props) {
   const qs = `${list}&page=${at.page}&size=${at.size}`
   const res = useAsync(() => api.get<Paged<XrayUserRow>>(`xray/clients?${qs}`), [qs])
   useInterval(() => res.poll(), 60_000)
+  useRussianRules(res.reload)
   const r = res.data
   const info = useIPInfo(r?.rows.flatMap((u) => u.addrs.slice(0, 1).map((a) => a.ip)))
   const top = Math.max(1, ...(r?.rows || []).map((u) => u.conns))
@@ -44,7 +49,7 @@ export function Clients({ filter, empty, nodeName, onUser, onIP }: Props) {
       <div className="panel-head">
         <div>
           <h2>Клиенты</h2>
-          <p>Рядом с клиентом — последний адрес, с которого он подключался. Нажмите строку: внутри все его адреса</p>
+          <p>Рядом с клиентом — последний адрес, с которого он подключался. Нажмите строку: внутри последние заходы на сайты и все адреса</p>
         </div>
       </div>
       <div className="dest-tools">
@@ -91,7 +96,7 @@ export function Clients({ filter, empty, nodeName, onUser, onIP }: Props) {
                   >
                     <span role="cell" className="dest-name">
                       {/* its click is the row's; here for the keyboard */}
-                      <button type="button" className="dest-toggle" aria-expanded={on} aria-label={`Адреса клиента ${u.user || 'без ID'}`}>
+                      <button type="button" className="dest-toggle" aria-expanded={on} aria-label={`Подробнее о клиенте ${u.user || 'без ID'}`}>
                         <IconChevronDown size={15} aria-hidden />
                       </button>
                       <span>
@@ -123,7 +128,7 @@ export function Clients({ filter, empty, nodeName, onUser, onIP }: Props) {
                       {relTime(u.last)}
                     </span>
                   </div>
-                  {on && <Addresses u={u} nodeName={nodeName} onUser={onUser} onIP={onIP} />}
+                  {on && <Inside u={u} filter={filter} nodeName={nodeName} onUser={onUser} onVisits={onVisits} onIP={onIP} />}
                 </Fragment>
               )
             })}
@@ -135,10 +140,11 @@ export function Clients({ filter, empty, nodeName, onUser, onIP }: Props) {
   )
 }
 
-function Addresses({ u, nodeName, onUser, onIP }: { u: XrayUserRow; nodeName: (id: string) => string; onUser: (u: string) => void; onIP: (ip: string) => void }) {
+function Inside({ u, filter, nodeName, onUser, onVisits, onIP }: { u: XrayUserRow } & Omit<Props, 'empty'>) {
   const info = useIPInfo(u.addrs.map((a) => a.ip))
   return (
     <div className="dest-detail">
+      {u.user && <LastVisits user={u.user} filter={filter} nodeName={nodeName} onHost={(h) => onVisits(u.user, h)} onAll={() => onVisits(u.user)} />}
       <div className="dest-parts">
         <h3>{count(u.ips, ADDRS)}, последние сверху</h3>
         <div className="dest-scroll">

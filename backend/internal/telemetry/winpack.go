@@ -22,15 +22,44 @@ import (
 // node has a thousand of them and twenty thousand rows in a window, and a
 // question about a day reads three hundred windows of each node.
 //
-// winHour is the same for an hour made of windows (roll.go).
+// winHour is the same for an hour made of windows (roll.go). The timed ones,
+// since 1.2.2, end with a third part: when the client was at each place last,
+// a byte for a row. Only questions about the time read it.
 const (
-	winPacked = 2
-	winHour   = 3
+	winPacked    = 2
+	winHour      = 3
+	winTimed     = 4
+	winHourTimed = 5
+	// lastStep is how exact the time is, in seconds; in an hour it is a minute.
+	lastStep = 5
 )
+
+func timed(kind byte) bool { return kind == winTimed || kind == winHourTimed }
+
+// lastByte keeps the last second of a row; 0 is unknown.
+func lastByte(kind byte, s int) byte {
+	switch {
+	case s <= 0:
+		return 0
+	case kind == winHourTimed:
+		return byte(min(s/60, 60) + 1)
+	}
+	return byte(max(1, min((s+lastStep/2)/lastStep, 255)))
+}
+
+func lastSecond(kind, b byte) int32 {
+	switch {
+	case b == 0:
+		return 0
+	case kind == winHourTimed:
+		return max((int32(b)-1)*60, 1)
+	}
+	return int32(b) * lastStep
+}
 
 // lengthOf says how long the stored window v covers.
 func lengthOf(v []byte) time.Duration {
-	if len(v) > 0 && v[0] == winHour {
+	if len(v) > 0 && (v[0] == winHour || v[0] == winHourTimed) {
 		return time.Hour
 	}
 	return windowLen
@@ -87,7 +116,9 @@ func column[T any](b []byte, rows []T, of func(*T) uint64) []byte {
 	return b
 }
 
-func packWindow(w *nodeproto.XrayWindow) []byte {
+func packWindow(w *nodeproto.XrayWindow) []byte { return packAs(winTimed, w) }
+
+func packAs(kind byte, w *nodeproto.XrayWindow) []byte {
 	var users, ips, hosts, outs wordTable
 	conns := func(b []byte, l []nodeproto.XrayConn) []byte {
 		b = binary.AppendUvarint(b, uint64(len(l)))
@@ -160,8 +191,18 @@ func packWindow(w *nodeproto.XrayWindow) []byte {
 
 	enc := winEncoder()
 	head := enc.EncodeAll(append(ips.appendTo(users.appendTo(nil)), rows...), nil)
-	out := binary.AppendUvarint([]byte{winPacked}, uint64(len(head)))
-	return enc.EncodeAll(append(outs.appendTo(hosts.appendTo(nil)), dests...), append(out, head...))
+	out := binary.AppendUvarint([]byte{kind}, uint64(len(head)))
+	dests = append(outs.appendTo(hosts.appendTo(nil)), dests...)
+	if !timed(kind) {
+		return enc.EncodeAll(dests, append(out, head...))
+	}
+	body := enc.EncodeAll(dests, nil)
+	last := make([]byte, len(l))
+	for i := range l {
+		last[i] = lastByte(kind, l[i].S)
+	}
+	out = append(binary.AppendUvarint(out, uint64(len(body))), head...)
+	return enc.EncodeAll(last, append(out, body...))
 }
 
 // ---- reading ------------------------------------------------------------------
@@ -217,7 +258,9 @@ type winGroup struct {
 	dests    []winDest
 }
 
-type winDest struct{ host, out, port, n int32 }
+// winDest: s is the second of the window it was the last time (0: unknown, or
+// the reader was not asked for it).
+type winDest struct{ host, out, port, n, s int32 }
 
 // winData is a window as it is read; the next one takes its place.
 type winData struct {
@@ -230,10 +273,14 @@ type winData struct {
 type winReader struct {
 	users, ips, hosts, outs words
 	noDests                 bool // leave out where they went
-	win                     winData
-	raw                     []byte
-	rows                    []winDest // of all the groups of the window
-	tabs                    [6][]int32
+	times                   bool // read when they were there last
+	// only, when set, looks at the clients and addresses of a packed window;
+	// if it says no, where they went is not read.
+	only func(users, ips []int32) bool
+	win  winData
+	raw  []byte
+	rows []winDest // of all the groups of the window
+	tabs [6][]int32
 }
 
 func newWinReader() *winReader {
@@ -320,14 +367,24 @@ func (r *winReader) read(v []byte) (*winData, error) {
 	if len(v) > 0 && v[0] == '{' {
 		return w, r.readPlain(v)
 	}
-	if len(v) < 2 || v[0] != winPacked && v[0] != winHour {
+	if len(v) < 2 || v[0] < winPacked || v[0] > winHourTimed {
 		return nil, errWindow
 	}
+	kind := v[0]
 	size, n := binary.Uvarint(v[1:])
 	if n <= 0 || size > uint64(len(v)-1-n) {
 		return nil, errWindow
 	}
 	v = v[1+n:]
+	var last []byte
+	if timed(kind) {
+		body, n := binary.Uvarint(v)
+		if n <= 0 || body > uint64(len(v)-n) || size > uint64(len(v)-n)-body {
+			return nil, errWindow
+		}
+		v = v[n:]
+		v, last = v[:size+body], v[size+body:]
+	}
 	raw, err := winDecoder().DecodeAll(v[:size], r.raw[:0])
 	if err != nil {
 		return nil, err
@@ -343,7 +400,7 @@ func (r *winReader) read(v []byte) (*winData, error) {
 	if f.bad {
 		return nil, errWindow
 	}
-	if r.noDests {
+	if r.noDests || r.only != nil && !r.only(users, ips) {
 		return w, nil
 	}
 	if raw, err = winDecoder().DecodeAll(v[size:], r.raw[:0]); err != nil {
@@ -410,6 +467,24 @@ func (r *winReader) read(v []byte) (*winData, error) {
 	if f.bad {
 		return nil, errWindow
 	}
+	if !r.times {
+		return w, nil
+	}
+	if len(last) == 0 { // the rows are used again
+		for i := range rows {
+			rows[i].s = 0
+		}
+		return w, nil
+	}
+	if raw, err = winDecoder().DecodeAll(last, r.raw[:0]); err != nil {
+		return nil, err
+	}
+	if r.raw = raw; len(raw) != len(rows) {
+		return nil, errWindow
+	}
+	for i := range rows {
+		rows[i].s = lastSecond(kind, raw[i])
+	}
 	return w, nil
 }
 
@@ -435,7 +510,7 @@ func (r *winReader) readPlain(v []byte) error {
 			continue
 		}
 		at := len(r.rows)
-		r.rows = append(r.rows, winDest{host: r.hosts.id([]byte(d.Host)), out: r.outs.id([]byte(d.Out)), port: int32(d.Port), n: int32(d.N)})
+		r.rows = append(r.rows, winDest{host: r.hosts.id([]byte(d.Host)), out: r.outs.id([]byte(d.Out)), port: int32(d.Port), n: int32(d.N), s: int32(min(max(d.S, 0), int(windowLen/time.Second)))})
 		w.groups = append(w.groups, winGroup{user: r.users.id([]byte(d.User)), ip: r.ips.id([]byte(d.IP)), dests: r.rows[at : at+1 : at+1]})
 	}
 	return nil

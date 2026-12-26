@@ -28,7 +28,7 @@ func TestClientAddresses(t *testing.T) {
 		t.Fatalf("%+v %v", d, err)
 	}
 	u := d.UserList[0]
-	if u.Conns != 9 || u.Unsure != 2 || len(u.Addrs) != 2 || u.Addrs[0].IP != "1.1.1.1" || u.Addrs[0].Conns != 5 || u.Addrs[1].IP != "3.3.3.3" {
+	if u.Conns != 9 || u.Unsure != 2 || len(u.Addrs) != 2 || u.Addrs[0].IP != "3.3.3.3" || u.Addrs[1].IP != "1.1.1.1" || u.Addrs[1].Conns != 5 {
 		t.Errorf("who went to x.com: %+v", u)
 	}
 	q := base

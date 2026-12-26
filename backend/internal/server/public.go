@@ -35,7 +35,7 @@ func (s *Server) serveRuleset(w http.ResponseWriter, r *http.Request) {
 		// The same answer as for a missing set, so links cannot be probed.
 		// The journal tells the admin what really happened.
 		if res, ok := failure(r, downloads.OutcomeBadToken); ok && s.dl != nil {
-			s.dl.Ruleset(rs.ID, rs.Slug, format, s.clientIP(r), r.UserAgent(), res)
+			s.dl.Ruleset(rs.ID, rs.Slug, format, s.visitor(r), res)
 		}
 		http.NotFound(w, r)
 		return
@@ -55,7 +55,7 @@ func (s *Server) serveRuleset(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if res, ok := result(r, rw); ok && s.dl != nil {
-		s.dl.Ruleset(rs.ID, rs.Slug, format, s.clientIP(r), r.UserAgent(), res)
+		s.dl.Ruleset(rs.ID, rs.Slug, format, s.visitor(r), res)
 	}
 }
 
@@ -84,7 +84,7 @@ func (s *Server) serveFile(w http.ResponseWriter, r *http.Request) {
 	}
 	turnAway := func(outcome string) {
 		if res, ok := failure(r, outcome); ok && s.dl != nil {
-			s.dl.File(bucket, key, s.clientIP(r), r.UserAgent(), res)
+			s.dl.File(bucket, key, s.visitor(r), res)
 		}
 		http.NotFound(w, r)
 	}
@@ -110,6 +110,6 @@ func (s *Server) serveFile(w http.ResponseWriter, r *http.Request) {
 	rw := &recordingWriter{ResponseWriter: w}
 	s.sendObject(rw, r, o, "public")
 	if res, ok := result(r, rw); ok && s.dl != nil {
-		s.dl.File(o.Bucket, o.Key, s.clientIP(r), r.UserAgent(), res)
+		s.dl.File(o.Bucket, o.Key, s.visitor(r), res)
 	}
 }

@@ -62,7 +62,7 @@ func (s *Server) xrayQuery(r *http.Request) (telemetry.XrayQuery, error) {
 	return telemetry.XrayQuery{
 		Node: node, From: now.Add(-span(r, 24*time.Hour)), To: now,
 		User: truncate(q.Get("user"), 100), IP: truncate(q.Get("ip"), 60), Host: truncate(q.Get("host"), 200),
-		Ru: s.ruWhy(p), OnlyRu: q.Get("ru") == "1", OnlyBlocked: q.Get("block") == "1", Version: s.ruVersion(p),
+		Ru: s.ruWhy(p), RuFree: p.RuFree, OnlyRu: q.Get("ru") == "1", OnlyBlocked: q.Get("block") == "1", Version: s.ruVersion(p),
 	}, nil
 }
 
@@ -193,6 +193,8 @@ type ruWatch struct {
 	// Domains is the size of the list, Own: it is not the default one.
 	Domains int  `json:"domains"`
 	Own     bool `json:"own"`
+	// Free are the nodes left out.
+	Free []string `json:"free,omitempty"`
 	// Skipped are the entries of a list just saved that are no domains.
 	Skipped []string            `json:"skipped,omitempty"`
 	Report  *telemetry.RuReport `json:"report,omitempty"`
@@ -201,12 +203,12 @@ type ruWatch struct {
 func (s *Server) russianNow() (*ruWatch, error) {
 	p := prefs.Load(s.db)
 	list, own := ruDomains(p)
-	out := &ruWatch{On: !p.RuOff, Owners: s.ipinfo != nil && s.ipinfo.Ready(), Domains: len(list), Own: own}
+	out := &ruWatch{On: !p.RuOff, Owners: s.ipinfo != nil && s.ipinfo.Ready(), Domains: len(list), Own: own, Free: p.RuFree}
 	if !out.On {
 		return out, nil
 	}
 	now := time.Now().UTC()
-	rep, err := s.tm.Russian(telemetry.RuQuery{From: now.Add(-24 * time.Hour), To: now, Seen: p.RuSeen, Why: s.ruWhy(p), Version: s.ruVersion(p)})
+	rep, err := s.tm.Russian(telemetry.RuQuery{From: now.Add(-24 * time.Hour), To: now, Seen: p.RuSeen, Why: s.ruWhy(p), Version: s.ruVersion(p), Free: p.RuFree})
 	if err != nil {
 		return nil, err
 	}
@@ -244,13 +246,13 @@ func (s *Server) handleRussianList(w http.ResponseWriter, r *http.Request) error
 	}
 	p := prefs.Load(s.db)
 	list, own := ruDomains(p)
-	writeJSON(w, http.StatusOK, map[string]any{"text": strings.Join(list, "\n"), "own": own, "skip": networksText(p.RuSkip)})
+	writeJSON(w, http.StatusOK, map[string]any{"text": strings.Join(list, "\n"), "own": own, "skip": networksText(p.RuSkip), "free": append([]string{}, p.RuFree...)})
 	return nil
 }
 
 // handleRussianSet marks the news as seen, turns the warning on or off, or
 // saves the list of domains (an empty text brings the default one back) and
-// the networks left out: the whole list, or one more.
+// the networks left out: the whole list, or one more; and the nodes left out.
 func (s *Server) handleRussianSet(w http.ResponseWriter, r *http.Request) error {
 	if err := s.telemetryOn(); err != nil {
 		return err
@@ -261,6 +263,8 @@ func (s *Server) handleRussianSet(w http.ResponseWriter, r *http.Request) error 
 		List *string `json:"list"`
 		Skip *string `json:"skip"`
 		Add  string  `json:"add"`
+		// Free: nodes there are no more are passed over.
+		Free *[]string `json:"free"`
 	}
 	if err := decodeJSON(w, r, &in, 256<<10); err != nil {
 		return err
@@ -296,7 +300,17 @@ func (s *Server) handleRussianSet(w http.ResponseWriter, r *http.Request) error 
 			nets = append(nets, prefs.Network{ASN: n.ASN, Name: n.Name})
 		}
 	}
+	var free []string
+	if in.Free != nil {
+		var err error
+		if free, err = s.ruFree(*in.Free); err != nil {
+			return err
+		}
+	}
 	if _, err := prefs.Update(s.db, func(p *prefs.Prefs) {
+		if in.Free != nil {
+			p.RuFree = free
+		}
 		if in.Skip != nil || in.Add != "" {
 			p.RuSkip = nets
 		}
@@ -315,6 +329,32 @@ func (s *Server) handleRussianSet(w http.ResponseWriter, r *http.Request) error 
 	return s.writeRussian(w, skipped[:min(len(skipped), 20)])
 }
 
+// ruFree makes a list of nodes to leave out from what the admin ticked. A
+// deleted node whose data is kept stays there: it is not shown to be ticked.
+func (s *Server) ruFree(ids []string) ([]string, error) {
+	if s.nodes == nil {
+		return nil, nil
+	}
+	list, err := s.nodes.List()
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, n := range list {
+		if slices.Contains(ids, n.ID) {
+			out = append(out, n.ID)
+		}
+	}
+	was := prefs.Load(s.db).RuFree
+	for _, k := range s.nodes.Kept() {
+		if slices.Contains(was, k.ID) {
+			out = append(out, k.ID)
+		}
+	}
+	slices.Sort(out)
+	return out, nil
+}
+
 // destQuery reads the filters of the destination lists.
 func (s *Server) destQuery(r *http.Request) (telemetry.DestQuery, error) {
 	xq, err := s.xrayQuery(r)
@@ -329,19 +369,79 @@ func (s *Server) destQuery(r *http.Request) (telemetry.DestQuery, error) {
 	default:
 		return out, badRequest("неизвестный вид списка")
 	}
-	if s.ipinfo != nil && s.ipinfo.Ready() {
-		memo := map[string]telemetry.AddrInfo{}
-		out.Info = func(addr string) telemetry.AddrInfo {
-			in, ok := memo[addr]
-			if !ok {
-				i := s.ipinfo.Lookup(addr)
-				in = telemetry.AddrInfo{ASN: i.ASN, Org: i.Org, Country: i.Country, CountryName: i.CountryName, City: i.City}
-				memo[addr] = in
+	out.Info = s.addrInfo()
+	return out, nil
+}
+
+// addrInfo tells the owners of addresses for one request; nil without the
+// IP databases.
+func (s *Server) addrInfo() func(addr string) telemetry.AddrInfo {
+	if s.ipinfo == nil || !s.ipinfo.Ready() {
+		return nil
+	}
+	memo := map[string]telemetry.AddrInfo{}
+	return func(addr string) telemetry.AddrInfo {
+		in, ok := memo[addr]
+		if !ok {
+			i := s.ipinfo.Lookup(addr)
+			in = telemetry.AddrInfo{ASN: i.ASN, Org: i.Org, Country: i.Country, CountryName: i.CountryName, City: i.City}
+			memo[addr] = in
+		}
+		return in
+	}
+}
+
+// handleXrayVisits is the journal: who went where and when, the latest first.
+func (s *Server) handleXrayVisits(w http.ResponseWriter, r *http.Request) error {
+	q, err := s.xrayQuery(r)
+	if err != nil {
+		return err
+	}
+	off, n := pageOf(r)
+	rep, err := s.tm.Visits(telemetry.VisitQuery{XrayQuery: q, Text: truncate(r.URL.Query().Get("q"), 100)}, off, n)
+	if err != nil {
+		return err
+	}
+	if info := s.addrInfo(); info != nil {
+		rep.Rows = slices.Clone(rep.Rows) // these are remembered for others
+		for i := range rep.Rows {
+			if v := &rep.Rows[i]; !v.Site {
+				v.AddrInfo = info(v.Key)
 			}
-			return in
 		}
 	}
-	return out, nil
+	writeJSON(w, http.StatusOK, rep)
+	return nil
+}
+
+// handleXrayVisit tells one line of the journal in full.
+func (s *Server) handleXrayVisit(w http.ResponseWriter, r *http.Request) error {
+	q, err := s.xrayQuery(r)
+	if err != nil {
+		return err
+	}
+	v := r.URL.Query()
+	from, err1 := time.Parse(time.RFC3339, v.Get("from"))
+	to, err2 := time.Parse(time.RFC3339, v.Get("to"))
+	if err1 != nil || err2 != nil || to.Before(from) {
+		return badRequest("непонятное время")
+	}
+	if early := q.To.AddDate(0, 0, -s.tm.KeepDays()-1); from.Before(early) {
+		from = early
+	}
+	if to.After(q.To) {
+		to = q.To
+	}
+	q.From, q.To = from, to
+	rows, more, err := s.tm.VisitRows(q, truncate(v.Get("who"), 100), truncate(v.Get("key"), 255))
+	if err != nil {
+		return err
+	}
+	if rows == nil {
+		rows = []telemetry.VisitRow{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"rows": rows, "more": more})
+	return nil
 }
 
 // handleXrayDests lists where clients went: sites, addresses or networks.

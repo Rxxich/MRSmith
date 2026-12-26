@@ -147,18 +147,22 @@ type connSum struct {
 
 func (c connSum) more(at time.Time) connSum { return connSum{c.n + 1, at} }
 
+// destSum is the same in half the room: there are many more of them. s is
+// the second of the window.
+type destSum struct{ n, s int32 }
+
 // xrayWindowAcc gathers one window.
 type xrayWindowAcc struct {
 	from    time.Time
 	text    map[string]string     // each name once, apart from its log line
 	conns   map[[2]string]connSum // user, ip
-	dests   map[destKey]int
+	dests   map[destKey]destSum
 	rejects map[string]connSum
 	dropped int
 }
 
 func newWindow(from time.Time) *xrayWindowAcc {
-	return &xrayWindowAcc{from: from, text: map[string]string{}, conns: map[[2]string]connSum{}, dests: map[destKey]int{}, rejects: map[string]connSum{}}
+	return &xrayWindowAcc{from: from, text: map[string]string{}, conns: map[[2]string]connSum{}, dests: map[destKey]destSum{}, rejects: map[string]connSum{}}
 }
 
 // own returns the text without the log line it was cut from: a map key would
@@ -189,10 +193,11 @@ func (w *xrayWindowAcc) add(l xrayLine, at time.Time) {
 	} else {
 		w.dropped++
 	}
-	if n, ok := w.dests[dk]; ok {
-		w.dests[dk] = n + 1
+	sec := int32(nodeproto.SecOf(w.from, at))
+	if d, ok := w.dests[dk]; ok {
+		w.dests[dk] = destSum{d.n + 1, sec}
 	} else if len(w.dests) < maxDestKeys {
-		w.dests[destKey{User: w.own(l.User), IP: w.own(l.IP), Host: w.own(l.Host), Out: w.own(l.Out), Port: l.Port}] = 1
+		w.dests[destKey{User: w.own(l.User), IP: w.own(l.IP), Host: w.own(l.Host), Out: w.own(l.Out), Port: l.Port}] = destSum{1, sec}
 	} else {
 		w.dropped++
 	}
@@ -207,8 +212,8 @@ func (w *xrayWindowAcc) done() nodeproto.XrayWindow {
 	for k, c := range w.conns {
 		out.Conns = append(out.Conns, nodeproto.XrayConn{User: k[0], IP: k[1], N: c.n, S: nodeproto.SecOf(w.from, c.at)})
 	}
-	for k, n := range w.dests {
-		out.Dests = append(out.Dests, nodeproto.XrayDest{User: k.User, IP: k.IP, Host: k.Host, Port: k.Port, Out: k.Out, N: n})
+	for k, d := range w.dests {
+		out.Dests = append(out.Dests, nodeproto.XrayDest{User: k.User, IP: k.IP, Host: k.Host, Port: k.Port, Out: k.Out, N: int(d.n), S: int(d.s)})
 	}
 	for ip, c := range w.rejects {
 		out.Rejects = append(out.Rejects, nodeproto.XrayConn{IP: ip, N: c.n, S: nodeproto.SecOf(w.from, c.at)})

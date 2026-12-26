@@ -377,6 +377,8 @@ type XrayDest struct {
 	Port int    `json:"p,omitempty"`
 	Out  string `json:"o,omitempty"`
 	N    int    `json:"n"`
+	// S is the last time, in seconds of the window; old agents leave it out.
+	S int `json:"s,omitempty"`
 }
 
 type LogLine struct {

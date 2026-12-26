@@ -338,7 +338,7 @@ async function run() {
     const at = new Date(Math.floor(Date.now() / 300_000) * 300_000 - 300_000).toISOString()
     await node.sync({
       xrayErrors: [{ at: new Date().toISOString(), level: 'error', text: 'a made-up failure' }],
-      xray: [{ from: at, conns: [{ user: '101', ip: '198.51.100.9', n: 3 }], dests: [{ user: '101', host: 'example.com', n: 3 }] }],
+      xray: [{ from: at, conns: [{ u: '101', ip: '198.51.100.9', n: 3 }], dests: [{ u: '101', h: 'example.com', n: 3 }] }],
     })
     await page.go(`${base}/infra/xray?tab=errors`)
     await page.text('a made-up failure')
@@ -355,6 +355,83 @@ async function run() {
     }
   })
 
+  await step('The journal tells who went where and when, by one client and by one site', async () => {
+    const from = Math.floor(Date.now() / 300_000) * 300_000 - 600_000
+    const ips = ['198.51.100.9', '2001:db8::9']
+    await node.sync({
+      xray: [
+        {
+          from: new Date(from).toISOString(),
+          conns: [{ u: '101', ip: ips[0], n: 3 }, { u: '202', ip: ips[1], n: 1 }],
+          dests: [
+            { u: '101', ip: ips[0], h: 'one.example', p: 443, n: 2, s: 61 },
+            { u: '202', ip: ips[1], h: 'one.example', p: 443, n: 1, s: 122 },
+            { u: '101', ip: ips[0], h: '203.0.113.77', p: 443, n: 1, s: 30 },
+          ],
+        },
+      ],
+    })
+    const rows = (n) => page.until(`${n} visits`, `document.querySelectorAll('.visit-item').length === ${n} && [...document.querySelectorAll('.visit-item')].map((x) => x.innerText).join('|')`)
+    await page.go(`${base}/infra/xray?tab=visits&q=one.example&kind=host`)
+    const both = await rows(2)
+    const time = await page.get(`new Date(${from + 122_000}).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })`)
+    if (!both.startsWith(time) && !both.split('|')[0].includes(time)) throw new Error(`No ${time} in the first row: ${both}`)
+    if (!both.split('|')[0].includes('202')) throw new Error(`The latest is not first: ${both}`)
+    await page.click('.visit-item', '101')
+    await page.text(ips[0])
+    await page.click('button', 'Только клиент 101')
+    const own = await page.until('the visits of one client', `(() => { const x = [...document.querySelectorAll('.visit-item')].map((r) => r.innerText); return x.length && x.every((r) => r.includes('101')) && x.join('|') })()`)
+    if (own.includes('202')) throw new Error(`Others are there too: ${own}`)
+  })
+
+  await step('«Россия» passes over a server ticked in its settings', async () => {
+    const from = Math.floor(Date.now() / 300_000) * 300_000 - 900_000
+    await node.sync({ xray: [{ from: new Date(from).toISOString(), conns: [{ u: '101', ip: '198.51.100.9', n: 7 }], dests: [{ u: '101', ip: '198.51.100.9', h: 'shop.ozon.ru', p: 443, n: 7, s: 10 }] }] })
+    const settings = async () => {
+      await page.click('.ru-filter .btn-ghost')
+      await page.until('the servers to tick', `!!document.querySelector('.ru-nodes input')`)
+    }
+    const warned = `document.body.innerText.includes('Клиенты ходили на российские адреса')`
+    await page.go(`${base}/infra/xray?ru=1`)
+    await page.until('the warning', warned)
+    await page.until('the site', `document.querySelector('.dest-item, .panel')?.closest('main').innerText.includes('ozon.ru')`)
+    await settings()
+    await page.click('.ru-nodes label')
+    await page.click('.modal button', 'Сохранить')
+    await page.text('Она исключена в настройках фильтра')
+    await page.until('no warning', `!(${warned})`)
+    await page.text('За этот период пусто') // at once, not with the next question in a minute
+    await page.go(`${base}/infra/xray?ru=1`)
+    await page.text('За этот период пусто')
+    if (await page.get(warned)) throw new Error('The warning is back after a reload')
+    await settings()
+    if (!(await page.until('the tick', `document.querySelector('.ru-nodes input').checked`))) throw new Error('The tick is gone')
+  })
+
+  await step('A short address and its copy button stand in one line', async () => {
+    await page.go(`${base}/infra/xray?list=ip`)
+    const tall = await page.until('the address', `(() => { const b = [...document.querySelectorAll('.dest-ip b')].find((x) => x.innerText === '203.0.113.77'); return b && { h: b.getBoundingClientRect().height, line: parseFloat(getComputedStyle(b).lineHeight) || 20 } })()`)
+    if (tall.h > tall.line * 1.5) throw new Error(`It takes ${tall.h} px, a line is ${tall.line} px`)
+  })
+
+  await step('«Загрузки» name the client by the address it connected to a node from', async () => {
+    const at = new Date(Math.floor(Date.now() / 300_000) * 300_000 - 300_000).toISOString()
+    const ip = '198.51.100.30'
+    await node.sync({ xray: [{ from: at, conns: [{ u: '303', ip, n: 1 }], dests: [{ u: '303', ip, h: 'two.example', p: 443, n: 1, s: 9 }] }] })
+    const [{ slug }] = (await sets()).filter((s) => s.name === 'Проверка набора')
+    // The address comes from the proxy in front of the panel.
+    for (const agent of ['mihomo/1.19.34', 'clash-verge/v2.4.3']) await fetch(`${base}/r/${slug}.mrs`, { headers: { 'User-Agent': agent, 'X-Forwarded-For': ip } }).then((r) => r.arrayBuffer())
+    await page.go(`${base}/downloads`)
+    // One client, however many programs it has.
+    const rows = await page.until('the client', `document.querySelectorAll('.fetcher-item').length && [...document.querySelectorAll('.fetcher-item')].map((x) => x.innerText)`)
+    const its = rows.filter((r) => r.includes('303') || r.includes(ip))
+    if (its.length !== 1 || !its[0].includes('303') || !its[0].includes(ip)) throw new Error(`Clients: ${rows.join('|')}`)
+    await page.click('.fetcher-item', '303')
+    await page.text('Clash Verge')
+    await page.click('button', 'Все его запросы')
+    await page.until('the requests', `document.querySelectorAll('.hit:not(.fetcher-th)').length === 2 && document.querySelector('.who-chip')?.innerText.includes('303')`)
+  })
+
   await step('The search finds a server and a page', async () => {
     await page.key('k', 75, { code: 'KeyK', modifiers: 2 })
     await page.until('the search', `document.activeElement?.closest('dialog, .finder')`)
@@ -369,7 +446,7 @@ async function run() {
   const pages = [
     '/', '/infra/nodes', `/infra/nodes/${node.id}`, ...['docker', 'protect', 'server', 'updates', 'check', 'certs'].map((t) => `/infra/nodes/${node.id}?tab=${t}`),
     '/infra/map', '/infra/protect', '/infra/protect?tab=profile', '/infra/protect?tab=lists', '/infra/security', '/infra/security?tab=bans', '/infra/security?tab=lists',
-    '/infra/xray', '/infra/xray?tab=users', '/infra/xray?tab=errors', '/infra/certs', '/rulesets', '/rulesets/new', `/rulesets/${set}`, `/rulesets/${set}/edit`, `/rulesets/${bad}`,
+    '/infra/xray', '/infra/xray?tab=visits', '/infra/xray?tab=users', '/infra/xray?tab=errors', '/infra/certs', '/rulesets', '/rulesets/new', `/rulesets/${set}`, `/rulesets/${set}/edit`, `/rulesets/${bad}`,
     '/audit', '/convert', '/storage', '/mirror', '/downloads', ...['access', 'nodes', 'notify', 'ip', 'backup', 'server'].map((t) => `/settings?tab=${t}`),
   ]
   for (const [w, h, name] of [[1366, 860, 'on a computer'], [390, 844, 'on a phone']]) {

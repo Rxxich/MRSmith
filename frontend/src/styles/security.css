@@ -155,11 +155,8 @@
 
 /* never cut: an address with a part missing is of no use */
 .dest-ip b {
-  padding: 0 4px;
-  margin: 0 -4px;
-  overflow: visible;
-  white-space: normal;
-  overflow-wrap: anywhere;
+  flex: none;
+  max-width: calc(100% - 28px);
 }
 
 .dest-ip a:hover,
@@ -284,13 +281,220 @@
 }
 
 .dest-part.dest-who {
-  grid-template-columns: minmax(48px, 0.6fr) minmax(112px, 1fr) minmax(24px, 70px) 48px;
+  grid-template-columns: max-content minmax(40px, 0.7fr) minmax(112px, 1fr) 44px;
   align-items: baseline;
 }
 
-.dest-who .dest-bar {
-  align-self: start;
-  margin-top: 8px;
+.who-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 10px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.who-chip b {
+  max-width: 160px;
+}
+
+/* who went where and when */
+
+.visits {
+  container: visits / inline-size;
+}
+
+.visit {
+  display: grid;
+  grid-template-columns: 168px minmax(0, 0.8fr) minmax(0, 1.2fr) 100px minmax(0, 150px);
+  align-items: center;
+  gap: 18px;
+  padding: 9px 18px;
+  border-bottom: 1px solid var(--line);
+  font-size: 13.5px;
+}
+
+.visit > span {
+  min-width: 0;
+}
+
+.visit-th {
+  color: var(--ink-3);
+  font-size: 12px;
+}
+
+.visit-item {
+  cursor: pointer;
+  transition: background-color 0.15s;
+}
+
+.visit-item:hover,
+.visit-item.is-open {
+  background: rgb(255 255 255 / 0.03);
+}
+
+.visit-day {
+  padding: 14px 18px 6px;
+  border-bottom: 1px solid var(--line);
+  color: var(--ink-2);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.visit-when {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.visit-when > span,
+.visit-who,
+.visit-where {
+  display: grid;
+}
+
+.visit b {
+  font-weight: 600;
+}
+
+.visit small {
+  color: var(--ink-3);
+  font-size: 12px;
+}
+
+.visit-who small {
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+
+.visit-where small {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 10px;
+}
+
+.visit.dest-ru {
+  background: color-mix(in srgb, var(--bad) 7%, transparent);
+  box-shadow: inset 3px 0 0 var(--bad);
+}
+
+.visit.dest-ru:hover,
+.visit.dest-ru.is-open {
+  background: color-mix(in srgb, var(--bad) 13%, transparent);
+}
+
+.visit.dest-ru .visit-where b {
+  color: var(--bad);
+}
+
+.visit-row {
+  display: grid;
+  grid-template-columns: minmax(74px, max-content) minmax(0, 1fr) minmax(0, 1.2fr) 44px;
+  align-items: baseline;
+  gap: 4px 18px;
+  padding: 5px 8px 5px 0;
+  font-size: 13px;
+}
+
+.visit-row > :last-child {
+  text-align: right;
+}
+
+.visit-host {
+  display: grid;
+  overflow-wrap: anywhere;
+}
+
+.visit-host small {
+  color: var(--ink-3);
+  font-size: 12px;
+}
+
+.visit-ip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 4px;
+  min-width: 0;
+}
+
+.visit-ip .btn {
+  width: 24px;
+  height: 22px;
+  color: var(--ink-3);
+}
+
+.visit-ip .ip-owner {
+  flex-basis: 100%;
+  margin-left: 0;
+}
+
+.visit-short {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr) minmax(0, 0.5fr) 44px;
+  align-items: baseline;
+  gap: 14px;
+  padding: 4px 8px 4px 0;
+  font-size: 13px;
+}
+
+.visit-short .link-btn {
+  justify-self: start;
+  max-width: 100%;
+}
+
+.visit-short > :last-child {
+  text-align: right;
+}
+
+.visit-short + .btn {
+  margin-top: 6px;
+}
+
+@container visits (max-width: 820px) {
+  .visit {
+    grid-template-columns: 150px minmax(0, 0.8fr) minmax(0, 1.2fr) 56px;
+    gap: 14px;
+  }
+  .visit > :nth-child(5) {
+    display: none;
+  }
+  .visit-th > :nth-child(4) {
+    font-size: 0;
+  }
+}
+
+/* A phone: the time and the client above, the site below. */
+@container visits (max-width: 560px) {
+  .visit {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 4px 12px;
+  }
+  .visit > :nth-child(4),
+  .visit-th {
+    display: none;
+  }
+  .visit-where {
+    grid-column: 1 / -1;
+    padding-left: 25px;
+  }
+  .visit-row {
+    grid-template-columns: max-content minmax(0, 1fr) 36px;
+  }
+  .visit-row > .visit-ip {
+    grid-column: 2;
+    grid-row: 2;
+  }
+}
+
+@container dests (max-width: 560px) {
+  .visit-short {
+    grid-template-columns: max-content minmax(0, 1fr) 36px;
+  }
+  .visit-short > :nth-child(3) {
+    display: none;
+  }
 }
 
 .who-ips {
@@ -339,6 +543,27 @@
 
 .ru-toggle[aria-pressed='true'] svg {
   color: var(--bad);
+}
+
+.ru-nodes {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(190px, 100%), 1fr));
+  gap: 0 12px;
+  max-height: 224px;
+  padding: 4px 12px;
+  border-radius: var(--r-m);
+  background: var(--field);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.ru-nodes label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  min-height: 36px;
+  cursor: pointer;
 }
 
 .ru-alert {

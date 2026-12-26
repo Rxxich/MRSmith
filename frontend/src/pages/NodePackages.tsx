@@ -13,7 +13,8 @@ const UPDATES: [string, string, string] = ['обновление', 'обновл
 const PACKAGES: [string, string, string] = ['пакет', 'пакета', 'пакетов']
 const FIRST = 12
 /** Lists older than this may miss new updates. */
-const STALE = 7 * 24 * 3600e3
+const STALE = 2 * 24 * 3600e3
+const HOURS: [string, string, string] = ['час', 'часа', 'часов']
 
 const CHANGE: Record<Change, { label: string; tone: string; title: string }> = {
   major: { label: 'Мажорное', tone: 'tag-warn', title: 'новая большая версия: поведение могло измениться' },
@@ -74,7 +75,13 @@ export function PackagesPanel({ node, jobs }: { node: NodeView; jobs: NodeJobs }
           <p>
             {st.total ? count(st.total, UPDATES) : 'Обновлений нет'}
             {!!st.security && <span className="pkg-red"> · для безопасности: {st.security}</span>}
-            {st.lists && <span title={dateTime(st.lists)}> · списки пакетов получены {relTime(st.lists)}</span>}
+            {st.lists && (
+              <span title={dateTime(st.lists)}>
+                {' '}
+                · проверено {relTime(st.lists)}
+                {!!st.every && `, агент проверяет сам раз в ${count(st.every, HOURS)}`}
+              </span>
+            )}
           </p>
         </div>
         <div className="row-flex">
@@ -93,13 +100,18 @@ export function PackagesPanel({ node, jobs }: { node: NodeView; jobs: NodeJobs }
           <JobCard job={shown} onHide={() => jobs.hide(shown.id)} />
         </div>
       )}
-      {(st.error || !st.lists || stale || node.info.system?.rebootRequired) && (
+      {(st.error || !st.lists || stale || st.failed || !!st.gone?.length || node.info.system?.rebootRequired) && (
         <div className="panel-body pkg-notes">
           {st.error && <Notice tone="error">apt не смог посчитать обновления: {st.error}</Notice>}
           {!st.lists ? (
             <Notice>Сервер ещё ни разу не получал списки пакетов, поэтому обновлений не видно. Нажмите «Проверить».</Notice>
           ) : (
-            stale && <Notice>Списки пакетов старые: с тех пор могли выйти новые обновления. Нажмите «Проверить».</Notice>
+            stale && <Notice tone="warn">Последняя проверка была давно: с тех пор могли выйти новые обновления. Нажмите «Проверить».</Notice>
+          )}
+          {st.failed ? (
+            <Notice tone="warn">Агент не смог проверить обновления: {st.failed}. Попробует снова в течение часа.</Notice>
+          ) : (
+            !!st.gone?.length && <Notice tone="warn">Не ответили: {st.gone.join(', ')}. Новых обновлений оттуда может быть не видно.</Notice>
           )}
           {node.info.system?.rebootRequired && <Notice tone="warn">Нужна перезагрузка: обновилось ядро или системные библиотеки.</Notice>}
         </div>
@@ -108,7 +120,7 @@ export function PackagesPanel({ node, jobs }: { node: NodeView; jobs: NodeJobs }
         !st.error &&
         st.lists && (
           <div className="panel-body pkg-ok">
-            <IconCircleCheck size={18} aria-hidden /> Всё обновлено
+            <IconCircleCheck size={18} aria-hidden /> {st.failed || st.gone?.length ? 'По последним данным обновлений нет' : 'Всё обновлено'}
           </div>
         )
       ) : res.error ? (

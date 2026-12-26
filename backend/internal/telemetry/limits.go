@@ -83,7 +83,7 @@ func CleanXray(ws []nodeproto.XrayWindow) []nodeproto.XrayWindow {
 			if d.Port < 0 || d.Port > 65535 {
 				d.Port = 0
 			}
-			d.User, d.Out = clip(d.User, 100), clip(d.Out, 100)
+			d.User, d.Out, d.S = clip(d.User, 100), clip(d.Out, 100), min(max(d.S, 0), int(windowLen/time.Second))
 			out = append(out, d)
 		}
 		w.Dests = out

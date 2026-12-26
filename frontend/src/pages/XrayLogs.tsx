@@ -1,10 +1,11 @@
 import { useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { IconAlertTriangle, IconBan, IconEraser, IconFileAlert, IconShieldX, IconUsers, IconWorldSearch } from '@tabler/icons-react'
+import { IconAlertTriangle, IconBan, IconEraser, IconFileAlert, IconListDetails, IconShieldX, IconUser, IconUsers, IconWorldSearch, IconX } from '@tabler/icons-react'
 import { api, errorText } from '../lib/api'
 import { nameOf } from '../lib/attention'
 import { dateTime, fmtCompact, fmtNum, relTime } from '../lib/format'
 import { useAsync, useDebounced, useInterval, useTitle } from '../lib/hooks'
+import { useRussian, useRussianRules } from '../lib/russian'
 import type { LogLine, NodeList, Paged, XrayIPRow, XrayReport } from '../lib/types'
 import { Button, Loading, Notice, SearchBox, Segmented, Select, Tabs } from '../ui/core'
 import { LineChart } from '../ui/chart'
@@ -14,12 +15,13 @@ import { useOverlay } from '../ui/overlay'
 import { Pager, usePages } from '../ui/pager'
 import { Clients } from './XrayClients'
 import { Dests, type DestKind } from './XrayDests'
-import { RuAlert, RuFilter } from './XrayRussian'
+import { RuAlert, RuFilter, RuFree } from './XrayRussian'
+import { Visits } from './XrayVisits'
 
 type Range = 'hour' | 'day' | 'week'
 type Kind = 'host' | 'user' | 'ip'
-type Tab = 'dests' | 'users' | 'rejects' | 'errors'
-const TABS: Tab[] = ['dests', 'users', 'rejects', 'errors']
+type Tab = 'dests' | 'visits' | 'users' | 'rejects' | 'errors'
+const TABS: Tab[] = ['dests', 'visits', 'users', 'rejects', 'errors']
 
 const RANGE_MS: Record<Range, number> = { hour: 3600e3, day: 86400e3, week: 7 * 86400e3 }
 const KIND_HINT: Record<Kind, string> = {
@@ -42,6 +44,8 @@ export function XrayLogs() {
   const tab: Tab = TABS.includes(wanted) && !(blocked && wanted === 'rejects') ? wanted : 'dests'
   const [text, setText] = useState(params.get('q') || '')
   const q = useDebounced(text.trim(), 350)
+  // A client beside the site or the address looked for.
+  const who = kind === 'user' ? '' : params.get('who') || ''
   const set = (patch: Record<string, string>) => {
     const next = new URLSearchParams(params)
     for (const [k, v] of Object.entries(patch)) {
@@ -51,8 +55,11 @@ export function XrayLogs() {
     setParams(next, { replace: true })
   }
   const nodes = useAsync(() => api.get<NodeList>('nodes'), [])
-  const qs = new URLSearchParams({ range, ...(node ? { node } : {}), ...(q ? { [kind]: q } : {}), ...(ru ? { ru: '1' } : {}), ...(blocked ? { block: '1' } : {}) }).toString()
+  const all = nodes.data?.nodes || []
+  const watch = useRussian()
+  const qs = new URLSearchParams({ range, ...(node ? { node } : {}), ...(who ? { user: who } : {}), ...(q ? { [kind]: q } : {}), ...(ru ? { ru: '1' } : {}), ...(blocked ? { block: '1' } : {}) }).toString()
   const rep = useAsync(() => api.get<{ report: XrayReport; keepDays: number }>(`xray?${qs}`), [qs])
+  useRussianRules(rep.reload)
   const errs = useAsync(() => api.get<Paged<LogLine>>(`xray/errors?size=1${node ? `&node=${node}` : ''}`), [node])
   useInterval(() => {
     rep.poll()
@@ -61,14 +68,19 @@ export function XrayLogs() {
 
   const nodeName = (id: string) => nameOf(nodes.data, id, '—')
   // A node without a link reads nothing now, whatever it said last.
-  const withLogs = (nodes.data?.nodes || []).filter((n) => n.online && n.info.xray?.accessLog)
-  const without = (nodes.data?.nodes || []).filter((n) => n.online && !n.info.xray?.accessLog)
-  // One client or site: the first thing to see is where it went; an address, who came from it.
-  const drill = (k: Kind, v: string) => {
-    setText(v)
-    set({ kind: k, q: v, tab: k === 'ip' ? 'users' : '' })
+  const withLogs = all.filter((n) => n.online && n.info.xray?.accessLog)
+  const without = all.filter((n) => n.online && !n.info.xray?.accessLog)
+  const look = (patch: Record<string, string>) => {
+    if ('q' in patch) setText(patch.q)
+    set(patch)
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }
+  // One client or site narrows what is chosen already: a site stays when a
+  // client is added and the other way round. An address starts anew.
+  const toUser = (u: string, t: Tab, host = kind === 'host' ? q : '') =>
+    look(host ? { kind: '', q: host, who: u, tab: t === 'dests' ? '' : t } : { kind: 'user', q: u, who: '', tab: t === 'dests' ? '' : t })
+  const toHost = (h: string, t: Tab) => look({ kind: '', q: h, who: kind === 'user' ? q : who, tab: t === 'dests' ? '' : t })
+  const toIP = (ip: string) => look({ kind: 'ip', q: ip, who: '', tab: 'users' })
   const r = rep.data?.report
 
   return (
@@ -83,17 +95,18 @@ export function XrayLogs() {
       </div>
 
       <RuAlert
+        watch={watch}
         nodeName={nodeName}
         onShow={(r) => {
           setText('')
-          set({ ru: '1', block: '', q: '', node: '', range: 'day', list: r.sites > 0 ? '' : 'ip', tab: '' })
+          set({ ru: '1', block: '', q: '', who: '', node: '', range: 'day', list: r.sites > 0 ? '' : 'ip', tab: '' })
         }}
       />
 
       <div className="xray-filters">
         <Select value={node} onChange={(e) => set({ node: e.target.value })} aria-label="Нода">
           <option value="">Все ноды</option>
-          {(nodes.data?.nodes || []).map((n) => (
+          {all.map((n) => (
             <option key={n.id} value={n.id}>
               {n.name}
             </option>
@@ -112,7 +125,7 @@ export function XrayLogs() {
         <Segmented
           label="Что искать"
           value={kind}
-          onChange={(v) => set({ kind: v, q: text.trim() })}
+          onChange={(v) => set({ kind: v, q: text.trim(), ...(v === 'user' ? { who: '' } : {}) })}
           options={[
             { value: 'host', label: 'Куда' },
             { value: 'user', label: 'Клиент' },
@@ -129,7 +142,7 @@ export function XrayLogs() {
           <IconBan size={16} aria-hidden />
           BLOCK
         </button>
-        <RuFilter on={ru} onChange={(v) => set({ ru: v ? '1' : '' })} />
+        <RuFilter on={ru} onChange={(v) => set({ ru: v ? '1' : '' })} watch={watch} nodes={all} />
         <SearchBox
           className="xray-search"
           value={text}
@@ -140,8 +153,16 @@ export function XrayLogs() {
           placeholder={kind === 'host' ? 'x.com' : kind === 'user' ? '101' : '203.0.113.7'}
           label={KIND_HINT[kind]}
         />
+        {who && (
+          <button type="button" className="btn btn-secondary who-chip" onClick={() => set({ who: '' })} title="Показать всех клиентов">
+            <IconUser size={16} aria-hidden />
+            Клиент <b className="mono truncate">{who}</b>
+            <IconX size={15} aria-label="Убрать" />
+          </button>
+        )}
       </div>
 
+      {ru && <RuFree watch={watch} nodes={all} node={node} />}
       {nodes.data && withLogs.length === 0 && (
         <Notice tone="warn">
           Ни одна нода пока не присылает логи Xray. Агент ищет их в /var/log/remnanode/access.log (или в папке xray_log_dir из agent.yaml).
@@ -159,7 +180,7 @@ export function XrayLogs() {
                 <Roll text={String(fmtNum(r.conns))} />
               </b>
               <span>
-                подключений{ru ? ' в Россию' : q && !blocked ? ' по запросу' : ''}
+                подключений{ru ? ' в Россию' : (q || who) && !blocked ? ' по запросу' : ''}
                 {blocked && ' заблокировано'}
               </span>
             </div>
@@ -213,6 +234,7 @@ export function XrayLogs() {
         onChange={(t) => set({ tab: t === 'dests' ? '' : t })}
         items={[
           { value: 'dests', label: 'Куда ходили', icon: <IconWorldSearch size={16} aria-hidden /> },
+          { value: 'visits', label: 'Журнал', icon: <IconListDetails size={16} aria-hidden /> },
           { value: 'users', label: 'Клиенты', icon: <IconUsers size={16} aria-hidden />, extra: r && <span className="tab-count">{fmtNum(r.users)}</span> },
           ...(blocked ? [] : [{ value: 'rejects' as const, label: 'Отклонённые', icon: <IconShieldX size={16} aria-hidden />, extra: r && <span className="tab-count">{fmtNum(r.rejectIps)}</span> }]),
           { value: 'errors', label: 'Ошибки Xray', icon: <IconFileAlert size={16} aria-hidden />, extra: !!errs.data?.total && <span className="tab-count">{fmtNum(errs.data.total)}</span> },
@@ -226,9 +248,18 @@ export function XrayLogs() {
             kind={list}
             onKind={(v) => set({ list: v === 'site' ? '' : v })}
             nodeName={nodeName}
-            onUser={(u) => drill('user', u)}
-            onHost={(h) => drill('host', h)}
-            onIP={(ip) => drill('ip', ip)}
+            onUser={(u, host) => toUser(u, 'visits', host)}
+            onHost={(h) => toHost(h, 'dests')}
+            onIP={toIP}
+          />
+        )}
+        {tab === 'visits' && (
+          <Visits
+            filter={qs}
+            empty={blocked ? 'За этот период Xray ничего такого не блокировал.' : 'За этот период пусто.'}
+            nodeName={nodeName}
+            onUser={(u) => toUser(u, 'visits')}
+            onHost={(h) => toHost(h, 'visits')}
           />
         )}
         {tab === 'users' && (
@@ -236,8 +267,9 @@ export function XrayLogs() {
             filter={qs}
             empty={blocked ? 'За этот период ни у кого ничего не блокировалось.' : 'За этот период никто не подключался.'}
             nodeName={nodeName}
-            onUser={(u) => drill('user', u)}
-            onIP={(ip) => drill('ip', ip)}
+            onUser={(u) => toUser(u, 'dests')}
+            onVisits={(u, h) => (h ? look({ kind: '', q: h, who: u, tab: 'visits' }) : toUser(u, 'visits'))}
+            onIP={toIP}
           />
         )}
         {tab === 'rejects' && <Rejects filter={qs} nodeName={nodeName} />}

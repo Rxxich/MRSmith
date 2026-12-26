@@ -1118,21 +1118,6 @@ button.entry.pick-row {
   text-align: left;
 }
 
-/* In the download journal the owner sits under the client's address. */
-.journal-owner {
-  display: block;
-  max-width: 260px;
-  margin-top: 2px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  text-align: left;
-}
-
-.journal-owner .ip-owner {
-  margin-left: 0;
-}
-
 /* A long owner is cut at its end. As a button inside a line of text it would
    be replaced by the dots as a whole. */
 .entry-text:has(> .ip-owner-btn) {

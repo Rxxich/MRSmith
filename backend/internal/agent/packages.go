@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -16,25 +17,33 @@ import (
 )
 
 // Pending package updates. The list comes from a simulated upgrade, which
-// changes nothing and does not go to the network: the package lists are
-// fetched by the system's own timer or by the job. It is made again when the
-// lists or the installed packages change.
+// changes nothing and does not go to the network. It is made again when the
+// package lists or the installed packages change. The lists are fetched by
+// the agent itself: the system's own timer does nothing on a Debian without
+// unattended-upgrades, and once a day elsewhere.
 
 const (
 	pkgEvery = time.Minute
 	pkgRetry = time.Hour
+	// pkgFetch is how old the lists may get, up to an hour more: a fleet
+	// must not ask its mirrors all at once.
+	pkgFetch = 6 * time.Hour
 	aptLists = "/var/lib/apt/lists"
 	// aptStamp is when the agent itself fetched the lists: apt leaves no
-	// trace when nothing was new.
+	// trace when nothing was new. Inside are the repositories that did not
+	// answer, a line each.
 	aptStamp   = "/var/lib/mrsmith-agent/apt-update"
 	dpkgStatus = "/var/lib/dpkg/status"
 	rebootFlag = "/run/reboot-required"
 )
 
 type packages struct {
-	look sync.Mutex // one look at a time
+	look  sync.Mutex // one look at a time
+	fetch sync.Mutex // held while the loop fetches the lists
 
 	mu        sync.Mutex // guards the rest
+	stop      func()     // ends that fetch
+	failed    string     // why the last one brought nothing
 	st        *nodeproto.PackagesStatus
 	list      []nodeproto.PackageUpdate
 	key       string // what the list was made from
@@ -67,7 +76,13 @@ func (a *Agent) packagesLoop(ctx context.Context) {
 		return
 	}
 	last := packagesKey()
+	every := pkgFetch + rand.N(time.Hour)
+	next := a.now().Add(time.Minute + rand.N(4*time.Minute)) // the network may be coming up
 	for {
+		if now := a.now(); a.cfg.Mode == nodeproto.ModeManage && now.After(next) && listsOld(now, every) {
+			a.fetchLists(ctx)
+			next = a.now().Add(pkgRetry)
+		}
 		key := packagesKey()
 		if key == last && !a.jobs.busy() && a.pkgs.stale(key, a.now()) {
 			_, _ = a.lookPackages(ctx)
@@ -79,6 +94,52 @@ func (a *Agent) packagesLoop(ctx context.Context) {
 		case <-time.After(pkgEvery):
 		}
 	}
+}
+
+// listsOld: the lists are older than that, or from a clock that ran ahead.
+func listsOld(now time.Time, than time.Duration) bool {
+	age := now.Sub(listsTime())
+	return age > than || age < -time.Hour
+}
+
+// fetchLists gets fresh lists and tells the panel how that went. A job comes
+// first: apt lets only one in.
+func (a *Agent) fetchLists(ctx context.Context) {
+	p := &a.pkgs
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	p.fetch.Lock()
+	defer p.fetch.Unlock()
+	p.mu.Lock()
+	p.stop = cancel
+	p.mu.Unlock()
+	if a.jobs.busy() {
+		return
+	}
+	_, err := refreshLists(ctx)
+	if ctx.Err() != nil {
+		return
+	}
+	p.mu.Lock()
+	p.failed = ""
+	if err != nil {
+		p.failed = clean(err.Error(), 400)
+		a.log.Warn("списки пакетов не обновились", "err", err)
+	}
+	p.mu.Unlock()
+	_, _ = a.lookPackages(ctx)
+}
+
+// giveWay ends a fetch of the loop, for a job that may need apt.
+func (p *packages) giveWay() {
+	p.mu.Lock()
+	stop := p.stop
+	p.mu.Unlock()
+	if stop != nil {
+		stop()
+	}
+	p.fetch.Lock()
+	defer p.fetch.Unlock()
 }
 
 func (p *packages) stale(key string, now time.Time) bool {
@@ -101,13 +162,14 @@ func modTime(p string) time.Time {
 }
 
 // listsTime is when the package lists were last fetched. The files in the
-// folder keep the time of the repository, so the folders tell.
+// folder keep the time of the repository, so the folder tells. ("partial"
+// does not: it changes when nobody answered too.)
 func listsTime() time.Time {
 	if files, _ := filepath.Glob(rooted(aptLists) + "/*Release"); len(files) == 0 {
 		return time.Time{}
 	}
 	var last time.Time
-	for _, p := range []string{aptLists, aptLists + "/partial", aptStamp, "/var/lib/apt/periodic/update-stamp", "/var/lib/apt/periodic/update-success-stamp"} {
+	for _, p := range []string{aptLists, aptStamp, "/var/lib/apt/periodic/update-stamp", "/var/lib/apt/periodic/update-success-stamp"} {
 		if t := modTime(p); t.After(last) {
 			last = t
 		}
@@ -122,7 +184,10 @@ func (a *Agent) lookPackages(ctx context.Context) ([]nodeproto.PackageUpdate, er
 	defer p.look.Unlock()
 	key, lists := packagesKey(), listsTime()
 	list, held, err := pendingPackages(ctx)
-	st := &nodeproto.PackagesStatus{At: a.now().UTC().Truncate(time.Second), Lists: lists, Total: len(list), Held: held}
+	st := &nodeproto.PackagesStatus{At: a.now().UTC().Truncate(time.Second), Lists: lists, Total: len(list), Held: held, Gone: goneRepos()}
+	if a.cfg.Mode == nodeproto.ModeManage {
+		st.Every = int(pkgFetch / time.Hour)
+	}
 	for _, u := range list {
 		if u.Security {
 			st.Security++
@@ -133,6 +198,7 @@ func (a *Agent) lookPackages(ctx context.Context) ([]nodeproto.PackageUpdate, er
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	st.Failed = p.failed
 	p.st, p.key = st, key
 	if p.gen == 0 || !slices.Equal(p.list, list) {
 		p.list = list
@@ -295,28 +361,76 @@ func markSkippedFixes(ctx context.Context, list []nodeproto.PackageUpdate) {
 	}
 }
 
-var fetchFailed = regexp.MustCompile(`(?m)^[EW]: Failed to fetch \S+?://([^/\s]+)`)
+var (
+	fetchFailed = regexp.MustCompile(`(?m)^(?:[EW]: Failed to fetch|Err:\d+) (\S+)`)
+	fetchDone   = regexp.MustCompile(`(?m)^(?:Hit|Get):\d+ (.+)`)
+	// expired: a mirror that stopped following the others. apt takes nothing
+	// from it any more and ends with an error, whatever the others gave.
+	expired = regexp.MustCompile(`Release file for (\S+) is expired`)
+)
+
+// repoName is how a repository is named to people: its server. The images of
+// some providers keep the mirrors in a file: "mirror+file:/etc/apt/mirrors/debian.list".
+func repoName(uri string) string {
+	if _, rest, ok := strings.Cut(uri, "://"); ok && !strings.HasPrefix(rest, "/") {
+		host, _, _ := strings.Cut(rest, "/")
+		return host[strings.LastIndexByte(host, '@')+1:] // a private one may have a password in it
+	}
+	_, path, _ := strings.Cut(uri, ":")
+	if list, _, ok := strings.Cut(path, "/dists/"); ok {
+		path = list
+	}
+	return filepath.Base(path)
+}
+
+func addRepo(l []string, uri string) []string {
+	if name := repoName(uri); !slices.Contains(l, name) {
+		l = append(l, name)
+	}
+	return l
+}
+
+// answered: some repository did. A list of mirrors read from the disk is none.
+func answered(out string) bool {
+	for _, m := range fetchDone.FindAllStringSubmatch(out, -1) {
+		if !strings.Contains(m[1], " Mirrorlist") {
+			return true
+		}
+	}
+	return false
+}
 
 // refreshLists is "apt-get update". A repository that does not answer is
-// only a warning to apt; the note names it.
+// only a warning to apt, even when none did; the note names it.
 func refreshLists(ctx context.Context) (string, error) {
-	out, err := runCmd(ctx, 5*time.Minute, "apt-get", append(slices.Clone(aptOpts), "update")...)
+	// not -qq: that hides who answered
+	out, err := runCmd(ctx, 5*time.Minute, "apt-get", "-q", "-o", aptLockTimeout, "update")
 	if err != nil {
-		return "", err
-	}
-	if err := putFile(aptStamp, nil, 0o644); err != nil {
+		if m := expired.FindStringSubmatch(out + "\n" + err.Error()); m != nil {
+			return "", errors.New("зеркало " + repoName(m[1]) + " давно не обновлялось, apt больше не берёт с него обновления")
+		}
 		return "", err
 	}
 	var gone []string
 	for _, m := range fetchFailed.FindAllStringSubmatch(out, -1) {
-		if !slices.Contains(gone, m[1]) {
-			gone = append(gone, m[1])
-		}
+		gone = addRepo(gone, m[1])
+	}
+	if len(gone) > 0 && !answered(out) {
+		return "", errors.New("ни один репозиторий не ответил: " + strings.Join(gone, ", "))
+	}
+	if err := putFile(aptStamp, []byte(strings.Join(gone, "\n")), 0o644); err != nil {
+		return "", err
 	}
 	if len(gone) > 0 {
 		return "не ответили: " + strings.Join(gone, ", ") + ", для них остались прежние списки", nil
 	}
 	return "", nil
+}
+
+// goneRepos are the repositories that did not answer the agent last time.
+func goneRepos() []string {
+	b, _ := os.ReadFile(rooted(aptStamp))
+	return strings.Fields(string(b))
 }
 
 // updatePackages installs the chosen updates, or only looks for new ones.

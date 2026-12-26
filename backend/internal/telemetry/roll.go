@@ -100,7 +100,8 @@ func rollWindows(from time.Time, starts []time.Time, vs [][]byte) (*nodeproto.Xr
 	}
 	type conn struct{ n, s int }
 	r := newWinReader()
-	conns, rejects, dests := map[who]conn{}, map[who]conn{}, map[place]int{}
+	r.times = true
+	conns, rejects, dests := map[who]conn{}, map[who]conn{}, map[place]conn{}
 	out := &nodeproto.XrayWindow{From: from}
 	names, text := 0, 0
 	for i, v := range vs {
@@ -111,22 +112,26 @@ func rollWindows(from time.Time, starts []time.Time, vs [][]byte) (*nodeproto.Xr
 		w.addresses()
 		into := int(starts[i].Sub(from) / time.Second)
 		length := int(lengthOf(v) / time.Second)
+		last := func(s int) int {
+			if s <= 0 || s > length {
+				s = length // unknown: the end of the window
+			}
+			return into + s
+		}
 		add := func(m map[who]conn, l []winConn) {
 			for _, c := range l {
-				last := c.s
-				if last <= 0 || last > length {
-					last = length // unknown: the end of the window
-				}
 				k := who{c.user, c.ip}
 				a := m[k]
-				m[k] = conn{a.n + c.n, max(a.s, into+last)}
+				m[k] = conn{a.n + c.n, max(a.s, last(c.s))}
 			}
 		}
 		add(conns, w.conns)
 		add(rejects, w.rejects)
 		for _, g := range w.groups {
 			for _, d := range g.dests {
-				dests[place{who{g.user, g.ip}, d.host, d.out, d.port}] += int(d.n)
+				k := place{who{g.user, g.ip}, d.host, d.out, d.port}
+				a := dests[k]
+				dests[k] = conn{a.n + int(d.n), max(a.s, last(int(d.s)))}
 			}
 		}
 		for _, h := range r.hosts.list[names:] {
@@ -146,8 +151,8 @@ func rollWindows(from time.Time, starts []time.Time, vs [][]byte) (*nodeproto.Xr
 	}
 	out.Conns, out.Rejects = list(conns), list(rejects)
 	out.Dests = make([]nodeproto.XrayDest, 0, len(dests))
-	for k, n := range dests {
-		out.Dests = append(out.Dests, nodeproto.XrayDest{User: r.users.list[k.user], IP: r.ips.list[k.ip], Host: r.hosts.list[k.host], Port: int(k.port), Out: r.outs.list[k.out], N: min(n, maxTimes)})
+	for k, d := range dests {
+		out.Dests = append(out.Dests, nodeproto.XrayDest{User: r.users.list[k.user], IP: r.ips.list[k.ip], Host: r.hosts.list[k.host], Port: int(k.port), Out: r.outs.list[k.out], N: min(d.n, maxTimes), S: d.s})
 	}
 	return out, nil
 }
@@ -185,9 +190,10 @@ func (s *Store) Roll(ctx context.Context) (int, error) {
 		var v []byte
 		w, err := rollWindows(at.from, starts, vs)
 		if err == nil && w != nil {
-			v = packWindow(w)
-			v[0] = winHour
-			_, err = newWinReader().read(v)
+			v = packAs(winHourTimed, w)
+			check := newWinReader()
+			check.times = true
+			_, err = check.read(v)
 		}
 		if err != nil || w == nil {
 			if s.tooBig == nil {

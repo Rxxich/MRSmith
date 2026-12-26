@@ -11,6 +11,7 @@ import (
 	"mrsmith/internal/netproxy"
 	"mrsmith/internal/notify"
 	"mrsmith/internal/prefs"
+	"mrsmith/internal/telemetry"
 )
 
 // recordingWriter remembers how a public file was answered: the status,
@@ -68,6 +69,10 @@ func result(r *http.Request, w *recordingWriter) (downloads.Result, bool) {
 	return res, true
 }
 
+func (s *Server) visitor(r *http.Request) downloads.Visitor {
+	return downloads.Visitor{IP: s.clientIP(r), UserAgent: r.UserAgent(), Host: telemetry.HostOnly(r.Host)}
+}
+
 // failure is a request turned away before anything was sent.
 func failure(r *http.Request, outcome string) (downloads.Result, bool) {
 	return downloads.Result{Outcome: outcome}, r.Method == http.MethodGet
@@ -85,13 +90,13 @@ func (s *Server) handleDownloads(w http.ResponseWriter, r *http.Request) error {
 	}
 	s.dl.Flush()
 	q := r.URL.Query()
-	f := downloads.Filter{View: q.Get("view"), Query: q.Get("q"), Outcome: q.Get("outcome")}
+	f := downloads.Filter{View: q.Get("view"), Query: q.Get("q"), Outcome: q.Get("outcome"), Client: q.Get("client"), Sort: q.Get("sort")}
 	switch f.Outcome {
 	case "", downloads.OutcomeOK, downloads.OutcomeNotModified, "failed":
 	default:
 		return badRequest("неизвестный результат запроса")
 	}
-	if len(f.Query) > 200 {
+	if len(f.Query) > 200 || len(f.Client) > 200 {
 		return badRequest("слишком длинный запрос")
 	}
 	f.Offset, _ = strconv.Atoi(q.Get("offset"))

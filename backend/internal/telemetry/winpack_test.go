@@ -27,7 +27,7 @@ func randomWindow(r *rand.Rand, from time.Time) nodeproto.XrayWindow {
 		w.Conns = append(w.Conns, nodeproto.XrayConn{User: fmt.Sprint(i * 7), IP: ip(), N: 1 + r.Intn(1000), S: r.Intn(300)})
 	}
 	for i := range r.Intn(60) {
-		w.Dests = append(w.Dests, nodeproto.XrayDest{User: fmt.Sprint(i % 5 * 7), IP: ip(), Host: fmt.Sprintf("s%d.example.com", r.Intn(30)), Port: r.Intn(65536), Out: []string{"", "DIRECT", "BLOCK"}[r.Intn(3)], N: 1 + r.Intn(1e8)})
+		w.Dests = append(w.Dests, nodeproto.XrayDest{User: fmt.Sprint(i % 5 * 7), IP: ip(), Host: fmt.Sprintf("s%d.example.com", r.Intn(30)), Port: r.Intn(65536), Out: []string{"", "DIRECT", "BLOCK"}[r.Intn(3)], N: 1 + r.Intn(1e8), S: r.Intn(61) * lastStep})
 	}
 	for range r.Intn(3) {
 		w.Rejects = append(w.Rejects, nodeproto.XrayConn{IP: ip(), N: 1})
@@ -46,7 +46,7 @@ func plain(r *winReader, w *winData) (out nodeproto.XrayWindow) {
 	out.Conns, out.Rejects, out.Dropped = conns(w.conns), conns(w.rejects), w.dropped
 	for _, g := range w.groups {
 		for _, d := range g.dests {
-			out.Dests = append(out.Dests, nodeproto.XrayDest{User: r.users.list[g.user], IP: r.ips.list[g.ip], Host: r.hosts.list[d.host], Port: int(d.port), Out: r.outs.list[d.out], N: int(d.n)})
+			out.Dests = append(out.Dests, nodeproto.XrayDest{User: r.users.list[g.user], IP: r.ips.list[g.ip], Host: r.hosts.list[d.host], Port: int(d.port), Out: r.outs.list[d.out], N: int(d.n), S: int(d.s)})
 		}
 	}
 	sortDests(out.Dests)
@@ -60,6 +60,7 @@ func sortDests(l []nodeproto.XrayDest) {
 func TestPackWindow(t *testing.T) {
 	r := rand.New(rand.NewSource(1))
 	rd, old := newWinReader(), newWinReader() // one reader for all, as in a question
+	rd.times, old.times = true, true
 	for i := range 300 {
 		w := randomWindow(r, time.Unix(int64(i)*300, 0).UTC())
 		packed := packWindow(&w)
@@ -82,7 +83,9 @@ func TestPackWindow(t *testing.T) {
 		for range 20 {
 			bad := slices.Clone(packed[:1+r.Intn(len(packed))])
 			bad[r.Intn(len(bad))] ^= byte(1 + r.Intn(255))
-			_, _ = newWinReader().read(bad)
+			broken := newWinReader()
+			broken.times = i%2 == 0
+			_, _ = broken.read(bad)
 		}
 	}
 	f := winFields{b: []byte{200, 200, 200, 200, 7}}
@@ -94,6 +97,38 @@ func TestPackWindow(t *testing.T) {
 	w.Dests = append(w.Dests, nodeproto.XrayDest{Host: "x", N: 1})
 	if got, err := rd.read(packWindow(&w)); err != nil || len(got.groups) != 0 || len(got.conns) != len(w.Conns) {
 		t.Fatalf("without destinations: %+v %v", got, err)
+	}
+}
+
+// The time is kept in steps, and only who asks for it reads it.
+func TestPackedTimes(t *testing.T) {
+	for s := range 301 {
+		if got := lastSecond(winTimed, lastByte(winTimed, s)); (got == 0) != (s == 0) || s >= lastStep && max(int(got)-s, s-int(got)) > lastStep/2 || got > 300 {
+			t.Fatalf("second %d became %d", s, got)
+		}
+	}
+	for s := 1; s <= 3600; s++ {
+		if got := lastSecond(winHourTimed, lastByte(winHourTimed, s)); got < 1 || int(got) > s || s-int(got) >= 60 {
+			t.Fatalf("second %d of an hour became %d", s, got)
+		}
+	}
+	w := nodeproto.XrayWindow{Dests: []nodeproto.XrayDest{{User: "1", Host: "a.example", N: 2, S: 120}, {User: "1", Host: "b.example", N: 1}}}
+	for _, kind := range []byte{winPacked, winHour, winTimed, winHourTimed} {
+		r := newWinReader()
+		for _, times := range []bool{true, false, true} { // the rows are used again
+			r.times = times
+			got, err := r.read(packAs(kind, &w))
+			if err != nil || len(got.groups) != 1 || len(got.groups[0].dests) != 2 {
+				t.Fatalf("kind %d: %+v %v", kind, got, err)
+			}
+			want := int32(0)
+			if timed(kind) {
+				want = 120
+			}
+			if l := got.groups[0].dests; times && (l[0].s != want || l[1].s != 0) {
+				t.Fatalf("kind %d: %+v", kind, l)
+			}
+		}
 	}
 }
 

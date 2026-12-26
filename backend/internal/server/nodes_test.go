@@ -25,6 +25,7 @@ import (
 
 	"mrsmith/internal/certs"
 	"mrsmith/internal/nodeproto"
+	"mrsmith/internal/telemetry"
 )
 
 // agentDo calls the agent API the way the agent does: no cookie, no CSRF.
@@ -298,6 +299,48 @@ func TestXrayAndCrowdSecFromNode(t *testing.T) {
 	}
 	if r, _ := e.do("GET", "/api/xray?node=bad", nil, nil); r.StatusCode != 400 {
 		t.Fatalf("bad node = %d", r.StatusCode)
+	}
+}
+
+// The journal of visits and one of its lines in full.
+func TestXrayVisits(t *testing.T) {
+	e := newEnv(t, "/")
+	e.login("/")
+	de := e.enrollNode("de-1")
+	from := time.Now().UTC().Add(-10 * time.Minute).Truncate(5 * time.Minute)
+	e.agentDo(nodeproto.PathSync, de.Token, nodeproto.SyncRequest{Xray: []nodeproto.XrayWindow{{From: from,
+		Conns: []nodeproto.XrayConn{{User: "101", IP: "1.2.3.4", N: 3, S: 70}, {User: "102", IP: "4.3.2.1", N: 1, S: 9}},
+		Dests: []nodeproto.XrayDest{{User: "101", IP: "1.2.3.4", Host: "www.x.com", Port: 443, Out: "DIRECT", N: 3, S: 70}, {User: "102", IP: "4.3.2.1", Host: "149.154.167.41", N: 1, S: 9}}}}})
+	var rep struct {
+		Total int
+		Rows  []telemetry.Visit
+	}
+	get := func(query string) {
+		t.Helper()
+		r, b := e.do("GET", "/api/xray/visits?range=hour"+query, nil, nil)
+		rep.Rows = nil
+		if err := json.Unmarshal(b, &rep); err != nil || r.StatusCode != 200 {
+			t.Fatalf("%s: %d %s", query, r.StatusCode, b)
+		}
+	}
+	at := from.Add(70 * time.Second)
+	if get(""); rep.Total != 2 || rep.Rows[0].User != "101" || rep.Rows[0].Key != "x.com" || !rep.Rows[0].Last.Equal(at) || rep.Rows[0].Nodes[0] != de.NodeID {
+		t.Fatalf("%+v", rep)
+	}
+	if get("&user=102"); rep.Total != 1 || rep.Rows[0].Site || rep.Rows[0].IP != "4.3.2.1" {
+		t.Fatalf("of a client: %+v", rep)
+	}
+	if get("&q=WWW.x&size=1"); rep.Total != 1 || rep.Rows[0].User != "101" {
+		t.Fatalf("search: %+v", rep)
+	}
+	stamp := at.Format(time.RFC3339)
+	if r, b := e.do("GET", "/api/xray/visit?who=101&key=x.com&from="+stamp+"&to="+stamp, nil, nil); r.StatusCode != 200 || !strings.Contains(string(b), `"host":"www.x.com","port":443,"out":"DIRECT","ip":"1.2.3.4"`) {
+		t.Fatalf("in full: %d %s", r.StatusCode, b)
+	}
+	for _, q := range []string{"", "&from=x&to=y", "&from=" + stamp + "&to=2001-01-01T00:00:00Z"} {
+		if r, _ := e.do("GET", "/api/xray/visit?who=101&key=x.com"+q, nil, nil); r.StatusCode != 400 {
+			t.Fatalf("%q = %d", q, r.StatusCode)
+		}
 	}
 }
 
