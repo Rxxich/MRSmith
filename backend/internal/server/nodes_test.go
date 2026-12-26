@@ -70,6 +70,23 @@ func TestNodeAgentFlow(t *testing.T) {
 	if res.StatusCode != 200 || !strings.Contains(string(script), "PANEL='"+e.srv.URL+"'") {
 		t.Fatalf("install.sh: %d %.200s", res.StatusCode, script)
 	}
+	// a proxy may lose the port of the public address, another name stays
+	e.cfg.PublicURL = "https://panel.example.com:8443"
+	for host, want := range map[string]string{"panel.example.com": "https://panel.example.com:8443", "other.example.com": "https://other.example.com"} {
+		req, _ := http.NewRequest("GET", e.srv.URL+"/agent/install.sh", nil)
+		req.Host = host
+		req.Header.Set("X-Forwarded-Proto", "https")
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		script, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		if !strings.Contains(string(script), "PANEL='"+want+"'") {
+			t.Fatalf("install.sh for %s: %.200s", host, script)
+		}
+	}
+	e.cfg.PublicURL = ""
 
 	// builds: missing, then served with their checksum
 	if res, _ := http.Get(e.srv.URL + "/agent/bin/linux-amd64"); res.StatusCode != 404 {

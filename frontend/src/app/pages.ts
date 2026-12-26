@@ -14,10 +14,16 @@ function page(load: () => Promise<Page>): Page {
   let here: Page | undefined
   const get = () => load().then((p) => (here = p))
   loaders.push(get)
-  const later = lazy(() =>
-    get()
+  const later = lazy(() => {
+    // Firefox fails a file on its way when the page is left: a reload then
+    // would call back whoever is going to another one.
+    let leaving = false
+    const leave = () => (leaving = true)
+    window.addEventListener('beforeunload', leave)
+    return get()
       .then((p) => ({ default: p }))
-      .catch((e) => {
+      .catch(async (e) => {
+        if (leaving) await new Promise((r) => setTimeout(r, 15_000)) // still here: nobody left
         let last = 0
         try {
           last = Number(sessionStorage.getItem(RELOADED))
@@ -28,8 +34,9 @@ function page(load: () => Promise<Page>): Page {
         if (Date.now() - last < 60_000) throw e
         window.location.reload()
         return new Promise<never>(() => {})
-      }),
-  )
+      })
+      .finally(() => window.removeEventListener('beforeunload', leave))
+  })
   // One that is here already opens in the same frame, without «Загрузка…».
   return function Page() {
     const [part] = useState(() => here ?? later)

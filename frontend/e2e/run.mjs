@@ -166,6 +166,36 @@ async function run() {
     await page.until('its reason', `document.querySelector('.issue')?.innerText.length > 20`)
   })
 
+  await step('A late answer about one link of a mirror does not get into another', async () => {
+    const held = []
+    const more = async (n) => {
+      for (let i = 0; i < 100 && held.length < n; i++) await wait(50)
+      if (held.length < n) throw new Error(`The link was asked about ${held.length} times, not ${n}`)
+    }
+    const answer = async (n, name) => {
+      const body = JSON.stringify({ kind: 'file', name, id: name, files: [{ name: `${name}.exe`, size: 1000 }] })
+      await page.cmd('Fetch.fulfillRequest', { requestId: held[n], responseCode: 200, responseHeaders: [{ name: 'Content-Type', value: 'application/json' }], body: Buffer.from(body).toString('base64') })
+      await wait(300)
+    }
+    const found = `document.querySelector('dialog[open] .mirror-found')`
+    await page.go(`${base}/mirror`)
+    await page.cmd('Fetch.enable', { patterns: [{ urlPattern: '*/api/mirrors/inspect' }] })
+    page.onPaused((id) => held.push(id))
+    await page.click('main button', 'Добавить ссылку')
+    await page.type('Ссылка', 'https://example.com/first.exe')
+    await page.click('dialog[open] button', 'Проверить ссылку')
+    await more(1)
+    await page.type('Ссылка', 'https://example.com/second.exe')
+    await answer(0, 'first')
+    if (await page.get(`!!${found}`)) throw new Error('What was found behind the first link is shown for the second')
+    await page.click('dialog[open] button', 'Проверить ссылку')
+    await more(2)
+    await answer(1, 'second')
+    await page.until('what the second link leads to', `${found}?.innerText.includes('second.exe')`)
+    await page.cmd('Fetch.disable')
+    await page.click('dialog[open] button', 'Отмена')
+  })
+
   await step('A new server joins while the window is open', async () => {
     await side('Ноды')
     await page.click('button', 'Добавить ноду')
@@ -578,6 +608,16 @@ async function run() {
     await page.go(`${base}/infra/map`)
     await page.until('a map', `document.querySelector('.earth-globe.is-on') || (!document.querySelector('.earth') && document.querySelector('main canvas'))`, 20_000)
     if (await page.get(`!document.querySelector('.earth')`)) return
+    for (const w of [1024, 1180, 1366, 1440, 1600]) {
+      await page.size(w, 860)
+      await wait(300)
+      const over = await page.get(`(() => {
+        const all = [...document.querySelectorAll('.earth-top > *, .earth-right, .earth-says > *, .earth-now')].map((e) => [e.className, e.getBoundingClientRect()]).filter(([, r]) => r.width)
+        return all.flatMap(([a, p], i) => all.slice(i + 1).filter(([, q]) => p.left < q.right - 1 && q.left < p.right - 1 && p.top < q.bottom - 1 && q.top < p.bottom - 1).map(([b]) => a + ' and ' + b))
+      })()`)
+      if (over.length) throw new Error(`At ${w} px one lies over another: ${over}`)
+    }
+    await page.size(1366, 860)
     await page.click('button', 'Журнал')
     await page.until('the journal', `document.querySelector('.earth-journal.is-open')`)
     await page.click('button', 'Свернуть журнал')

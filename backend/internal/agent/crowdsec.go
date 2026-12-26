@@ -169,8 +169,10 @@ func (c *crowdsec) poll(ctx context.Context) {
 		c.status = nodeproto.CrowdSecStatus{Note: "LAPI не принял ключ из " + c.keyFile}
 		if c.manage {
 			_ = os.Remove(rooted(c.keyFile)) // the next round registers anew
-			c.key, c.started = "", false
 		}
+		// Without that right the admin puts another key into the file. A new
+		// key is a new reader: it asks for all the bans again.
+		c.key, c.started = "", false
 		return
 	}
 	if res.StatusCode != http.StatusOK {

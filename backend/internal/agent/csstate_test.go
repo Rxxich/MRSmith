@@ -133,3 +133,28 @@ func TestCrowdSecFacts(t *testing.T) {
 		t.Fatal("restarted again")
 	}
 }
+
+// Whose nginx it is does not matter: CrowdSec finds the one of the system by
+// itself, under a file name of its own.
+func TestNginxAcquired(t *testing.T) {
+	old := rootDir
+	rootDir = t.TempDir()
+	defer func() { rootDir = old }()
+	dir := filepath.Join(rootDir, "etc/crowdsec/acquis.d")
+	os.MkdirAll(dir, 0o755)
+	os.WriteFile(filepath.Join(dir, "setup.sshd.yaml"), []byte("# nginx is not here\njournalctl_filter:\n  - _SYSTEMD_UNIT=ssh.service\nlabels:\n  type: syslog\nsource: journalctl\n"), 0o644)
+	if nginxAcquired() {
+		t.Fatal("no nginx is read")
+	}
+	for name, body := range map[string]string{
+		"nginx-docker.yaml": "source: docker\ncontainer_name:\n  - remnanode-proxy\nlabels:\n  type: nginx\n",
+		"setup.nginx.yaml":  "filenames:\n  - /var/log/nginx/*.log\nlabels:\n  type: \"nginx\"\nsource: file\n",
+	} {
+		p := filepath.Join(dir, name)
+		os.WriteFile(p, []byte(body), 0o644)
+		if !nginxAcquired() {
+			t.Errorf("%s: not seen", name)
+		}
+		os.Remove(p)
+	}
+}

@@ -155,7 +155,13 @@ func TestNearFallsBack(t *testing.T) {
 
 	h := local.Config.Handler
 	local.Close()
-	if err := syncOnce(c); err != nil || !slices.Equal(p.took(), []string{"public sync"}) {
+	err := syncOnce(c)
+	if err != nil {
+		// It went into a connection that was just being closed and may have
+		// got there: that one is not sent twice, the next goes the other way.
+		err = syncOnce(c)
+	}
+	if err != nil || !slices.Equal(p.took(), []string{"public sync"}) {
 		t.Fatalf("no way back: %v", err)
 	}
 	n.step(ctx)

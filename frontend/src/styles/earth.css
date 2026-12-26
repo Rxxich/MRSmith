@@ -462,7 +462,7 @@
 .earth-says {
   position: absolute;
   left: var(--gap);
-  top: 66px;
+  top: var(--under);
   z-index: 3;
   display: grid;
   gap: 8px;
@@ -611,7 +611,7 @@
 
 .earth-notes {
   position: absolute;
-  top: 66px;
+  top: var(--under);
   right: var(--gap);
   z-index: 3;
   display: flex;
@@ -1117,16 +1117,19 @@ button.earth-row:focus-visible {
     padding-right: 150px;
   }
 
-  .earth-layers {
-    max-width: calc(100vw - var(--menu) - 2 * var(--gap));
-    margin-right: -150px;
-    overflow-x: auto;
-    scrollbar-width: none;
+  /* Ends the first line: the layers would fit into it under the buttons. */
+  .earth-top::after {
+    content: '';
+    flex: 0 0 100%;
+    order: 1;
   }
 
-  .earth-notes,
-  .earth-says {
-    top: 110px;
+  .earth-layers {
+    order: 2;
+    max-width: calc(100vw - var(--menu) - 2 * var(--gap));
+    margin: -8px -150px 0 0;
+    overflow-x: auto;
+    scrollbar-width: none;
   }
 }
 
@@ -1165,10 +1168,6 @@ button.earth-row:focus-visible {
 
   .earth-button .is-narrow-only {
     display: block;
-  }
-
-  .earth-says {
-    top: 104px;
   }
 
   .earth-notes {

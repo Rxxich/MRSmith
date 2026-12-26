@@ -1,4 +1,4 @@
-import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { type CSSProperties, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { IconAdjustmentsHorizontal, IconFlame, IconMaximize, IconMenu2, IconMinimize, IconX, IconZoomReset } from '@tabler/icons-react'
 import '../styles/earth.css'
@@ -299,7 +299,7 @@ export default function EarthMap(p: Props) {
     ) : null
 
   return (
-    <div ref={stage} className={`earth${open ? ' is-open' : ''}${settings ? ' is-set' : ''}${visual.economy ? ' is-plain' : ''}`}>
+    <div ref={stage} className={`earth${open ? ' is-open' : ''}${settings ? ' is-set' : ''}${visual.economy ? ' is-plain' : ''}`} style={{ '--under': `${inset.top + 6}px` } as CSSProperties}>
       <h1 className="sr-only">Карта</h1>
       <Earth
         ref={earth}

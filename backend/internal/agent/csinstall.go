@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -452,13 +453,30 @@ func crowdsecUnscope(ctx context.Context) {
 	_, _ = runCmd(ctx, time.Minute, "systemctl", "start", csBouncerUnit)
 }
 
-// sshAcquired: some other acquisition of CrowdSec reads the sshd logs.
-func sshAcquired() bool {
+// acquisFiles are the files that tell CrowdSec which logs to read.
+func acquisFiles() []string {
 	files := []string{rooted("/etc/crowdsec/acquis.yaml")}
 	if m, err := filepath.Glob(rooted("/etc/crowdsec/acquis.d/*.yaml")); err == nil {
 		files = append(files, m...)
 	}
-	for _, f := range files {
+	return files
+}
+
+var nginxLogRe = regexp.MustCompile(`(?m)^\s+type:\s*["']?nginx["']?\s*$`)
+
+// nginxAcquired: CrowdSec reads the logs of some nginx. The one of the node is
+// put there by the agent; an nginx of the system is found by CrowdSec itself
+// while it installs ("cscli setup").
+func nginxAcquired() bool {
+	return slices.ContainsFunc(acquisFiles(), func(f string) bool {
+		raw, err := os.ReadFile(f)
+		return err == nil && nginxLogRe.Match(raw)
+	})
+}
+
+// sshAcquired: some other acquisition of CrowdSec reads the sshd logs.
+func sshAcquired() bool {
+	for _, f := range acquisFiles() {
 		if filepath.Base(f) == filepath.Base(csAcqSSH) {
 			continue
 		}

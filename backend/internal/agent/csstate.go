@@ -56,7 +56,7 @@ func (c *crowdsec) facts(ctx context.Context) {
 		}
 		return
 	}
-	st := nodeproto.CrowdSecStatus{Installed: true, Scope: csScope(), Nginx: exists(rooted(csNginxAcquis))}
+	st := nodeproto.CrowdSecStatus{Installed: true, Scope: csScope(), Nginx: nginxAcquired()}
 	if out, err := runCmd(ctx, 15*time.Second, "cscli", "version"); err == nil {
 		st.Version = csVersion(out)
 	}

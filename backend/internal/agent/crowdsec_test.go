@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"mrsmith/internal/nodeproto"
 )
 
 func TestCrowdSecStream(t *testing.T) {
@@ -65,5 +67,14 @@ func TestCrowdSecStream(t *testing.T) {
 	bad.poll(context.Background())
 	if bad.status.Ready || bad.status.Note == "" {
 		t.Fatalf("wrong key: %+v", bad.status)
+	}
+	// Another key was put into the file by hand: it is read, and all the bans
+	// are asked for again.
+	bad.started, bad.active = true, map[int64]nodeproto.Decision{99: {ID: 99, Value: "9.9.9.9", Until: time.Now().Add(time.Hour)}}
+	bad.key = "revoked"
+	bad.poll(context.Background())
+	bad.poll(context.Background())
+	if l, _, _ := bad.report(); !bad.status.Ready || len(l) != 2 || l[0].Value != "6.6.6.6" {
+		t.Fatalf("after a new key: %+v %+v", bad.status, l)
 	}
 }

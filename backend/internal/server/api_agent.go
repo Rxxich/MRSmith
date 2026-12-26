@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -193,6 +194,11 @@ func (s *Server) serveInstallScript(w http.ResponseWriter, r *http.Request) erro
 	base, ok := s.requestBase(r)
 	if !ok {
 		return apperr.Bad("неверный заголовок Host")
+	}
+	// A proxy that passes the name without its port (nginx: Host $host) would
+	// send the node to another site of that server.
+	if u, err := url.Parse(s.cfg.PublicURL); err == nil && u.Port() != "" && strings.EqualFold(u.Hostname(), r.Host) {
+		base = s.cfg.PublicURL
 	}
 	w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")
 	_, _ = io.WriteString(w, strings.ReplaceAll(installScript, "__PANEL__", base))

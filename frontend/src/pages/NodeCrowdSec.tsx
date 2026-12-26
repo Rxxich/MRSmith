@@ -77,7 +77,7 @@ function Facts({ cs, tone, text }: { cs: CrowdSecStatus; tone: string; text: str
           {cs.scope === 'ssh' && tone === 'ok' && <span className="muted">, HTTP-флуд и ручные баны на всех портах</span>}
         </dd>
         <dt>Читает логи</dt>
-        <dd>{cs.nginx ? 'sshd и nginx ноды' : 'sshd'}</dd>
+        <dd>{cs.nginx ? 'sshd и nginx' : 'sshd'}</dd>
         <dt>Список сообщества</dt>
         <dd>{cs.community ? count(cs.community, ADDRS) : <span className="muted">ещё не пришёл: обычно до двух часов после установки</span>}</dd>
         <dt>Списки консоли</dt>
