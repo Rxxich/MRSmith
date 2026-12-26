@@ -450,6 +450,7 @@ function NodeRow({ n, on, issues = [], sum, over, onOpen }: { n: NodeView; on: b
           <small className="truncate line">
             <span className="mono">{n.ip}</span>
           </small>
+          {n.info.local && <small className="truncate line">сервер панели</small>}
         </span>
       </span>
       <span className="srv-state" role="cell">

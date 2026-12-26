@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -15,6 +16,7 @@ import (
 
 	"mrsmith/internal/apperr"
 	"mrsmith/internal/nodeproto"
+	"mrsmith/internal/nodes"
 	"mrsmith/internal/telemetry"
 )
 
@@ -109,6 +111,10 @@ func (s *Server) serveAgent(w http.ResponseWriter, r *http.Request) {
 		err = s.agentLive(w, r)
 	case p == nodeproto.PathAnswer && r.Method == http.MethodPost:
 		err = s.agentAnswer(w, r)
+	case p == nodeproto.PathNear && r.Method == http.MethodPost:
+		err = s.agentNear(w, r)
+	case p == nodeproto.PathAddress && r.Method == http.MethodPost:
+		err = s.agentAddress(w, r)
 	default:
 		http.NotFound(w, r)
 		return
@@ -212,6 +218,41 @@ func (s *Server) agentEnroll(w http.ResponseWriter, r *http.Request) error {
 	}
 	s.agents.Success(ip)
 	writeJSON(w, http.StatusOK, res)
+	return nil
+}
+
+// agentNear proves to an agent on this server that it has found its panel. A
+// request from outside or through a proxy gets no answer.
+func (s *Server) agentNear(w http.ResponseWriter, r *http.Request) error {
+	for _, h := range []string{"X-Forwarded-For", "X-Real-Ip", "Forwarded"} {
+		if r.Header.Get(h) != "" {
+			return nodes.ErrNotFound
+		}
+	}
+	if a, err := netip.ParseAddr(s.clientIP(r)); err != nil || isPublic(a) {
+		return nodes.ErrNotFound
+	}
+	var in nodeproto.NearRequest
+	if err := decodeJSON(w, r, &in, 4<<10); err != nil {
+		return err
+	}
+	proof, err := s.nodes.Near(in.Node, in.Nonce)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, nodeproto.NearResponse{Proof: proof})
+	return nil
+}
+
+// agentAddress notes where the agent comes from: one that reports directly
+// calls it through the public address.
+func (s *Server) agentAddress(w http.ResponseWriter, r *http.Request) error {
+	id, err := s.agentNode(r)
+	if err != nil {
+		return err
+	}
+	s.nodes.SeenFrom(id, s.clientIP(r))
+	writeJSON(w, http.StatusOK, struct{}{})
 	return nil
 }
 

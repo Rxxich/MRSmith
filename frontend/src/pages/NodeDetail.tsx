@@ -463,6 +463,12 @@ function InfoBar({ node: n, outdated, onAgent }: { node: NodeView; outdated: boo
     text: <span className="mono">{addr || '—'}</span>,
     title: n.ip && addr && n.ip !== addr ? `адрес; агент подключается с ${n.ip}` : 'адрес',
   })
+  if (n.info.local)
+    items.push({
+      icon: <IconServer2 size={15} />,
+      text: 'сервер панели',
+      title: n.direct ? `панель стоит здесь же, агент подключён к ней напрямую: ${n.info.local}` : 'панель стоит здесь же, но напрямую не отвечает: агент подключён через её адрес',
+    })
   if (n.domain) items.push({ icon: <IconLink size={15} />, text: <span className="mono">{n.domain}</span>, title: `домен ноды → ${n.domainIp}` })
   if (n.info.os) items.push({ icon: <IconDeviceDesktop size={15} />, text: n.info.os, title: `ядро ${n.info.kernel || '—'}, ${n.info.arch}` })
   if (n.info.bootTime) items.push({ icon: <IconClockUp size={15} />, text: fmtSince(n.info.bootTime), title: 'без перезагрузки' })

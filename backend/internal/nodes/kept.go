@@ -146,7 +146,7 @@ func (s *Service) putBack(n Node, heard bool) error {
 	if err := s.db.Delete(store.NodesKept, n.ID); err != nil {
 		return err
 	}
-	l := &live{lastSeen: n.LastSeen, ip: n.LastIP, saved: n.LastSeen, heard: heard}
+	l := &live{lastSeen: n.LastSeen, ip: n.LastIP, saved: n.LastSeen, heard: heard, near: n.Info.Local != ""}
 	s.resumeAttack(n.ID, l)
 	now := s.now()
 	s.mu.Lock()

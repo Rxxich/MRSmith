@@ -32,6 +32,7 @@ const (
 type Agent struct {
 	cfg    *Config
 	client *Client
+	nearby *nearby
 	col    *Collector
 	log    *slog.Logger
 	now    func() time.Time
@@ -90,6 +91,7 @@ func New(cfg *Config, log *slog.Logger) *Agent {
 	a.jobs.run = a.runJob
 	a.watch = &nodeWatch{}
 	a.out = newOutbound(cfg.Panel, a.now)
+	a.nearby = newNearby(a.client, cfg, a.now, log)
 	a.protect = newProtector(a)
 	a.runCtx = context.Background()
 	return a
@@ -145,7 +147,7 @@ func (a *Agent) gather(ctx context.Context) (req nodeproto.SyncRequest, pkgsGen 
 	info := a.col.Info()
 	info.Targets = a.targetInfo()
 	info.Xray = a.xrayStatus()
-	info.Addrs = PublicAddrs()
+	info.Addrs, info.Local = PublicAddrs(), a.nearby.place()
 	csCtx, csCancel := context.WithTimeout(ctx, crowdSecTime)
 	a.cs.poll(csCtx)
 	a.cs.pollAlerts(csCtx)
@@ -275,6 +277,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	probeLeftovers()
 	go a.xray.run(ctx)
 	go a.sampleLoop(ctx)
+	go a.nearby.run(ctx)
 	go a.waitLoop(ctx)
 	go a.out.run(ctx)
 	go a.keepLoop(ctx)

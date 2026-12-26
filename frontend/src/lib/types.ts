@@ -686,6 +686,8 @@ export interface NodeInfo {
   guard?: GuardStatus
   /** Public addresses on the node's interfaces. */
   addrs?: string[]
+  /** Where the agent found the panel on its own server. */
+  local?: string
   remnanode?: RemnanodeStatus
   /** How the server is tuned: optimization, sshd, updates. */
   system?: SystemStatus
@@ -1135,6 +1137,8 @@ export interface NodeView {
   lastSeen?: string
   ip?: string
   online: boolean
+  /** The agent is on the panel's server and reports from inside it. */
+  direct?: boolean
   /** The panel has just started and waits for this node. */
   waiting?: boolean
   info: NodeInfo

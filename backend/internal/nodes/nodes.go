@@ -4,9 +4,7 @@ package nodes
 
 import (
 	"cmp"
-	"crypto/sha256"
 	"crypto/subtle"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -83,6 +81,9 @@ type View struct {
 	LastSeen  time.Time `json:"lastSeen,omitzero"`
 	IP        string    `json:"ip,omitempty"`
 	Online    bool      `json:"online"`
+	// Direct: the agent is on the panel's server (Info.Local) and its reports
+	// come from inside it.
+	Direct bool `json:"direct,omitempty"`
 	// Waiting: the panel has just started and this node, there before that,
 	// has not come yet. It is neither online nor lost.
 	Waiting  bool               `json:"waiting,omitempty"`
@@ -118,6 +119,8 @@ type live struct {
 	lastSeen  time.Time
 	heard     bool // a sync came since the panel started
 	ip        string
+	direct    bool      // the last report came past the reverse proxy
+	near      bool      // the agent is on the panel's server: it came so before
 	saved     time.Time // LastSeen written to disk
 	recent    []nodeproto.Metrics
 	tiers     [len(tiers)]series
@@ -189,7 +192,7 @@ func (s *Service) Reload() error {
 		if s.live[n.ID] != nil {
 			continue
 		}
-		l := &live{lastSeen: n.LastSeen, ip: n.LastIP, saved: n.LastSeen}
+		l := &live{lastSeen: n.LastSeen, ip: n.LastIP, saved: n.LastSeen, near: n.Info.Local != ""}
 		s.resumeAttack(n.ID, l)
 		if crowdsecDown(n.Info.CrowdSec) {
 			l.csDown = n.LastSeen
@@ -205,10 +208,7 @@ func (s *Service) Reload() error {
 	return nil
 }
 
-func hashSecret(v string) string {
-	h := sha256.Sum256([]byte(v))
-	return hex.EncodeToString(h[:])
-}
+func hashSecret(v string) string { return nodeproto.SecretHash(v) }
 
 // ---- enrollment --------------------------------------------------------------
 
@@ -284,6 +284,7 @@ func (s *Service) Enroll(code string, info nodeproto.Info, ip string) (*nodeprot
 		return nil, ErrBadCode
 	}
 	info = cleanInfo(info)
+	info.Local = ""
 	token := tokenPrefix + store.RandomHex(32)
 	if old, gone, err := s.place(c, info, ip); err != nil {
 		return nil, err
@@ -360,6 +361,9 @@ func cleanInfo(in nodeproto.Info) nodeproto.Info {
 	in.Kernel = clip(in.Kernel, 100)
 	in.Arch = clip(in.Arch, 20)
 	in.Agent = clip(in.Agent, 30)
+	if a, err := netip.ParseAddrPort(in.Local); err != nil || !a.Addr().IsLoopback() && !a.Addr().IsPrivate() {
+		in.Local = ""
+	}
 	if in.Mode != nodeproto.ModeManage {
 		in.Mode = nodeproto.ModeObserve
 	}
@@ -598,6 +602,17 @@ func (s *Service) Sync(id string, req nodeproto.SyncRequest, ip string) (*nodepr
 		s.mu.Unlock()
 		return nil, ErrBadToken
 	}
+	if _, public := publicIP(ip); info.Local != "" && !public {
+		l.direct, l.near = true, true
+		ip = outside(l.ip, info.Addrs)
+	} else {
+		// While the direct way is broken it stays the panel's server; a node
+		// that never came so cannot call itself that.
+		l.direct, l.near = false, l.near && info.Local != ""
+		if !l.near {
+			info.Local = ""
+		}
+	}
 	l.lastSeen, l.heard, l.ip = now, true, ip
 	l.crowdsec(info.CrowdSec, csBusy, now)
 	var pts []point
@@ -795,7 +810,7 @@ func (s *Service) view(n Node) View {
 	settling, before := s.settlingIn(now), s.before
 	if l := s.live[n.ID]; l != nil {
 		heard = l.heard
-		v.LastSeen, v.IP = l.lastSeen.UTC(), l.ip
+		v.LastSeen, v.IP, v.Direct = l.lastSeen.UTC(), l.ip, l.direct
 		if len(l.recent) > 0 {
 			m := l.recent[len(l.recent)-1]
 			v.Latest = &m

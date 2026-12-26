@@ -40,6 +40,8 @@ type Info struct {
 	// Addrs are the public addresses on the node's interfaces: they place
 	// the node on the map when it reaches the panel through a tunnel or NAT.
 	Addrs []string `json:"addrs,omitempty"`
+	// Local is where the agent found the panel on its own server, see near.go.
+	Local string `json:"local,omitempty"`
 	// Targets are the places this node can put certificates into.
 	Targets  []Target        `json:"targets,omitempty"`
 	Xray     *XrayStatus     `json:"xray,omitempty"`

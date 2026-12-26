@@ -687,7 +687,7 @@ function NetSheet({ c }: { c: Ctx }) {
           ['Исходящий сейчас', cur ? fmtBits(cur.txBps) : '—'],
           ['Пакеты сейчас', cur ? `↓ ${fmtCompact(cur.rxPps)}  ↑ ${fmtCompact(cur.txPps)} в с` : '—'],
           ['Публичные адреса', node.info.addrs?.length ? node.info.addrs.join(', ') : '—'],
-          ['Агент подключается с', node.ip || '—'],
+          node.direct ? ['Агент подключён', 'напрямую, внутри сервера'] : ['Агент подключается с', node.ip || '—'],
         ]}
       />
       <LineChart

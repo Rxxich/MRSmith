@@ -334,6 +334,23 @@ async function run() {
     }
   })
 
+  await step("The panel's own server is marked and keeps its outside address", async () => {
+    const own = await addNode({ hostname: 'Панельный', cpus: 12, addrs: ['203.0.113.90'], local: '127.0.0.1:8090', packages: { at: new Date().toISOString(), lists: new Date().toISOString(), total: 1, every: 6 } })
+    await page.text('подключилась', 15_000)
+    await page.click('dialog[open] button', 'Готово')
+    const items = [{ name: 'docker-ce', from: '5:29.1.0', to: '5:29.1.3', effect: 'node', source: 'Docker CE' }]
+    await own.sync({ packages: { items } })
+    await page.until('the mark', `[...document.querySelectorAll('.srv-item')].some((x) => x.innerText.includes('Панельный') && x.innerText.includes('203.0.113.90') && x.innerText.includes('сервер панели'))`)
+    await page.go(`${base}/infra/nodes/${own.id}?tab=updates`)
+    await page.until('the mark on its page', `document.querySelector('.drawer .node-info')?.innerText.includes('сервер панели')`)
+    await page.text('docker-ce')
+    await page.click('.drawer button', 'Обновить')
+    await page.text('На этом сервере стоит сама панель')
+    await page.click('dialog[open] button', 'Отмена')
+    own.stop()
+    await send('DELETE', `nodes/${own.id}`)
+  })
+
   await step('Xray errors are cleared, the order of the lists stays after a reload', async () => {
     const at = new Date(Math.floor(Date.now() / 300_000) * 300_000 - 300_000).toISOString()
     await node.sync({

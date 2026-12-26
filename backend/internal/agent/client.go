@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"mrsmith/internal/nodeproto"
@@ -20,6 +21,10 @@ type Client struct {
 	Panel string
 	Token string
 	http  *http.Client
+	// near is the panel's address on this server while it answers there: the
+	// requests go to it past the reverse proxy, see near.go.
+	near   atomic.Pointer[string]
+	direct *http.Client
 }
 
 func NewClient(panel, token string) *Client {
@@ -33,12 +38,52 @@ func NewClient(panel, token string) *Client {
 		MaxIdleConns:          4,
 		MaxIdleConnsPerHost:   4,
 	}
-	return &Client{Panel: panel, Token: token, http: &http.Client{
-		Transport: tr, Timeout: 2 * time.Minute,
-		// A redirect could take the token and the certificates to another
-		// server: the panel's address is the one in the agent's settings.
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}}
+	// A redirect could take the token and the certificates to another
+	// server: the panel's address is the one in the agent's settings.
+	stay := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &Client{
+		Panel: panel, Token: token,
+		http:   &http.Client{Transport: tr, Timeout: 2 * time.Minute, CheckRedirect: stay},
+		direct: &http.Client{Transport: nearTransport(), Timeout: 2 * time.Minute, CheckRedirect: stay},
+	}
+}
+
+// do sends a request to the panel: directly when it is on this server, else,
+// and when it is not there any more, to its public address.
+func (c *Client) do(ctx context.Context, method, path string, body []byte) (*http.Response, error) {
+	if near := c.near.Load(); near != nil {
+		res, err := c.send(ctx, c.direct, "http://"+*near, c.Token, method, path, body)
+		if err == nil || ctx.Err() != nil {
+			return res, err
+		}
+		c.near.CompareAndSwap(near, nil)
+		// What broke off halfway may have got there: the caller knows how to
+		// go on. What never left is sent the other way at once.
+		var op *net.OpError
+		if !errors.As(err, &op) || op.Op != "dial" {
+			return nil, err
+		}
+	}
+	return c.send(ctx, c.http, c.Panel, c.Token, method, path, body)
+}
+
+func (c *Client) send(ctx context.Context, by *http.Client, base, token, method, path string, body []byte) (*http.Response, error) {
+	var in io.Reader
+	if body != nil {
+		in = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, base+path, in)
+	if err != nil {
+		return nil, err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	req.Header.Set("User-Agent", "mrsmith-agent/"+version.Version)
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	return by.Do(req)
 }
 
 // StatusError is an answer of the panel other than 2xx.
@@ -72,16 +117,7 @@ func (c *Client) postUpTo(ctx context.Context, path string, limit int64, in, out
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.Panel+path, bytes.NewReader(body))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", "mrsmith-agent/"+version.Version)
-	if c.Token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.Token)
-	}
-	res, err := c.http.Do(req)
+	res, err := c.do(ctx, http.MethodPost, path, body)
 	if err != nil {
 		return err
 	}
@@ -108,15 +144,7 @@ func (c *Client) postUpTo(ctx context.Context, path string, limit int64, in, out
 
 // get fetches a file of the panel, at most limit bytes.
 func (c *Client) get(ctx context.Context, path string, limit int64) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.Panel+path, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("User-Agent", "mrsmith-agent/"+version.Version)
-	if c.Token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.Token)
-	}
-	res, err := c.http.Do(req)
+	res, err := c.do(ctx, http.MethodGet, path, nil)
 	if err != nil {
 		return nil, err
 	}
