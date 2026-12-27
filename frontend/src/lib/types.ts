@@ -670,9 +670,23 @@ export interface TorrentReport {
   unknown: number
   /** Bytes that look like updates of games. */
   game: number
-  clients: { user: string; ips: string[] | null; nodes: string[] | null; udp: number; tcp: number; conns: number; maybe: number; first: string; last: string; times: number; peers: number; game: number; gamePort?: number }[]
+  /** Bytes of encrypted torrents, told by how the client behaves. */
+  guess: number
+  /** The rest of the traffic: not proved but likely, sites, other TCP, all else, and what agents before 1.2.3 did not tell apart. */
+  maybe: number
+  web: number
+  rest: number
+  other: number
+  blind: number
+  /** How many peers clients were cut off from. */
+  cut: number
+  /** Places where a client without a torrent was cut off too. */
+  otherCut: number
+  /** Blocking was on for some of the time. */
+  blocked: boolean
+  clients: { user: string; ips: string[] | null; nodes: string[] | null; udp: number; tcp: number; conns: number; guess: number; maybe: number; maybeTcp: number; cut: number; first: string; last: string; times: number; peers: number; game: number; gamePort?: number }[]
   /** Peers that clients without a torrent went to as well. */
-  others: { host: string; port: number; conns: number; users: string[] | null; last: string; asn?: number; org?: string; country?: string; countryName?: string; city?: string }[]
+  others: { host: string; port: number; conns: number; cut: boolean; users: string[] | null; last: string; asn?: number; org?: string; country?: string; countryName?: string; city?: string }[]
   clientsTotal: number
   othersTotal: number
   otherConns: number
@@ -681,6 +695,8 @@ export interface TorrentReport {
   timeline: { at: string; udp: number; tcp: number }[]
   xrayBlocked: number
   keepDays: number
+  /** Ports of peers that blocking leaves alone. */
+  ports: number[]
 }
 
 // ---- nodes ------------------------------------------------------------------
@@ -707,8 +723,8 @@ export interface NodeInfo {
   crowdsec?: CrowdSecStatus
   /** The nftables guard of remnanode-tools, when the agent found it. */
   guard?: GuardStatus
-  /** The torrent watch; agents before 1.2.2 say nothing of it. */
-  torrent?: { mode?: string; noTcp?: boolean; error?: string }
+  /** The torrent watch; agents before 1.2.2 say nothing of it, before 1.2.3 they cannot block. */
+  torrent?: { mode?: string; block?: boolean; noTcp?: boolean; error?: string }
   /** Public addresses on the node's interfaces. */
   addrs?: string[]
   /** Where the agent found the panel on its own server. */
@@ -1186,7 +1202,7 @@ export interface NodeView {
   /** The attack going on now. */
   attack?: NodeAttack
   protect?: boolean
-  /** 'watch': the node counts torrents. */
+  /** 'watch': the node counts torrents, 'block': it also cuts them off. */
   torrent?: string
   /** A name the panel pointed at the node (A record), and the address. */
   domain?: string

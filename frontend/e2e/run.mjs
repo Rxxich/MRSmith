@@ -450,34 +450,57 @@ async function run() {
     if (own.includes('202')) throw new Error(`Others are there too: ${own}`)
   })
 
-  await step('Torrents are watched on a server and told of, the report names nobody', async () => {
+  await step('Torrents are counted and cut off on a server and told of, the report names nobody', async () => {
     await page.go(`${base}/infra/nodes`)
     const own = await addNode({ hostname: 'Раздающий', torrent: { mode: 'watch' }, xray: { accessLog: '/var/log/remnanode/access.log' } })
     await page.text('подключилась', 15_000)
     await page.click('dialog[open] button', 'Готово')
     await page.go(`${base}/infra/torrents`)
-    const box = `[...document.querySelectorAll('.tor-nodes .switch')].find((x) => x.innerText.includes('Раздающий'))`
-    await page.until('the switch', `${box}?.innerText.includes('выключается')`)
-    await page.get(`${box}.querySelector('input').click()`)
-    await page.until('the watch', `${box}?.innerText.includes('считает') && ${box}.querySelector('input').checked`)
+    const box = `[...document.querySelectorAll('.tor-node')].find((x) => x.innerText.includes('Раздающий'))`
+    const press = (label) => page.get(`[...${box}.querySelectorAll('button')].find((x) => x.innerText === '${label}').click()`)
+    const says = (what, text, mode) => page.until(what, `${box}?.querySelector('small').innerText.startsWith('${text}') && ${box}.querySelector('[aria-pressed="true"]').innerText === '${mode}'`, 15_000)
+    await says('the switch', 'выключается', 'Выкл')
+    await press('Считать')
+    await says('the watch', 'считает', 'Считать')
+    await press('Блокировать')
+    await page.click('dialog[open] button', 'Отмена')
+    await says('the watch after «Отмена»', 'считает', 'Считать')
+    await press('Блокировать')
+    await page.click('dialog[open] button', 'Блокировать')
+    await says('an agent that cannot block', 'пока только считает', 'Блокировать')
+    own.info.torrent = { mode: 'block', block: true }
+    await says('the blocking', 'блокирует', 'Блокировать')
+    await page.type('Порты участников, которые не блокировать', '27032, 80')
+    await page.click('.tor-ports button', 'Сохранить')
+    await page.text('не порт: 80')
+    await page.type('Порты участников, которые не блокировать', '27032 6112')
+    await page.click('.tor-ports button', 'Сохранить')
+    await page.until('the ports', `document.querySelector('.tor-ports input').value === '6112, 27032'`)
+    const told = await own.sync()
+    if (JSON.stringify(told.torrent) !== '{"mode":"block","ports":[6112,27032]}') throw new Error(`The node is told ${JSON.stringify(told.torrent)}`)
     const from = new Date(Math.floor(Date.now() / 300_000) * 300_000 - 300_000).toISOString()
     await own.sync({
       torrent: [{
-        from, secs: 300, all: 4e9, udp: 9e8, tcp: 1e8,
-        users: [{ u: 'качает', ip: '198.51.100.9', ports: 1, conns: 2, udp: 8e8, tcp: 1e8, maybe: 4, peers: 10, swarm: [{ p: 27032, n: 8 }] }, { ports: 1, udp: 1e8 }],
-        others: [{ u: 'играет', ip: '198.51.100.10', h: '203.0.113.5', p: 5222, n: 3 }],
+        from, secs: 300, all: 4e9, udp: 9e8, tcp: 1e8, web: 2e9, rest: 6e8, block: true, cut: 37,
+        users: [{ u: 'качает', ip: '198.51.100.9', ports: 1, conns: 2, udp: 8e8, tcp: 1e8, guess: 6e7, maybe: 4, maybeTcp: 5e8, cut: 36, peers: 10, swarm: [{ p: 27032, n: 8 }] }, { ports: 1, udp: 1e8 }],
+        others: [{ u: 'играет', ip: '198.51.100.10', h: '203.0.113.5', p: 5222, n: 3, cut: true }],
       }],
     })
     await page.go(`${base}/infra/torrents?range=hour`)
     await page.until('the client', `[...document.querySelectorAll('.dest-row')].some((x) => x.innerText.includes('качает') && x.innerText.includes('858 МБ') && x.innerText.includes('до 10 собеседников') && x.innerText.includes('похоже на обновление игры'))`)
-    await page.until('whom blocking would hit', `[...document.querySelectorAll('.rej-tr')].some((x) => x.innerText.includes('203.0.113.5:5222') && x.innerText.includes('играет'))`)
+    await page.until('whom blocking would hit', `[...document.querySelectorAll('.rej-tr')].some((x) => x.innerText.includes('203.0.113.5:5222') && x.innerText.includes('играет') && x.innerText.includes('оборвало'))`)
     await page.text('25% трафика')
+    await page.text('37 участников раздач оборвано')
+    await page.text('оборвано 36 участников')
+    await page.text('ещё под вопросом: 477 МБ')
+    await page.text('из них по поведению: 57 МБ')
+    await page.text('торренты 954 МБ, под вопросом 477 МБ, сайты 1,9 ГБ, другой TCP 95 МБ, прочее 381 МБ.')
     const text = await page.get(`fetch('api/torrents/report?range=hour', { headers: { 'X-Requested-With': 'MRSmith' } }).then((r) => r.text())`)
-    if (!text.includes('клиент 1: 800.0 МБ / 100.0 МБ')) throw new Error(`Not in the report: ${text}`)
+    if (!text.includes('клиент 1: 762.9 МБ / 95.4 МБ / 57.2 МБ')) throw new Error(`Not in the report: ${text}`)
     for (const name of ['качает', 'играет', '198.51.100', '203.0.113', 'Раздающий']) if (text.includes(name)) throw new Error(`The report tells ${name}`)
     own.stop()
     await send('DELETE', `nodes/${own.id}`)
-  })
+  }, /HTTP 400 .*\/torrents\/ports/)
 
   await step('«Россия» passes over a server ticked in its settings', async () => {
     const from = Math.floor(Date.now() / 300_000) * 300_000 - 900_000

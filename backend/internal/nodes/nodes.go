@@ -60,8 +60,8 @@ type Node struct {
 	Info      nodeproto.Info `json:"info"`
 	// Protect: the panel's protection profile goes to this node.
 	Protect bool `json:"protect,omitempty"`
-	// Torrent is what the node does about torrents: nodeproto.TorrentWatch or
-	// nothing.
+	// Torrent is what the node does about torrents: nodeproto.TorrentWatch,
+	// nodeproto.TorrentBlock or nothing.
 	Torrent string `json:"torrent,omitempty"`
 	// Domain points at the node: an A record the panel made through the DNS
 	// access DomainAccount, to DomainIP.
@@ -1152,7 +1152,7 @@ func (s *Service) SetTorrent(id, mode string) (*View, error) {
 	if !store.IsID(id) {
 		return nil, ErrNotFound
 	}
-	if mode != "" && mode != nodeproto.TorrentWatch {
+	if mode != "" && mode != nodeproto.TorrentWatch && mode != nodeproto.TorrentBlock {
 		return nil, apperr.Bad("неизвестный режим")
 	}
 	n, err := store.Modify(s.db, store.Nodes, id, func(n *Node) error {

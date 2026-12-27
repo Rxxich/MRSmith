@@ -328,6 +328,8 @@ type xrayLogs struct {
 	now          func() time.Time
 	// visit hears of every line understood (nil: nobody listens).
 	visit func(l xrayLine, at time.Time)
+	// pace says how long to wait before the next look (nil: xrayPoll).
+	pace func() time.Duration
 
 	mu      sync.Mutex
 	cur     *xrayWindowAcc
@@ -480,9 +482,11 @@ func (x *xrayLogs) putBack(w []nodeproto.XrayWindow, e []nodeproto.LogLine) {
 
 // run follows the logs until ctx ends. The files may appear later.
 func (x *xrayLogs) run(ctx context.Context) {
-	t := time.NewTicker(xrayPoll)
-	defer t.Stop()
 	for {
+		wait := xrayPoll
+		if x.pace != nil {
+			wait = x.pace()
+		}
 		x.access.poll(x.line)
 		if x.errs != nil {
 			x.errs.poll(x.errorLine)
@@ -494,7 +498,7 @@ func (x *xrayLogs) run(ctx context.Context) {
 				x.errs.close()
 			}
 			return
-		case <-t.C:
+		case <-time.After(wait):
 		}
 	}
 }

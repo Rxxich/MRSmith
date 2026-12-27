@@ -59,7 +59,8 @@ func cleanTorrent(w nodeproto.TorrentWindow) nodeproto.TorrentWindow {
 	bytes := func(n uint64) uint64 { return min(n, maxTorrentBytes) }
 	times := func(n int) int { return min(max(n, 0), maxTimes) }
 	w.From, w.Secs = w.From.UTC().Truncate(windowLen), min(max(w.Secs, 0), int(windowLen/time.Second))
-	w.All, w.UDP, w.TCP = bytes(w.All), bytes(w.UDP), bytes(w.TCP)
+	w.All, w.UDP, w.TCP, w.Web, w.Rest = bytes(w.All), bytes(w.UDP), bytes(w.TCP), bytes(w.Web), bytes(w.Rest)
+	w.Cut = times(w.Cut)
 	users := make([]nodeproto.TorrentUser, 0, min(len(w.Users), nodeproto.MaxTorrentUsers))
 	for _, u := range w.Users {
 		if u.IP != "" {
@@ -73,7 +74,8 @@ func cleanTorrent(w nodeproto.TorrentWindow) nodeproto.TorrentWindow {
 			break
 		}
 		u.User, u.Ports, u.Conns, u.Maybe = clip(u.User, 100), times(u.Ports), times(u.Conns), times(u.Maybe)
-		u.UDP, u.TCP, u.Peers = bytes(u.UDP), bytes(u.TCP), times(u.Peers)
+		u.UDP, u.TCP, u.MaybeTCP, u.Peers = bytes(u.UDP), bytes(u.TCP), bytes(u.MaybeTCP), times(u.Peers)
+		u.Guess, u.Cut = min(u.Guess, u.TCP), times(u.Cut)
 		swarm := make([]nodeproto.TorrentPort, 0, nodeproto.MaxTorrentPorts)
 		for _, p := range u.Swarm[:min(len(u.Swarm), nodeproto.MaxTorrentPorts)] {
 			if p.Port >= 1 && p.Port <= 65535 && p.N >= 1 && p.N <= u.Peers {
@@ -141,15 +143,20 @@ type TorrentNode struct {
 
 // TorrentClient had a torrent proved.
 type TorrentClient struct {
-	User  string    `json:"user"`
-	IPs   []string  `json:"ips"`
-	Nodes []string  `json:"nodes"`
-	UDP   uint64    `json:"udp"`
-	TCP   uint64    `json:"tcp"`
-	Conns int       `json:"conns"`
-	Maybe int       `json:"maybe"`
-	First time.Time `json:"first"`
-	Last  time.Time `json:"last"`
+	User  string   `json:"user"`
+	IPs   []string `json:"ips"`
+	Nodes []string `json:"nodes"`
+	UDP   uint64   `json:"udp"`
+	TCP   uint64   `json:"tcp"`
+	Conns int      `json:"conns"`
+	// Guess is the part of TCP told by how the client behaves.
+	Guess uint64 `json:"guess"`
+	// Maybe are addresses nothing was proved of, MaybeTCP their bytes.
+	Maybe    int       `json:"maybe"`
+	MaybeTCP uint64    `json:"maybeTcp"`
+	Cut      int       `json:"cut"` // peers it was cut off from
+	First    time.Time `json:"first"`
+	Last     time.Time `json:"last"`
 	// Times is in how many windows of five minutes there was a torrent.
 	Times int `json:"times"`
 	// Peers is the most it exchanged data with in five minutes.
@@ -172,6 +179,7 @@ type TorrentPlace struct {
 	Host  string    `json:"host"`
 	Port  int       `json:"port"`
 	Conns int       `json:"conns"`
+	Cut   bool      `json:"cut"` // blocking refused somebody here
 	Users []string  `json:"users"`
 	Last  time.Time `json:"last"`
 	AddrInfo
@@ -190,7 +198,24 @@ type TorrentReport struct {
 	// Unknown are the bytes nobody was found for.
 	Unknown uint64 `json:"unknown"`
 	// Game are the bytes that look like updates of games.
-	Game    uint64          `json:"game"`
+	Game uint64 `json:"game"`
+	// Guess are the bytes of encrypted torrents, told by behaviour.
+	Guess uint64 `json:"guess"`
+	// The rest of the traffic: Maybe went over TCP to bare addresses from
+	// clients who had a torrent, Web to ports 80 and 443, Rest over TCP to
+	// other high ports, Other is all else. Agents before 1.2.3 do not tell
+	// these apart: Blind.
+	Maybe uint64 `json:"maybe"`
+	Web   uint64 `json:"web"`
+	Rest  uint64 `json:"rest"`
+	Other uint64 `json:"other"`
+	Blind uint64 `json:"blind"`
+	// Cut is how many peers clients were cut off from, OtherCut how many
+	// places clients without a torrent were. Blocked: some of the time peers were cut off.
+	Cut      int  `json:"cut"`
+	OtherCut int  `json:"otherCut"`
+	Blocked  bool `json:"blocked"`
+
 	Nodes   []TorrentNode   `json:"nodes"`
 	Clients []TorrentClient `json:"clients"`
 	Others  []TorrentPlace  `json:"others"`
@@ -240,6 +265,16 @@ func (s *Store) Torrents(from, to time.Time, node string) (*TorrentReport, error
 				return
 			}
 			rep.add(&w)
+			rep.Cut += w.Cut
+			rep.Blocked = rep.Blocked || w.Block
+			left := w.All - min(w.All, w.UDP+w.TCP)
+			if w.Web+w.Rest == 0 {
+				rep.Blind += left
+			} else {
+				rep.Web += w.Web
+				rep.Rest += w.Rest
+				rep.Other += left - min(left, w.Web+w.Rest)
+			}
 			nd := nodes[n]
 			if nd == nil {
 				nd = &TorrentNode{Node: n}
@@ -277,6 +312,11 @@ func (s *Store) Torrents(from, to time.Time, node string) (*TorrentReport, error
 				c.TCP += u.TCP
 				c.Conns += u.Conns
 				c.Maybe += u.Maybe
+				c.MaybeTCP += u.MaybeTCP
+				c.Guess += u.Guess
+				c.Cut += u.Cut
+				rep.Guess += u.Guess
+				rep.Maybe += u.MaybeTCP
 				c.Peers = max(c.Peers, u.Peers)
 				c.Met += u.Peers
 				for _, p := range u.Swarm {
@@ -314,6 +354,7 @@ func (s *Store) Torrents(from, to time.Time, node string) (*TorrentReport, error
 					pl.Last = end
 				}
 				rep.OtherConns += o.N
+				pl.Cut = pl.Cut || o.Cut
 				hit[who] = true
 			}
 		})
@@ -348,15 +389,25 @@ func (s *Store) Torrents(from, to time.Time, node string) (*TorrentReport, error
 		return cmp.Or(cmp.Compare(b.UDP+b.TCP, a.UDP+a.TCP), strings.Compare(a.User, b.User))
 	})
 	for _, o := range others {
+		if o.Cut {
+			rep.OtherCut++
+		}
 		rep.Others = append(rep.Others, *o)
 	}
 	slices.SortFunc(rep.Others, func(a, b TorrentPlace) int {
+		if a.Cut != b.Cut { // they matter most
+			if a.Cut {
+				return -1
+			}
+			return 1
+		}
 		return cmp.Or(cmp.Compare(len(b.Users), len(a.Users)), cmp.Compare(b.Conns, a.Conns), strings.Compare(a.Host, b.Host), cmp.Compare(a.Port, b.Port))
 	})
 	for _, p := range points {
 		rep.Timeline = append(rep.Timeline, *p)
 	}
 	slices.SortFunc(rep.Timeline, func(a, b TorrentPoint) int { return a.At.Compare(b.At) })
+	rep.Rest -= min(rep.Rest, rep.Maybe)
 	rep.ClientsTotal, rep.OthersTotal, rep.OtherUsers = len(rep.Clients), len(rep.Others), len(hit)
 	rep.Clients = rep.Clients[:min(len(rep.Clients), TorrentRows)]
 	rep.Others = rep.Others[:min(len(rep.Others), TorrentRows)]

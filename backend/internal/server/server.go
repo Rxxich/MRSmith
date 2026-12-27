@@ -342,6 +342,7 @@ func (s *Server) routes() {
 	a.HandleFunc("PUT /api/nodes/{id}/protect", s.authed(s.handleNodeProtect))
 	a.HandleFunc("PUT /api/nodes/{id}/torrents", s.authed(s.handleNodeTorrents))
 	a.HandleFunc("GET /api/torrents", s.authed(s.handleTorrents))
+	a.HandleFunc("PUT /api/torrents/ports", s.authed(s.handleTorrentPorts))
 	a.HandleFunc("GET /api/torrents/report", s.authed(s.handleTorrentReport))
 	a.HandleFunc("PUT /api/nodes/{id}/domain", s.authed(s.handleNodeDomain))
 	a.HandleFunc("GET /api/nodes/{id}/reputation", s.authed(s.handleNodeReputation))

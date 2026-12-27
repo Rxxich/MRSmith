@@ -148,6 +148,7 @@ interface SegmentedProps<T extends string> {
   options: { value: T; label: ReactNode; icon?: ReactNode }[]
   onChange: (v: T) => void
   label: string
+  disabled?: boolean
 }
 
 /**
@@ -192,12 +193,12 @@ function useMark(on: string, value: string, count: number) {
   return box
 }
 
-export function Segmented<T extends string>({ value, options, onChange, label }: SegmentedProps<T>) {
+export function Segmented<T extends string>({ value, options, onChange, label, disabled }: SegmentedProps<T>) {
   const box = useMark('button[aria-pressed="true"]', value, options.length)
   return (
     <div className="segmented" role="group" aria-label={label} ref={box}>
       {options.map((o) => (
-        <button key={o.value} type="button" aria-pressed={o.value === value} onClick={() => onChange(o.value)}>
+        <button key={o.value} type="button" aria-pressed={o.value === value} disabled={disabled} onClick={() => onChange(o.value)}>
           {o.icon}
           {o.label}
         </button>

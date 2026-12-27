@@ -4,10 +4,13 @@ import (
 	"errors"
 	"net/netip"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"mrsmith/internal/apperr"
+	"mrsmith/internal/nodeproto"
 	"mrsmith/internal/store"
 )
 
@@ -32,6 +35,8 @@ type settingsRecord struct {
 	PanelIPs  []string  `json:"panelIps,omitempty"`
 	NodePort  int       `json:"nodePort,omitempty"`
 	UpdatedAt time.Time `json:"updatedAt,omitzero"`
+	// TorrentPorts are the ports of peers no node cuts off.
+	TorrentPorts []int `json:"torrentPorts,omitempty"`
 }
 
 // SettingsInput changes the settings. A nil SecretKey keeps the saved one,
@@ -131,6 +136,47 @@ func (s *Service) SetSettings(in SettingsInput) (Settings, error) {
 		return Settings{}, err
 	}
 	return r.view(), nil
+}
+
+// TorrentPorts are the ports of peers that blocking leaves alone.
+func (s *Service) TorrentPorts() ([]int, error) {
+	r, err := s.loadSettings()
+	return r.TorrentPorts, err
+}
+
+// SetTorrentPorts takes them as typed: "6112, 27032".
+func (s *Service) SetTorrentPorts(raw string) ([]int, error) {
+	ports := []int{}
+	for _, f := range strings.FieldsFunc(raw, func(r rune) bool { return r == ',' || r == ' ' || r == '\n' || r == '\t' || r == ';' }) {
+		p, err := strconv.Atoi(f)
+		if err != nil || p < 1024 || p > 65535 {
+			return nil, apperr.Bad("не порт: %s. Нужны числа от 1024 до 65535 через запятую", f)
+		}
+		ports = append(ports, p)
+	}
+	slices.Sort(ports)
+	ports = slices.Compact(ports)
+	if len(ports) > nodeproto.MaxTorrentFree {
+		return nil, apperr.Bad("не больше %d портов", nodeproto.MaxTorrentFree)
+	}
+	r, err := s.loadSettings()
+	if err != nil {
+		return nil, err
+	}
+	r.TorrentPorts = ports
+	if err := s.db.Put(store.Secrets, settingsKey, r); err != nil {
+		return nil, err
+	}
+	list, err := s.List()
+	if err != nil {
+		return nil, err
+	}
+	for _, n := range list {
+		if n.Torrent == nodeproto.TorrentBlock {
+			s.Kick(n.ID)
+		}
+	}
+	return ports, nil
 }
 
 // SecretKey returns the saved SECRET_KEY for an install, or "".

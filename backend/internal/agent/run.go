@@ -281,6 +281,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		errs:   &tailer{path: rooted(dir + "/error.log")},
 		now:    a.now,
 		visit:  a.tor.visit,
+		pace:   a.tor.pace,
 	}
 	probeLeftovers()
 	go a.xray.run(ctx)

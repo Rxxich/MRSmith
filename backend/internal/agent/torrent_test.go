@@ -52,14 +52,19 @@ func TestTorrentWatch(t *testing.T) {
 	log("9.9.9.1:3 accepted tcp:7.7.7.8:443 [IN >> OUT] email: 101")
 	log("9.9.9.1:3 accepted tcp:x.com:8443 [IN >> OUT] email: 101")
 	log("9.9.9.2:1 accepted udp:4.4.4.4:27015 [IN >> OUT] email: 202")
-	log("9.9.9.3:1 accepted tcp:6.6.6.6:5222 [IN >> OUT] email: 303")
+	log("9.9.9.3:1 accepted tcp:6.6.6.6:9222 [IN >> OUT] email: 303")
 	log("9.9.9.4:1 accepted udp:8.8.4.4:6881 [IN >> OUT] email: 404")
 	log("9.9.9.5:1 accepted udp:8.8.4.4:6881 [IN >> OUT] email: 505")
 
+	// 101 had 90 bytes with 7.7.7.7 and nothing proves they were a torrent; the
+	// first 50 with 5.5.5.5 went before it was a peer. 909 has no torrent.
+	log("9.9.9.9:1 accepted tcp:7.7.7.9:9000 [IN >> OUT] email: 909")
+	rest := map[torrentFlow]uint64{torFlow("7.7.7.7:50001", 50003): 60, torFlow("7.7.7.7:50001", 50004): 30, torFlow("7.7.7.9:9000", 50005): 11, torFlow("5.5.5.5:6881", 50001): 50}
+
 	// 101 exchanges data with two over uTP, one of them over TCP too.
 	mates := []torrentFlow{torFlow("5.5.5.5:6881", 40001), torFlow("5.5.5.6:6881", 40001), torFlow("5.5.5.7:50123", 40001), torFlow("8.8.4.4:6881", 40004)}
-	r := torrentRead{all: 10_000, mates: mates, ports: map[uint16]uint64{40001: 1000, 40004: 70, 40007: 7}, conns: map[torrentFlow]uint64{
-		torFlow("5.5.5.5:6881", 50001): 300, torFlow("6.6.6.6:5222", 50002): 40,
+	r := torrentRead{all: 10_000, web: 4000, rest: rest, mates: mates, ports: map[uint16]uint64{40001: 1000, 40004: 70, 40007: 7}, conns: map[torrentFlow]uint64{
+		torFlow("5.5.5.5:6881", 50001): 300, torFlow("6.6.6.6:9222", 50002): 40,
 	}, firsts: map[uint16]torrentFirst{
 		40001: {netip.MustParseAddrPort("5.5.5.5:6881"), 30 * time.Second},
 		40004: {netip.MustParseAddrPort("8.8.4.4:6881"), 30 * time.Second},
@@ -81,18 +86,18 @@ func TestTorrentWatch(t *testing.T) {
 		t.Fatalf("windows: %+v", got)
 	}
 	g := got[0]
-	if g.All != 30_000 || g.Secs != 70 || g.UDP != 5077 || g.TCP != 300 {
+	if g.All != 30_000 || g.Secs != 70 || g.UDP != 5077 || g.TCP != 350 || g.Web != 4000 || g.Rest != 101 {
 		t.Errorf("sums: %+v", g)
 	}
 	want := []nodeproto.TorrentUser{
-		{User: "101", IP: "9.9.9.1", Ports: 1, Conns: 1, UDP: 5000, TCP: 300, Maybe: 1, Peers: 3, Swarm: []nodeproto.TorrentPort{{Port: 6881, N: 2}, {Port: 50123, N: 1}}},
+		{User: "101", IP: "9.9.9.1", Ports: 1, Conns: 1, UDP: 5000, TCP: 350, Maybe: 1, MaybeTCP: 90, Peers: 3, Swarm: []nodeproto.TorrentPort{{Port: 6881, N: 2}, {Port: 50123, N: 1}}},
 		{Ports: 1, UDP: 70}, // two clients asked the same node: nobody is blamed
 		{User: "707", IP: "9.9.9.7", Ports: 1, UDP: 7},
 	}
 	if fmt.Sprint(g.Users) != fmt.Sprint(want) {
 		t.Errorf("users:\n%+v\nwant\n%+v", g.Users, want)
 	}
-	if fmt.Sprint(g.Others) != fmt.Sprint([]nodeproto.TorrentOther{{User: "303", IP: "9.9.9.3", Host: "6.6.6.6", Port: 5222, N: 1}}) {
+	if fmt.Sprint(g.Others) != fmt.Sprint([]nodeproto.TorrentOther{{User: "303", IP: "9.9.9.3", Host: "6.6.6.6", Port: 9222, N: 1}}) || g.Others[0].Cut {
 		t.Errorf("others: %+v", g.Others)
 	}
 	w.putBack(got)
@@ -207,6 +212,206 @@ func TestTorrentSwarm(t *testing.T) {
 	}
 }
 
+// swarmOf is what a client does who has an encrypted torrent: it goes to n
+// places, i says which; data went to those the function fed gives bytes for.
+func (t *torrents) swarmOf(user string, n int, place func(int) string, fed func(int) uint64, now time.Time) torrentRead {
+	r := torrentRead{rest: map[torrentFlow]uint64{}, coded: map[netip.AddrPort]bool{}}
+	for i := range n {
+		l, _ := parseXray("2026/12/26 12:00:01 from 9.9.9.1:1 accepted tcp:" + place(i) + " [IN >> OUT] email: " + user)
+		t.visit(l, now)
+		if b := fed(i); b > 0 {
+			f := torFlow(place(i), uint16(40000+i))
+			r.rest[f], r.coded[f.peer] = b, true
+		}
+	}
+	return r
+}
+
+func anyPeer(i int) string { return fmt.Sprintf("5.%d.5.%d:%d", i, i, 6000+i) }
+
+func firstTen(i int) uint64 {
+	if i < 10 {
+		return 100 << 10
+	}
+	return 0
+}
+
+// Xray refuses the UDP of the torrent and its TCP is encrypted: nothing in it
+// can be read, but nobody else exchanges data with so many places in all kinds
+// of networks and at all kinds of ports.
+func TestTorrentCrowd(t *testing.T) {
+	const chat, game, home = "6.6.6.6:5222", "6.6.6.7:7777", "6.6.6.8:9443"
+	all := uint64(10 * 100 << 10)
+	for name, c := range map[string]struct {
+		n              int
+		place          func(int) string
+		fed            func(int) uint64
+		torrent, maybe uint64 // of his; a messenger and a game have 900 each beside it
+	}{
+		"a torrent":               {crowd, anyPeer, firstTen, all, 900 + 900},
+		"too few":                 {crowd - 3, anyPeer, firstTen, 0, 0},
+		"one port, as a launcher": {crowd, func(i int) string { return fmt.Sprintf("5.%d.5.%d:27032", i, i) }, firstTen, 0, all + 900 + 900},
+		"one network":             {crowd, func(i int) string { return fmt.Sprintf("5.5.5.%d:%d", i, 6000+i) }, firstTen, 0, 0},
+		"a list of proxies tried": {2 * crowd, anyPeer, func(i int) uint64 {
+			if i == 0 {
+				return 50 << 20 // the one he took
+			}
+			return 3000
+		}, 0, 0},
+	} {
+		now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+		w := testTorrents(t, &now)
+		see := func(user, dst string) {
+			l, _ := parseXray("2026/12/26 12:00:01 from 9.9.9.1:1 accepted tcp:" + dst + " [IN >> OUT] email: " + user)
+			w.visit(l, now)
+		}
+		// His own server, encrypted too, was there long before the torrent.
+		see("101", home)
+		now = now.Add(ownBefore + time.Minute)
+		see("101", chat)
+		see("101", game)
+		see("202", "6.6.6.9:9000")
+		r := w.swarmOf("101", c.n, c.place, c.fed, now)
+		r.rest[torFlow(chat, 50001)], r.rest[torFlow(game, 50002)], r.rest[torFlow(home, 50003)], r.rest[torFlow("6.6.6.9:9000", 50004)] = 900, 900, 900, 50
+		r.coded[netip.MustParseAddrPort(chat)], r.coded[netip.MustParseAddrPort(home)] = true, true
+		w.account(r, now.Add(torrentPoll))
+		now = now.Add(torrentWindow)
+		g := w.take()[0]
+		var u nodeproto.TorrentUser
+		if len(g.Users) > 0 {
+			u = g.Users[0]
+		}
+		if len(g.Users) > 1 || u.TCP != c.torrent || u.Guess != c.torrent || g.TCP != c.torrent || u.MaybeTCP != c.maybe || len(g.Others) != 0 {
+			t.Errorf("%s: %+v", name, g)
+		}
+	}
+}
+
+// What blocking tells the kernel: the peers of who has a torrent, never a
+// place of his own or one that others use too.
+func TestTorrentOrders(t *testing.T) {
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	w := testTorrents(t, &now)
+	var sent []string
+	fail := false
+	w.script = func(_ context.Context, s string) error {
+		sent = append(sent, s)
+		if fail {
+			return errors.New("no such element")
+		}
+		return nil
+	}
+	see := func(user, dst string) {
+		l, _ := parseXray("2026/12/26 12:00:01 from 9.9.9.1:1 accepted tcp:" + dst + " [IN >> OUT] email: " + user)
+		w.visit(l, now)
+	}
+	next := func() string {
+		sent = nil
+		w.enforce(context.Background())
+		return strings.Join(sent, "")
+	}
+	see("202", "7.7.7.7:9000")
+	if got := next(); got != "" {
+		t.Fatalf("a watch gave orders: %s", got)
+	}
+	w.st.Mode = nodeproto.TorrentBlock
+	see("101", "6.6.6.8:9443") // his own
+	now = now.Add(ownBefore + time.Minute)
+	see("202", anyPeer(3))
+	see("303", "[2a00::7]:9000")
+	got := next()
+	for _, want := range []string{"add element inet mrsmith_torrent clean4 { ", "7.7.7.7 . 9000", "5.3.5.3 . 6003", "clean6 { 2a00::7 . 9000 }"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("no %q in %s", want, got)
+		}
+	}
+	if got := next(); got != "" {
+		t.Errorf("told again: %s", got)
+	}
+	// A torrent begins. Nothing is known of it until data went to some.
+	r := w.swarmOf("101", crowd, anyPeer, firstTen, now)
+	if got := next(); strings.Contains(got, "wary") || strings.Contains(got, "bad") || !strings.Contains(got, "delete element inet mrsmith_torrent clean4 { 6.6.6.8 . 9443 }") || !w.hurry {
+		t.Errorf("before the proof: %s", got)
+	}
+	w.account(r, now.Add(torrentPoll))
+	got = next()
+	wary, bad, _ := strings.Cut(got, "add element inet mrsmith_torrent bad4")
+	if strings.Count(wary, " . ") != crowd || strings.Count(bad, " . ") != 10 || strings.Contains(got, "6.6.6.8") || strings.Contains(got, "clean") {
+		t.Errorf("the peers: %s", got)
+	}
+	see("101", "5.200.5.5:7000")
+	if got := next(); got != "add element inet mrsmith_torrent wary4 { 5.200.5.5 . 7000 }\n" {
+		t.Errorf("one more peer: %s", got)
+	}
+	// The kernel took nothing: all is told anew, with an empty list first.
+	fail = true
+	see("202", "7.7.7.8:9000")
+	next()
+	fail = false
+	see("202", "7.7.7.8:9000")
+	if got := next(); !strings.HasPrefix(got, "flush set inet mrsmith_torrent clean4\n") || !strings.Contains(got, "7.7.7.7 . 9000") || !strings.Contains(got, "wary4") {
+		t.Errorf("not told anew: %s", got)
+	}
+	// It ended: after a while he is a client as any other.
+	for range 6 {
+		now = now.Add(torrentWindow)
+		w.account(torrentRead{}, now)
+	}
+	if len(w.crowds) != 0 {
+		t.Errorf("a torrent for ever: %+v", w.crowds)
+	}
+}
+
+// Whom blocking cut off, each peer once, and whom it hit without proof.
+func TestTorrentCut(t *testing.T) {
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	w := testTorrents(t, &now)
+	w.st.Mode = nodeproto.TorrentBlock
+	for _, line := range []string{"udp:5.5.5.5:6881 [IN >> OUT] email: 101", "tcp:5.5.5.5:6881 [IN >> OUT] email: 101", "tcp:6.6.6.6:9000 [IN >> OUT] email: 303"} {
+		l, _ := parseXray("2026/12/26 12:00:01 from 9.9.9.1:1 accepted " + line)
+		w.visit(l, now)
+	}
+	r := torrentRead{firsts: map[uint16]torrentFirst{40001: {netip.MustParseAddrPort("5.5.5.5:6881"), 30 * time.Second}},
+		cutUDP: map[torrentFlow]time.Duration{torFlow("5.5.5.5:6881", 40001): time.Second, torFlow("5.5.5.6:6881", 40001): time.Second, torFlow("5.5.5.7:6881", 40002): time.Second, torFlow("5.5.5.8:6881", 40001): 4 * time.Minute},
+		// Xray tries five times, each from a new port.
+		cutTCP: map[torrentFlow]time.Duration{torFlow("5.5.5.5:6881", 50001): time.Second, torFlow("5.5.5.5:6881", 50002): time.Second, torFlow("6.6.6.6:9000", 50003): time.Second}}
+	now = now.Add(torrentPoll)
+	w.account(r, now)
+	now = now.Add(torrentWindow)
+	g := w.take()[0]
+	if !g.Block || g.Cut != 3 || len(g.Users) != 2 || g.Users[0].Cut+g.Users[1].Cut != 3 || g.Users[0].User != "101" || g.Users[0].Cut != 2 {
+		t.Errorf("cut: %+v", g)
+	}
+	if len(g.Others) != 1 || g.Others[0].User != "303" || g.Others[0].Port != 9000 || !g.Others[0].Cut {
+		t.Errorf("hit without proof: %+v", g.Others)
+	}
+}
+
+func TestTorrentDue(t *testing.T) {
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	w := testTorrents(t, &now)
+	for _, c := range []struct {
+		mode      string
+		hurry     bool
+		cost, ago time.Duration
+		want      bool
+	}{
+		{nodeproto.TorrentBlock, true, 0, torrentHurry, true},
+		{nodeproto.TorrentBlock, true, 0, torrentHurry - 1, false},
+		{nodeproto.TorrentBlock, true, time.Second, 19 * time.Second, false}, // a busy node
+		{nodeproto.TorrentBlock, true, time.Second, 20 * time.Second, true},
+		{nodeproto.TorrentBlock, true, time.Minute, torrentPoll, true},
+		{nodeproto.TorrentBlock, false, 0, 20 * time.Second, false},
+		{nodeproto.TorrentWatch, true, 0, 20 * time.Second, false},
+		{nodeproto.TorrentWatch, false, 0, torrentPoll, true},
+	} {
+		w.st.Mode, w.hurry, w.cost, w.pollAt = c.mode, c.hurry, c.cost, now.Add(-c.ago)
+		if got := w.due(); got != c.want {
+			t.Errorf("%+v: %v", c, got)
+		}
+	}
+}
+
 func TestLineTime(t *testing.T) {
 	now := time.Date(2026, 12, 26, 12, 0, 3, 5e8, time.UTC)
 	for line, want := range map[string]time.Duration{
@@ -239,7 +444,8 @@ func TestTorrentHello(t *testing.T) {
 }
 
 func TestTorrentTable(t *testing.T) {
-	full, old := renderTorrent(true), renderTorrent(false)
+	full, old := renderTorrent(torrentSet{tcp: true}), renderTorrent(torrentSet{})
+	cuts := renderTorrent(torrentSet{tcp: true, block: true, ports: []int{27032}})
 	for _, bad := range []string{"drop", "reject", "%!", "EXTRA"} {
 		if strings.Contains(full, bad) {
 			t.Errorf("the watch must only count, found %q", bad)
@@ -248,7 +454,23 @@ func TestTorrentTable(t *testing.T) {
 	if !strings.Contains(full, "@ih,0,128") || strings.Contains(old, "@ih") {
 		t.Error("TCP signs: with them on new kernels, without on old ones")
 	}
-	for _, s := range []string{full, old} {
+	for _, want := range []string{"udp dport { 27032 } goto ask", "5222", "8802, 27032 } return", "reject with tcp reset", "        drop\n", "@coded4 update @bad4"} {
+		if !strings.Contains(cuts, want) {
+			t.Errorf("blocking has no %q", want)
+		}
+	}
+	// What others use is looked at before anything is refused.
+	for _, c := range []struct{ chain, first, then string }{{"chain cut {", "@clean6 return", "reject"}, {"chain refuse {", "@clean6 goto ask", "drop"}} {
+		_, body, _ := strings.Cut(cuts, c.chain)
+		body, _, _ = strings.Cut(body, "    }\n")
+		if i, j := strings.Index(body, c.first), strings.Index(body, c.then); i < 0 || j < i {
+			t.Errorf("%s %s", c.chain, body)
+		}
+	}
+	for _, s := range []string{full, old, cuts, renderTorrent(torrentSet{block: true})} {
+		if strings.Contains(s, "%!") || strings.Contains(s, "IP ") {
+			t.Error("a pattern was not filled in")
+		}
 		if strings.Count(s, "{") != strings.Count(s, "}") {
 			t.Error("braces do not match")
 		}
@@ -256,6 +478,10 @@ func TestTorrentTable(t *testing.T) {
 		// the bytes again.
 		if n := strings.Count(s, "update @tsock"); n != 2 || strings.Contains(s, "port @tsock") {
 			t.Errorf("the bytes of a port are counted in %d places", n)
+		}
+		// Xray tries a dead address five times: no connection, nothing to count.
+		if n := strings.Count(s, "tcp flags & (syn | rst) != 0x0 return"); n != 2 {
+			t.Errorf("tries of connections are passed over in %d places", n)
 		}
 		// A site or a name server never counts, whatever the port was before.
 		for _, dir := range []string{"udp dport < 1024 return\n        udp sport @live", "udp sport < 1024 return\n        udp dport @live"} {
@@ -265,21 +491,28 @@ func TestTorrentTable(t *testing.T) {
 		}
 	}
 	if p := os.Getenv("MRSMITH_TORRENT_TABLE"); p != "" { // for a try in a lab
-		if err := os.WriteFile(p, []byte(full), 0o600); err != nil {
-			t.Fatal(err)
+		for name, s := range map[string]string{p: full, p + ".block": cuts, p + ".old": renderTorrent(torrentSet{block: true})} {
+			if err := os.WriteFile(name, []byte(s), 0o600); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 }
 
 func TestParseTorrent(t *testing.T) {
 	out := `{"nftables": [{"metainfo": {"version": "1.1.3"}}, {"counter": {"family": "inet", "name": "c_all", "table": "mrsmith_torrent", "packets": 3, "bytes": 1134640}}]}
+{"nftables": [{"metainfo": {}}, {"counter": {"family": "inet", "name": "c_web", "table": "mrsmith_torrent", "packets": 1, "bytes": 77}}]}
+{"nftables": [{"metainfo": {}}, {"set": {"name": "rest4", "elem": [{"elem": {"val": {"concat": ["10.9.0.7", 52002, 40000]}, "expires": 9, "counter": {"packets": 2, "bytes": 900}}}]}}]}
 {"nftables": [{"metainfo": {}}, {"set": {"name": "tsock", "elem": [{"elem": {"val": 30004, "expires": 179, "counter": {"packets": 402, "bytes": 411424}}}]}}]}
 {"nftables": [{"metainfo": {}}, {"set": {"name": "first4", "elem": [{"elem": {"val": {"concat": ["10.9.0.9", 51413, 30004]}, "expires": 40}}, {"elem": {"val": {"concat": ["10.9.0.2", 51413, 30004]}, "expires": 289}}]}}]}
 {"nftables": [{"metainfo": {}}, {"set": {"name": "hello6"}}]}
+{"nftables": [{"metainfo": {}}, {"set": {"name": "coded4", "elem": [{"elem": {"val": {"concat": ["10.9.0.7", 52002]}, "expires": 9}}]}}]}
+{"nftables": [{"metainfo": {}}, {"set": {"name": "cutt4", "elem": [{"elem": {"val": {"concat": ["10.9.0.7", 52002, 40001]}, "expires": 290}}]}}]}
 {"nftables": [{"metainfo": {}}, {"set": {"name": "tcps6", "elem": [{"elem": {"val": {"concat": ["fd09::2", 51413, 53270]}, "expires": 179, "counter": {"packets": 28, "bytes": 152032}}}]}}]}
 `
 	r, err := parseTorrent([]byte(out))
-	if err != nil || r.all != 1134640 || r.ports[30004] != 411424 || r.firsts[30004] != (torrentFirst{netip.MustParseAddrPort("10.9.0.2:51413"), 11 * time.Second}) || r.conns[torFlow("[fd09::2]:51413", 53270)] != 152032 {
+	if err != nil || r.all != 1134640 || r.web != 77 || r.rest[torFlow("10.9.0.7:52002", 40000)] != 900 || r.ports[30004] != 411424 || r.firsts[30004] != (torrentFirst{netip.MustParseAddrPort("10.9.0.2:51413"), 11 * time.Second}) || r.conns[torFlow("[fd09::2]:51413", 53270)] != 152032 ||
+		!r.coded[netip.MustParseAddrPort("10.9.0.7:52002")] || r.cutTCP[torFlow("10.9.0.7:52002", 40001)] != 10*time.Second {
 		t.Fatalf("%v %+v", err, r)
 	}
 	if _, err := parseTorrent([]byte("Error: no such table")); err == nil {
@@ -296,7 +529,7 @@ func TestTorrentHandle(t *testing.T) {
 	oldRun, oldLook := runCmd, lookPath
 	defer func() { runCmd, lookPath, rootDir = oldRun, oldLook, oldRoot }()
 	lookPath = func(string) (string, bool) { return "/usr/sbin/nft", true }
-	there, oldKernel := false, false
+	there, oldKernel, table := false, false, ""
 	runCmd = func(_ context.Context, _ time.Duration, name string, args ...string) (string, error) {
 		switch c := strings.Join(args, " "); {
 		case strings.HasPrefix(c, "-f "):
@@ -304,7 +537,7 @@ func TestTorrentHandle(t *testing.T) {
 			if oldKernel && strings.Contains(string(raw), "@ih") {
 				return "", errors.New("syntax error")
 			}
-			there = true
+			there, table = true, string(raw)
 		case c == "list tables":
 			if there {
 				return "table ip nat\ntable " + nodeproto.TorrentTable + "\n", nil
@@ -347,8 +580,26 @@ func TestTorrentHandle(t *testing.T) {
 	if st := w.status(); !there || st.Mode == "" || st.NoTCP || st.Error != "" {
 		t.Fatalf("not put back: %+v", st)
 	}
+	// To blocking and back; what is known of the peers goes into the new table.
+	w.last = torrentRead{conns: map[torrentFlow]uint64{torFlow("5.5.5.5:6881", 50001): 9}, mates: []torrentFlow{torFlow("[2a00::5]:6881", 40001)}}
+	block := &nodeproto.TorrentSpec{Mode: nodeproto.TorrentBlock, Ports: []int{27032, 0, 70000}}
+	w.handle(ctx, block)
+	if st := w.status(); st.Mode != nodeproto.TorrentBlock || !strings.Contains(table, "reject") || !strings.Contains(table, "peers4 { 5.5.5.5 . 6881 }") ||
+		!strings.Contains(table, "mates6 { 2a00::5 . 6881 . 40001 timeout 20m }") || !strings.Contains(table, "{ 27032 }") {
+		t.Fatalf("blocking: %+v\n%s", st, table)
+	}
+	table = ""
+	if w.handle(ctx, block); table != "" {
+		t.Error("the same table was put in again")
+	}
+	if w.handle(ctx, &nodeproto.TorrentSpec{Mode: nodeproto.TorrentBlock}); strings.Contains(table, "27032") || table == "" {
+		t.Error("the ports did not change")
+	}
+	if w.handle(ctx, watch); strings.Contains(table, "reject") || w.status().Mode != nodeproto.TorrentWatch {
+		t.Error("blocking goes on")
+	}
 	w.handle(ctx, &nodeproto.TorrentSpec{})
-	if st := w.status(); there || *st != (nodeproto.TorrentStatus{}) {
+	if st := w.status(); there || *st != (nodeproto.TorrentStatus{Block: true}) {
 		t.Fatalf("not off: %+v", st)
 	}
 	w.a.cfg.Mode = nodeproto.ModeObserve

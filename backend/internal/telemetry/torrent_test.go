@@ -51,6 +51,23 @@ func TestTorrentGame(t *testing.T) {
 	}
 }
 
+// All of the traffic is told apart, whatever the parts are.
+func TestTorrentRest(t *testing.T) {
+	s, now := open(t)
+	n := now.UTC().Truncate(5 * time.Minute)
+	if err := s.AddTorrents("nodeA", []nodeproto.TorrentWindow{
+		{From: n.Add(-10 * time.Minute), Secs: 300, All: 1000, UDP: 10, TCP: 200, Web: 500, Rest: 100, Users: []nodeproto.TorrentUser{{User: "101", UDP: 10, TCP: 200, Guess: 999, Maybe: 2, MaybeTCP: 70}}},
+		{From: n.Add(-5 * time.Minute), Secs: 300, All: 100, Web: 150}, // counters read a moment apart
+		{From: n.Add(-15 * time.Minute), Secs: 300, All: 50, UDP: 5},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r, err := s.Torrents(n.Add(-time.Hour), *now, "")
+	if err != nil || r.Maybe != 70 || r.Web != 650 || r.Rest != 30 || r.Other != 190 || r.Blind != 45 || r.Clients[0].MaybeTCP != 70 || r.Guess != 200 || r.Clients[0].Guess != 200 {
+		t.Errorf("%v %+v", err, r)
+	}
+}
+
 func TestTorrents(t *testing.T) {
 	s, now := open(t)
 	n := now.UTC().Truncate(5 * time.Minute)
@@ -82,6 +99,9 @@ func TestTorrents(t *testing.T) {
 	}
 	if rep.Secs != 900 || rep.All != 3000 || rep.UDP != 240 || rep.TCP != 50 || rep.Unknown != 30 {
 		t.Errorf("sums: %+v unknown %d", rep.TorrentSum, rep.Unknown)
+	}
+	if rep.Blind != 3000-290 || rep.Web+rep.Rest+rep.Other+rep.Maybe != 0 {
+		t.Errorf("an agent that does not tell the rest apart: %+v", rep)
 	}
 	if rep.ClientsTotal != 2 {
 		t.Fatalf("clients: %+v", rep.Clients)

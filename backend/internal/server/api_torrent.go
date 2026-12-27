@@ -9,12 +9,13 @@ import (
 	"strings"
 	"time"
 
+	"mrsmith/internal/nodeproto"
 	"mrsmith/internal/nodes"
 	"mrsmith/internal/telemetry"
 	"mrsmith/internal/version"
 )
 
-// handleNodeTorrents turns the torrent watch of a node on or off.
+// handleNodeTorrents says what a node does about torrents.
 func (s *Server) handleNodeTorrents(w http.ResponseWriter, r *http.Request) error {
 	var in struct {
 		Mode string `json:"mode"`
@@ -26,8 +27,25 @@ func (s *Server) handleNodeTorrents(w http.ResponseWriter, r *http.Request) erro
 	if err != nil {
 		return err
 	}
-	s.log.Info("torrent watch", "node", v.ID, "mode", in.Mode)
+	s.log.Info("torrents", "node", v.ID, "mode", in.Mode)
 	writeJSON(w, http.StatusOK, v)
+	return nil
+}
+
+// handleTorrentPorts saves the ports of peers that blocking leaves alone.
+func (s *Server) handleTorrentPorts(w http.ResponseWriter, r *http.Request) error {
+	var in struct {
+		Ports string `json:"ports"`
+	}
+	if err := decodeJSON(w, r, &in, 4<<10); err != nil {
+		return err
+	}
+	ports, err := s.nodes.SetTorrentPorts(in.Ports)
+	if err != nil {
+		return err
+	}
+	s.log.Info("torrents: ports left alone", "ports", ports)
+	writeJSON(w, http.StatusOK, map[string][]int{"ports": ports})
 	return nil
 }
 
@@ -38,6 +56,8 @@ type torrentAnswer struct {
 	// outbound letting nothing through: the torrents Xray knows are there.
 	XrayBlocked int `json:"xrayBlocked"`
 	KeepDays    int `json:"keepDays"`
+	// Ports are those of peers that blocking leaves alone.
+	Ports []int `json:"ports"`
 }
 
 func (s *Server) torrentReport(r *http.Request) (*torrentAnswer, error) {
@@ -54,7 +74,12 @@ func (s *Server) torrentReport(r *http.Request) (*torrentAnswer, error) {
 			rep.Others[i].AddrInfo = info(rep.Others[i].Host)
 		}
 	}
-	out := &torrentAnswer{TorrentReport: rep, KeepDays: s.tm.KeepDays()}
+	out := &torrentAnswer{TorrentReport: rep, KeepDays: s.tm.KeepDays(), Ports: []int{}}
+	if ports, err := s.nodes.TorrentPorts(); err != nil {
+		return nil, err
+	} else if ports != nil {
+		out.Ports = ports
+	}
 	blocked, err := s.tm.QueryDests(telemetry.DestQuery{
 		XrayQuery: telemetry.XrayQuery{Node: q.Node, From: q.From, To: q.To, OnlyBlocked: true, Version: q.Version}, Kind: "ip", Limit: 1})
 	if err != nil {
@@ -93,18 +118,19 @@ func (s *Server) handleTorrentReport(w http.ResponseWriter, r *http.Request) err
 	return err
 }
 
+// sizeText counts by 1024, as the page and torrent programs do.
 func sizeText(n uint64) string {
 	switch v := float64(n); {
 	case n == 0:
 		return "0"
-	case v >= 1e12:
-		return fmt.Sprintf("%.2f ТБ", v/1e12)
-	case v >= 1e9:
-		return fmt.Sprintf("%.2f ГБ", v/1e9)
-	case v >= 1e6:
-		return fmt.Sprintf("%.1f МБ", v/1e6)
+	case v >= 1<<40:
+		return fmt.Sprintf("%.2f ТБ", v/(1<<40))
+	case v >= 1<<30:
+		return fmt.Sprintf("%.2f ГБ", v/(1<<30))
+	case v >= 1<<20:
+		return fmt.Sprintf("%.1f МБ", v/(1<<20))
 	default:
-		return fmt.Sprintf("%.1f КБ", v/1e3)
+		return fmt.Sprintf("%.1f КБ", v/(1<<10))
 	}
 }
 
@@ -120,7 +146,7 @@ func torrentText(rep *torrentAnswer, list []nodes.View) string {
 	w := func(format string, a ...any) { fmt.Fprintf(&b, format+"\n", a...) }
 	const at = "2006-01-02 15:04"
 	found := rep.UDP + rep.TCP
-	w("Наблюдение за торрентами, MRSmith %s", version.Version)
+	w("Торренты на нодах, MRSmith %s", version.Version)
 	w("Период: %s — %s UTC", rep.From.Format(at), rep.To.Format(at))
 	w("Клиенты и ноды обезличены: имён, ID и IP клиентов здесь нет.")
 	w("")
@@ -128,14 +154,35 @@ func torrentText(rep *torrentAnswer, list []nodes.View) string {
 	w("Трафик ноды в интернет: %s", sizeText(rep.All))
 	w("Торренты: %s (%s), UDP %s, TCP %s", sizeText(found), share(found, rep.All), sizeText(rep.UDP), sizeText(rep.TCP))
 	w("Клиент не найден: %s (%s торрентов)", sizeText(rep.Unknown), share(rep.Unknown, found))
+	w("Узнаны по поведению, содержимое зашифровано: %s (%s торрентов)", sizeText(rep.Guess), share(rep.Guess, found))
 	w("Похоже на обновления игр: %s (%s торрентов)", sizeText(rep.Game), share(rep.Game, found))
 	w("Клиентов с торрентами: %d", rep.ClientsTotal)
 	maybe := 0
 	for _, c := range rep.Clients {
 		maybe += c.Maybe
 	}
-	w("Их неопознанных TCP-соединений на IP без имени: %d", maybe)
-	w("Задели бы без доказательств: %d соединений, клиентов %d", rep.OtherConns, rep.OtherUsers)
+	w("")
+	w("ОСТАЛЬНОЙ ТРАФИК (размеры везде по 1024)")
+	w("Под вопросом: %s: клиенты с торрентами, TCP на IP без имени, торрент не доказан (адресов в сумме по пятиминуткам: %d)", sizeText(rep.Maybe), maybe)
+	w("Сайты, порты 80 и 443: %s", sizeText(rep.Web))
+	w("Другой TCP на порты от 1024: %s", sizeText(rep.Rest))
+	w("Прочее, UDP и служебное: %s", sizeText(rep.Other))
+	if rep.Blind > 0 {
+		w("Не разобрано, агент был старше 1.2.3: %s", sizeText(rep.Blind))
+	}
+	w("")
+	w("БЛОКИРОВКА")
+	if rep.Blocked {
+		free := make([]string, len(rep.Ports))
+		for i, p := range rep.Ports {
+			free[i] = fmt.Sprint(p)
+		}
+		w("Оборвано участников раздач: %d. Исключения по портам: %s", rep.Cut, cmp.Or(strings.Join(free, ", "), "нет"))
+		w("Адресов, где оборвало и клиента без торрента: %d", rep.OtherCut)
+	} else {
+		w("Не включалась, только наблюдение")
+	}
+	w("Ходили к участникам раздач без признаков торрента: %d соединений, клиентов %d", rep.OtherConns, rep.OtherUsers)
 	w("Xray сам заблокировал соединений на IP без имени: %d", rep.XrayBlocked)
 
 	w("")
@@ -152,6 +199,9 @@ func torrentText(rep *torrentAnswer, list []nodes.View) string {
 		if t := v.Info.Torrent; t != nil && t.NoTCP {
 			note += ", старое ядро: начало торрента в TCP не видно"
 		}
+		if v.Torrent == nodeproto.TorrentBlock {
+			note += ", сейчас блокирует"
+		}
 		if v.Info.Xray == nil || v.Info.Xray.AccessLog == "" {
 			note += ", нет журнала Xray"
 		}
@@ -160,7 +210,7 @@ func torrentText(rep *torrentAnswer, list []nodes.View) string {
 	}
 
 	w("")
-	w("КЛИЕНТЫ (UDP / TCP / соединений TCP / неопознанных / минут с торрентом / IP-адресов / ноды / собеседников за 5 минут, до / похоже на обновление игры / порты собеседников / первый — последний раз)")
+	w("КЛИЕНТЫ (UDP / TCP / из TCP по поведению / соединений TCP / под вопросом адресов по пятиминуткам / под вопросом объём / минут с торрентом / IP-адресов / ноды / собеседников за 5 минут, до / похоже на обновление игры / порты собеседников / оборвано участников / первый — последний раз)")
 	for i, c := range rep.Clients {
 		where := make([]string, len(c.Nodes))
 		for j, n := range c.Nodes {
@@ -175,8 +225,8 @@ func torrentText(rep *torrentAnswer, list []nodes.View) string {
 		for j, p := range c.Swarm {
 			ports[j] = fmt.Sprintf("%d %s", p.Port, share(uint64(p.N), uint64(c.Met)))
 		}
-		w("клиент %d: %s / %s / %d / %d / %d / %d / %s / %d / %s / %s / %s — %s", i+1, sizeText(c.UDP), sizeText(c.TCP), c.Conns, c.Maybe, c.Times*5, len(c.IPs),
-			strings.Join(where, ","), c.Peers, game, cmp.Or(strings.Join(ports, ", "), "—"), c.First.Format(at), c.Last.Format(at))
+		w("клиент %d: %s / %s / %s / %d / %d / %s / %d / %d / %s / %d / %s / %s / %d / %s — %s", i+1, sizeText(c.UDP), sizeText(c.TCP), sizeText(c.Guess), c.Conns, c.Maybe, sizeText(c.MaybeTCP), c.Times*5, len(c.IPs),
+			strings.Join(where, ","), c.Peers, game, cmp.Or(strings.Join(ports, ", "), "—"), c.Cut, c.First.Format(at), c.Last.Format(at))
 	}
 	if more := rep.ClientsTotal - len(rep.Clients); more > 0 {
 		w("и ещё %d", more)
@@ -216,7 +266,7 @@ func torrentText(rep *torrentAnswer, list []nodes.View) string {
 		return cmp.Or(cmp.Compare(owners[b].conns, owners[a].conns), strings.Compare(a, b))
 	})
 	w("")
-	w("КОГО ЗАДЕЛИ БЫ БЕЗ ДОКАЗАТЕЛЬСТВ: чьи это адреса (соединений / клиентов / адресов / порты)")
+	w("КЛИЕНТЫ БЕЗ ТОРРЕНТА НА АДРЕСАХ УЧАСТНИКОВ: чьи это адреса (соединений / клиентов / адресов / порты)")
 	for _, k := range names {
 		x := owners[k]
 		w("%s: %d / %d / %d / %s", k, x.conns, len(x.users), x.places, strings.Join(x.ports, ", "))

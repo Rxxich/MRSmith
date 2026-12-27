@@ -1047,6 +1047,54 @@
   padding: 14px 18px 18px;
 }
 
+.tor-node {
+  display: grid;
+  gap: 8px;
+  align-content: space-between;
+  min-width: 0;
+}
+
+.tor-node > span {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.tor-node b {
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.tor-node small {
+  color: var(--ink-3);
+}
+
+.tor-node small.tor-bad {
+  color: var(--warn);
+}
+
+.tor-ports {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.tor-ports .field {
+  flex: 1 1 280px;
+  max-width: 520px;
+}
+
+.tor-ports .btn {
+  margin-top: 25px;
+}
+
+@media (max-width: 640px) {
+  .tor-ports .btn {
+    margin-top: 0;
+  }
+}
+
 .tor-bad {
   color: var(--warn);
 }

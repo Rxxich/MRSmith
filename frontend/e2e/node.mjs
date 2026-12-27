@@ -11,6 +11,7 @@ export async function startNode(base, code, version, other = {}) {
   const { nodeId, token } = await post('/agent/v1/enroll', { code, info })
   const node = {
     id: nodeId,
+    info,
     /** Share of the disk in use. */
     disk: 0.4,
     sync(more = {}) {

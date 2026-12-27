@@ -358,7 +358,15 @@ func (s *Server) agentSync(w http.ResponseWriter, r *http.Request) error {
 	}
 	// An agent that knows nothing of the watch says nothing of it either.
 	if in.Info.Torrent != nil {
-		res.Torrent = &nodeproto.TorrentSpec{Mode: s.nodes.TorrentMode(id)}
+		sp := &nodeproto.TorrentSpec{Mode: s.nodes.TorrentMode(id)}
+		if sp.Mode == nodeproto.TorrentBlock {
+			if !in.Info.Torrent.Block { // an agent before 1.2.3 can only count
+				sp.Mode = nodeproto.TorrentWatch
+			} else if sp.Ports, err = s.nodes.TorrentPorts(); err != nil {
+				return err
+			}
+		}
+		res.Torrent = sp
 	}
 	res.Certs = []nodeproto.CertSpec{}
 	if s.certs != nil {
