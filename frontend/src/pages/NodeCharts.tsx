@@ -74,6 +74,25 @@ const memory = (both: Figures['both']) =>
   )
 
 const LIVE_KEEP = 80e3
+const timeOf = (s: NodeMetrics) => new Date(s.at).getTime()
+
+/**
+ * Samples of every second, with the ordinary ones, taken every ten, where there
+ * are none. No two of them may be 12.5 s apart: the chart shows a hole then.
+ */
+function fillIn(live: NodeMetrics[], usual: NodeMetrics[]) {
+  const at = live.map(timeOf)
+  let i = 0
+  const alone = usual.filter((s) => {
+    const t = timeOf(s)
+    while (i < at.length && at[i] < t - 2400) i++
+    return i === at.length || at[i] > t + 1500
+  })
+  return [...live, ...alone].sort((a, b) => timeOf(a) - timeOf(b))
+}
+
+/** Until the tab is in sight again. */
+const inSight = () => new Promise<void>((r) => document.addEventListener('visibilitychange', () => r(), { once: true }))
 
 /**
  * Samples of every second while the page looks at them: each request waits
@@ -88,31 +107,35 @@ export function useLive(id: string, active: boolean) {
   useEffect(() => {
     if (!active || !clock) return
     let stop = false
-    let after = ''
+    let live: NodeMetrics[] = []
+    let usual: NodeMetrics[] = []
+    let asked = ''
+    let [after, had] = [0, 0].map((t) => new Date(t).toISOString())
     const pause = (ms: number) => new Promise((r) => window.setTimeout(r, ms))
     setSamples([])
     setState('wait')
     void (async () => {
       while (!stop) {
         if (document.hidden) {
-          await pause(500)
+          await inSight()
           continue
         }
         try {
-          const r = await api.get<NodeLive>(`nodes/${id}/live${after ? `?after=${encodeURIComponent(after)}` : ''}`)
+          const r = await api.get<NodeLive>(`nodes/${id}/live${asked}`)
           if (stop) return
           setState(r.ready ? 'on' : r.old ? 'old' : 'wait')
+          const more = r.usual || []
           if (r.samples.length) {
             after = r.samples[r.samples.length - 1].at
-            const newest = new Date(after).getTime()
-            if (r.ready) clock.sample(newest)
-            setSamples((prev) => {
-              const seen = prev.length ? prev[prev.length - 1].at : ''
-              const next = [...prev, ...r.samples.filter((s) => !seen || new Date(s.at) > new Date(seen))]
-              return next.filter((s) => new Date(s.at).getTime() > newest - LIVE_KEEP)
-            })
-          } else if (!after) {
-            after = new Date(0).toISOString()
+            clock.sample(new Date(after).getTime())
+          }
+          if (more.length) had = more[more.length - 1].at
+          asked = `?after=${encodeURIComponent(after)}&usual=${encodeURIComponent(had)}`
+          if (r.samples.length || more.length) {
+            const old = Math.max(new Date(after).getTime(), new Date(had).getTime()) - LIVE_KEEP
+            live = [...live, ...r.samples].filter((s) => timeOf(s) > old)
+            usual = [...usual, ...more].filter((s) => timeOf(s) > old)
+            setSamples(fillIn(live, usual))
           }
         } catch {
           if (stop) return

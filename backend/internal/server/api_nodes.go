@@ -282,6 +282,18 @@ func (s *Server) handleNodeAttacks(w http.ResponseWriter, r *http.Request) error
 	return nil
 }
 
+func (s *Server) handleNodeBreaks(w http.ResponseWriter, r *http.Request) error {
+	if err := s.nodesOn(); err != nil {
+		return err
+	}
+	b, err := s.nodes.Breaks(r.PathValue("id"))
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, b)
+	return nil
+}
+
 func (s *Server) handleNodePackages(w http.ResponseWriter, r *http.Request) error {
 	if err := s.nodesOn(); err != nil {
 		return err
@@ -362,15 +374,22 @@ func (s *Server) handleNodeLive(w http.ResponseWriter, r *http.Request) error {
 	if err := s.nodesOn(); err != nil {
 		return err
 	}
-	var after time.Time
-	if v := r.URL.Query().Get("after"); v != "" {
-		t, err := time.Parse(time.RFC3339Nano, v)
-		if err != nil {
-			return apperr.Bad("неверное время")
+	var after, usual time.Time
+	for k, to := range map[string]*time.Time{"after": &after, "usual": &usual} {
+		if v := r.URL.Query().Get(k); v != "" {
+			t, err := time.Parse(time.RFC3339Nano, v)
+			if err != nil {
+				return apperr.Bad("неверное время")
+			}
+			*to = t
 		}
-		after = t
 	}
-	out, err := s.nodes.Live(r.Context(), r.PathValue("id"), after)
+	// A page opened before 1.2.6 never says which ordinary samples it has: it
+	// would get the same ones at once, over and over.
+	if usual.IsZero() && !after.IsZero() {
+		usual = time.Now().Add(time.Hour)
+	}
+	out, err := s.nodes.Live(r.Context(), r.PathValue("id"), after, usual)
 	if err != nil {
 		return err
 	}

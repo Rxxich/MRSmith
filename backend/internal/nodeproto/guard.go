@@ -37,7 +37,7 @@ type GuardSpec struct {
 	Features  []string `json:"features,omitempty"`
 	BanTime   string   `json:"banTime,omitempty"`  // "1h", "1d", "7d"
 	SSHRate   int      `json:"sshRate,omitempty"`  // new SSH connections a minute
-	ScanRate  int      `json:"scanRate,omitempty"` // SYNs to closed ports a minute
+	ScanRate  int      `json:"scanRate,omitempty"` // closed ports one address may try a minute
 	SYNRate   int      `json:"synRate,omitempty"`  // new connections a second
 	ConnLimit int      `json:"connLimit,omitempty"`
 	// Whitelist passes every limit, ban and list.

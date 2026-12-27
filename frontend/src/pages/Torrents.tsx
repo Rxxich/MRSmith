@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
-import { IconFileDownload } from '@tabler/icons-react'
+import { IconFileDownload, IconHelpCircle } from '@tabler/icons-react'
 import { api, errorText, saveBlob } from '../lib/api'
 import { nameOf } from '../lib/attention'
 import { count, dateTime, fmtBytes, fmtNum, relTime } from '../lib/format'
@@ -10,6 +10,7 @@ import { Button, Field, Input, Loading, Notice, Segmented, Select } from '../ui/
 import { LineChart, sumPoints } from '../ui/chart'
 import { OwnerLine } from '../ui/ipinfo'
 import { useOverlay } from '../ui/overlay'
+import { TorrentHelp } from './TorrentHelp'
 
 type Range = 'hour' | 'day' | 'week'
 const RANGES: { value: Range; label: string }[] = [
@@ -79,6 +80,7 @@ export function Torrents() {
   }
   const [busy, setBusy] = useState('')
   const [ports, setPorts] = useState<string | null>(null)
+  const [help, setHelp] = useState(false)
   const nodes = useAsync(() => api.get<NodeList>('nodes'), [])
   const qs = new URLSearchParams({ range, ...(node ? { node } : {}) }).toString()
   const res = useAsync(() => api.get<TorrentReport>(`torrents?${qs}`), [qs])
@@ -151,10 +153,16 @@ export function Torrents() {
           <h1>Торренты</h1>
           <p>Сколько торрентов идёт через ноды и у каких клиентов. Блокировка рвёт только соединения с участниками раздач, клиентов она не банит.</p>
         </div>
-        <Button icon={<IconFileDownload size={17} />} busy={busy === 'report'} disabled={!r || r.secs === 0} onClick={save} title="Текстовый файл без имён, ID и IP клиентов: его можно передать для разбора">
-          Скачать отчёт
-        </Button>
+        <div className="row-flex">
+          <Button icon={<IconHelpCircle size={17} />} onClick={() => setHelp(true)}>
+            Справка
+          </Button>
+          <Button icon={<IconFileDownload size={17} />} busy={busy === 'report'} disabled={!r || r.secs === 0} onClick={save} title="Текстовый файл без имён, ID и IP клиентов: его можно передать для разбора">
+            Скачать отчёт
+          </Button>
+        </div>
       </div>
+      <TorrentHelp open={help} onClose={() => setHelp(false)} />
 
       <section className="panel">
         <div className="panel-head">

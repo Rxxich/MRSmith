@@ -55,6 +55,7 @@ type Agent struct {
 	watch   *nodeWatch
 	protect *protector
 	tor     *torrents
+	link    *linkWatch
 	// runCtx lives as long as the agent: jobs outlast a sync.
 	runCtx context.Context
 
@@ -95,6 +96,8 @@ func New(cfg *Config, log *slog.Logger) *Agent {
 	a.nearby = newNearby(a.client, cfg, a.now, log)
 	a.protect = newProtector(a)
 	a.tor = newTorrents(a)
+	a.link = newLinkWatch(a)
+	a.client.heard = a.link.heard
 	a.runCtx = context.Background()
 	return a
 }
@@ -150,6 +153,7 @@ func (a *Agent) gather(ctx context.Context) (req nodeproto.SyncRequest, pkgsGen 
 	info.Targets = a.targetInfo()
 	info.Xray = a.xrayStatus()
 	info.Addrs, info.Local = PublicAddrs(), a.nearby.place()
+	info.Breaks, req.Breaks = a.link.on.Load(), a.link.report()
 	csCtx, csCancel := context.WithTimeout(ctx, crowdSecTime)
 	a.cs.poll(csCtx)
 	a.cs.pollAlerts(csCtx)
@@ -228,6 +232,7 @@ func (a *Agent) sync(ctx context.Context, failures *int) time.Duration {
 	a.delivered(req.Samples)
 	a.cs.sent(csHash)
 	a.out.sent(req.Out)
+	a.link.sent(req.Breaks)
 	a.pkgs.delivered(pkgsGen)
 	ctx, cancel = context.WithTimeout(ctx, answerTime)
 	defer cancel()
@@ -289,6 +294,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	go a.nearby.run(ctx)
 	go a.waitLoop(ctx)
 	go a.out.run(ctx)
+	go a.link.run(ctx)
 	go a.tor.run(ctx)
 	go a.keepLoop(ctx)
 	go a.packagesLoop(ctx)

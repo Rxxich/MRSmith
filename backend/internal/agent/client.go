@@ -25,6 +25,8 @@ type Client struct {
 	// requests go to it past the reverse proxy, see near.go.
 	near   atomic.Pointer[string]
 	direct *http.Client
+	// heard gets the time each answer left the panel (nil: nobody does).
+	heard func(date string)
 }
 
 func NewClient(panel, token string) *Client {
@@ -83,7 +85,11 @@ func (c *Client) send(ctx context.Context, by *http.Client, base, token, method,
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
-	return by.Do(req)
+	res, err := by.Do(req)
+	if err == nil && by == c.http && c.heard != nil {
+		c.heard(res.Header.Get("Date"))
+	}
+	return res, err
 }
 
 // StatusError is an answer of the panel other than 2xx.

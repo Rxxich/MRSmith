@@ -4,6 +4,7 @@ import (
 	"context"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -65,21 +66,74 @@ func TestLive(t *testing.T) {
 	if more, _ := s.AddLive(id, nil); more {
 		t.Fatal("nobody asked for live samples")
 	}
-	v, err := s.Live(ctx, id, time.Time{})
-	if err != nil || len(v.Samples) != 1 || v.Samples[0].CPU != 7 || v.Ready {
+	v, err := s.Live(ctx, id, time.Time{}, time.Time{})
+	if err != nil || len(v.Usual) != 1 || v.Usual[0].CPU != 7 || len(v.Samples) != 0 || v.Ready {
 		t.Fatalf("the first look starts with ordinary samples: %+v %v", v, err)
 	}
-	if r := wait(t, s, id, nodeproto.WaitRequest{}); !r.Live {
-		t.Fatalf("the agent must be asked for samples: %+v", r)
+	if r := wait(t, s, id, nodeproto.WaitRequest{}); !r.Live || !r.Sync {
+		t.Fatalf("the agent must be asked for samples, and for those it has: %+v", r)
 	}
-	got := make(chan *LiveView, 1)
-	go func() { v, _ := s.Live(ctx, id, v.Samples[0].At); got <- v }()
-	time.Sleep(20 * time.Millisecond)
+	look := func(after, usual time.Time) chan *LiveView {
+		got := make(chan *LiveView, 1)
+		go func() { v, _ := s.Live(ctx, id, after, usual); got <- v }()
+		time.Sleep(20 * time.Millisecond)
+		return got
+	}
+	never, had := time.Unix(0, 0), v.Usual[0].At
+	got := look(never, had)
 	if more, _ := s.AddLive(id, []nodeproto.Metrics{{At: at, CPU: 50}, {At: at.Add(-time.Hour), CPU: 1}}); !more {
 		t.Fatal("somebody looks")
 	}
-	if v := <-got; len(v.Samples) != 1 || v.Samples[0].CPU != 50 || !v.Ready {
+	if v := <-got; len(v.Samples) != 1 || v.Samples[0].CPU != 50 || len(v.Usual) != 0 || !v.Ready {
 		t.Fatalf("the new sample: %+v", v)
+	}
+
+	// The ordinary sample between the two comes last: without it the chart has a hole.
+	got = look(at, had)
+	if _, err := s.Sync(id, nodeproto.SyncRequest{Samples: []nodeproto.Metrics{{At: at.Add(-10 * time.Second), CPU: 8}}}, "203.0.113.5"); err != nil {
+		t.Fatal(err)
+	}
+	if v := <-got; len(v.Samples) != 0 || len(v.Usual) != 1 || v.Usual[0].CPU != 8 {
+		t.Fatalf("a late ordinary sample: %+v", v)
+	}
+	// Nothing new: the answer waits.
+	select {
+	case v := <-look(at, at.Add(-10*time.Second)):
+		t.Fatalf("answered at once: %+v", v)
+	default:
+	}
+}
+
+// A hidden tab is shown again. The agent waits since before that, with the word
+// that samples are going: it must not sit out the rest of that wait.
+func TestLiveAgain(t *testing.T) {
+	s, id := linkedNode(t, nodeproto.ModeObserve)
+	var ahead atomic.Int64
+	s.now = func() time.Time { return time.Now().Add(time.Duration(ahead.Load())) }
+	look := func() {
+		if _, err := s.Live(context.Background(), id, time.Time{}, time.Time{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	look()
+	if r := wait(t, s, id, nodeproto.WaitRequest{}); !r.Live {
+		t.Fatalf("somebody looks: %+v", r)
+	}
+	got := make(chan *nodeproto.WaitResponse, 1)
+	go func() { got <- wait(t, s, id, nodeproto.WaitRequest{Live: true}) }()
+	time.Sleep(20 * time.Millisecond)
+	ahead.Store(int64(watchFor + time.Second))
+	if more, _ := s.AddLive(id, nil); more {
+		t.Fatal("nobody looks any more")
+	}
+	look()
+	select {
+	case <-got:
+	case <-time.After(time.Second):
+		t.Fatal("the agent is not told that somebody looks again")
+	}
+	if r := wait(t, s, id, nodeproto.WaitRequest{}); !r.Live {
+		t.Fatalf("somebody looks again: %+v", r)
 	}
 }
 

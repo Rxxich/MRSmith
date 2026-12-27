@@ -244,7 +244,8 @@ func (p *protector) fillLists(ctx context.Context, sp *nodeproto.GuardSpec) {
 // guardRender changes when the agent builds the table differently: a node
 // with the old table gets the new one at the next start.
 // 2: hit sets renewed by every packet ("update"), for the time of the last hit.
-const guardRender = "2"
+// 3: the anti-scan counts ports, not packets.
+const guardRender = "3"
 
 // shapeOf is the spec without the list contents: a change in it reloads
 // the table, a change in a list only refills its sets.
@@ -457,6 +458,8 @@ func renderGuard(sp *nodeproto.GuardSpec, ssh []int, open []portRange) string {
 	has := func(f string) bool { return slices.Contains(sp.Features, f) }
 	sr, sb := sp.SSHRate, sp.SSHRate+4
 	scr, syr, syb := sp.ScanRate, sp.SYNRate, sp.SYNRate*2
+	// Under suspicion fewer new ports are let pass: a slow scan is banned too.
+	scx := max(scr/10, 1)
 	wl4, wl6 := split4and6(sp.Whitelist)
 	ex4, ex6 := split4and6(sp.Exclude)
 	var b strings.Builder
@@ -475,6 +478,9 @@ func renderGuard(sp *nodeproto.GuardSpec, ssh []int, open []portRange) string {
 		w("    set wl%s { type %s; flags interval; auto-merge;%s }", v, typ, elements(wl))
 		w("    set ban%s { type %s; size 65536; flags dynamic,timeout; timeout %s; }", v, typ, sp.BanTime)
 		w("    set sus%s { type %s; size 65536; flags dynamic,timeout; timeout 1h; }", v, typ)
+		if has(nodeproto.FeatScan) {
+			w("    set knock%s { type %s . inet_service; size 65536; flags dynamic,timeout; timeout 10m; }", v, typ)
+		}
 		for _, m := range []string{"m_ssh", "m_sshx", "m_scan", "m_scanx"} {
 			w("    set %s%s { type %s; size 65536; flags dynamic,timeout; timeout 10m; }", m, v, typ)
 		}
@@ -587,8 +593,7 @@ func renderGuard(sp *nodeproto.GuardSpec, ssh []int, open []portRange) string {
 	}
 	if has(nodeproto.FeatScan) {
 		w(`
-        tcp flags & (fin|syn|rst|ack) == syn tcp dport != @open_tcp tcp dport != @ssh_tcp update @m_scan4 { ip saddr limit rate over %d/minute burst %d packets } jump scan_over
-        tcp flags & (fin|syn|rst|ack) == syn tcp dport != @open_tcp tcp dport != @ssh_tcp update @m_scan6 { ip6 saddr limit rate over %d/minute burst %d packets } jump scan_over`, scr, scr, scr, scr)
+        tcp flags & (fin|syn|rst|ack) == syn tcp dport != @open_tcp tcp dport != @ssh_tcp jump scan`)
 	}
 	if has(nodeproto.FeatSYN) {
 		w(`
@@ -614,7 +619,22 @@ func renderGuard(sp *nodeproto.GuardSpec, ssh []int, open []portRange) string {
         ip6 saddr @sus6 update @m_scanx6 { ip6 saddr limit rate over %d/minute burst %d packets } add @ban6 { ip6 saddr } counter name c_scan drop
         meta nfproto ipv4 add @sus4 { ip saddr } counter name c_scan
         meta nfproto ipv6 add @sus6 { ip6 saddr } counter name c_scan
-    }`, sr, sb*3, sr, sb*3, scr, scr*2, scr, scr*2)
+    }`, sr, sb*3, sr, sb*3, scx, scr*2, scx, scr*2)
+	if has(nodeproto.FeatScan) {
+		// A port counts once in ten minutes. Members of a download knock for
+		// hours at the one port a client had there, many times a minute, and
+		// clients of the node may come from the same address. When the memory of
+		// ports is full, every packet counts.
+		w(`
+    chain scan {
+        ip saddr . tcp dport @knock4 return
+        ip6 saddr . tcp dport @knock6 return
+        add @knock4 { ip saddr . tcp dport }
+        add @knock6 { ip6 saddr . tcp dport }
+        update @m_scan4 { ip saddr limit rate over %d/minute burst %d packets } jump scan_over
+        update @m_scan6 { ip6 saddr limit rate over %d/minute burst %d packets } jump scan_over
+    }`, scr, scr, scr, scr)
+	}
 	if has(nodeproto.FeatBL) {
 		w("")
 		w("    chain blocklists {")

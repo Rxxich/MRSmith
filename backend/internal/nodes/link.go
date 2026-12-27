@@ -58,6 +58,14 @@ func (l *link) wake() {
 	}
 }
 
+// came wakes the pages that wait for samples.
+func (l *link) came() {
+	if l.fresh != nil {
+		close(l.fresh)
+		l.fresh = nil
+	}
+}
+
 // linkOf returns the link of a node (nil: no such node). Call with s.mu held.
 func (s *Service) linkOf(id string) *link {
 	l := s.live[id]
@@ -164,32 +172,33 @@ func (s *Service) AddLive(id string, ms []nodeproto.Metrics) (bool, error) {
 		l.live = append(l.live, m)
 	}
 	l.live = dropBefore(l.live, now.Add(-liveKeep))
-	if l.fresh != nil {
-		close(l.fresh)
-		l.fresh = nil
-	}
+	l.came()
 	return l.watch.After(now), nil
 }
 
 // LiveView is a part of the last minute.
 type LiveView struct {
 	Samples []nodeproto.Metrics `json:"samples"`
+	// Usual are the ordinary samples of the same time. They fill the chart in
+	// where there are none of a second: before the first look, and while the
+	// page was hidden. The last of them reach the panel after that look.
+	Usual []nodeproto.Metrics `json:"usual,omitempty"`
 	// Ready: the agent sends samples every second.
 	Ready bool `json:"ready"`
 	// Old: the agent of this node cannot do it.
 	Old bool `json:"old,omitempty"`
 }
 
-// Live returns the samples after a moment, waiting a few seconds for one.
-// The first call (after is zero) begins with the ordinary samples, so the
-// chart does not start empty.
-func (s *Service) Live(ctx context.Context, id string, after time.Time) (*LiveView, error) {
+// Live returns the samples of a second after one moment and the ordinary ones
+// after another, waiting a few seconds for one. The first call (both are
+// zero) does not wait.
+func (s *Service) Live(ctx context.Context, id string, after, usual time.Time) (*LiveView, error) {
 	if _, err := s.get(id); err != nil {
 		return nil, err
 	}
 	timer := time.NewTimer(5 * time.Second)
 	defer timer.Stop()
-	first := after.IsZero()
+	first := after.IsZero() && usual.IsZero()
 	for {
 		s.mu.Lock()
 		lv := s.live[id]
@@ -200,16 +209,15 @@ func (s *Service) Live(ctx context.Context, id string, after time.Time) (*LiveVi
 		l, now := &lv.link, s.now()
 		if !l.watch.After(now) {
 			l.live = nil
+			l.sync = true // the agent has ordinary samples it has not sent yet
 			l.wake()
 		}
 		l.watch = now.Add(watchFor)
 		out := &LiveView{Samples: []nodeproto.Metrics{}, Ready: len(l.live) > 0}
 		out.Old = !out.Ready && now.Sub(l.waitAt) > linkFresh && now.Sub(lv.lastSeen) < offlineAfter
-		if first {
-			for _, m := range lv.recent {
-				if m.At.After(now.Add(-liveKeep)) && (len(l.live) == 0 || m.At.Before(l.live[0].At)) {
-					out.Samples = append(out.Samples, m)
-				}
+		for _, m := range lv.recent {
+			if m.At.After(usual) && m.At.After(now.Add(-liveKeep)) {
+				out.Usual = append(out.Usual, m)
 			}
 		}
 		for _, m := range l.live {
@@ -217,7 +225,7 @@ func (s *Service) Live(ctx context.Context, id string, after time.Time) (*LiveVi
 				out.Samples = append(out.Samples, m)
 			}
 		}
-		if first || len(out.Samples) > 0 {
+		if first || len(out.Samples)+len(out.Usual) > 0 {
 			s.mu.Unlock()
 			return out, nil
 		}

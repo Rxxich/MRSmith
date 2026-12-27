@@ -510,6 +510,14 @@ async function run() {
     await send('DELETE', `nodes/${own.id}`)
   }, /HTTP 400 .*\/torrents\/ports/)
 
+  await step('The help of «Торренты» says that it is an experiment, and closes', async () => {
+    await page.go(`${base}/infra/torrents`)
+    await page.click('button', 'Справка')
+    await page.until('the help', `document.querySelector('dialog[open]')?.innerText.includes('экспериментальный режим')`)
+    await page.click('dialog[open] button', 'Понятно')
+    await page.until('the help to close', `!document.querySelector('dialog[open]')`)
+  })
+
   await step('«Россия» passes over a server ticked in its settings', async () => {
     const from = Math.floor(Date.now() / 300_000) * 300_000 - 900_000
     await node.sync({ xray: [{ from: new Date(from).toISOString(), conns: [{ u: '101', ip: '198.51.100.9', n: 7 }], dests: [{ u: '101', ip: '198.51.100.9', h: 'shop.ozon.ru', p: 443, n: 7, s: 10 }] }] })
@@ -557,6 +565,93 @@ async function run() {
     await page.click('button', 'Все его запросы')
     await page.until('the requests', `document.querySelectorAll('.hit:not(.fetcher-th)').length === 2 && document.querySelector('.who-chip')?.innerText.includes('303')`)
   })
+
+  await step('Digits that turn stay under the server opened over them', async () => {
+    await page.go(`${base}/infra/nodes`)
+    await page.until('a digit that turns', `document.querySelector('.srv-item .ctr-cell')`, 30_000)
+    // Every frame while it slides out: what lies on top where a digit is behind it.
+    await page.get(`(() => {
+      const w = (window.__digits = { under: 0, over: 0 })
+      const look = () => {
+        const edge = document.querySelector('.drawer')?.getBoundingClientRect().left ?? Infinity
+        for (const c of document.querySelectorAll('.srv-item .ctr-cell')) {
+          const r = c.getBoundingClientRect()
+          if (c.style.visibility !== 'hidden' && r.left > edge) w[document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === c ? 'over' : 'under']++
+        }
+        requestAnimationFrame(look)
+      }
+      look()
+    })()`)
+    await page.click('row', 'Испытание')
+    await page.until('the panel', `document.querySelector('.drawer')?.getBoundingClientRect().right <= innerWidth + 1`)
+    const { under, over } = await page.get('window.__digits')
+    if (over) throw new Error(`Digits lay over the server ${over} times`)
+    if (!under) throw new Error('No digit turned while the server was opened: nothing was checked')
+  }, usual)
+
+  await step('The last minute has no holes: after the hour, and after a tab that was hidden', async () => {
+    await page.go(`${base}/infra/nodes`)
+    const own = await addNode({ hostname: 'Живой' })
+    await page.text('подключилась', 15_000)
+    await page.click('dialog[open] button', 'Готово')
+    const asked = () => page.get(`performance.getEntriesByType('resource').filter((e) => e.name.includes('/metrics')).length`)
+    const pieces = `[...document.querySelectorAll('.drawer .chart path[stroke-linecap]')].map((x) => x.getAttribute('d').split('M').length - 1)`
+    const whole = async (when) => {
+      await page.until(`samples of a second ${when}`, `document.querySelectorAll('.drawer .chart').length >= 4`)
+      await wait(2500)
+      await own.report() // later than the first of them, as it happens
+      await page.until(`lines without holes ${when}`, `(() => { const n = ${pieces}; return n.length >= 6 && n.every((x) => x === 1) })()`, 5000).catch(async (e) => {
+        throw new Error(`${e.message}; pieces: ${await page.get(`${pieces}.join()`)}`)
+      })
+    }
+    const show = (yes) => page.get(`(() => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => ${!yes} }); document.dispatchEvent(new Event('visibilitychange')) })()`)
+    try {
+      await page.go(`${base}/infra/nodes/${own.id}`)
+      await page.until('the hour', `document.querySelectorAll('.drawer .chart').length >= 4`)
+      own.everySecond()
+      own.pass(40)
+      await page.click('.drawer .segmented button', '1 мин')
+      await whole('after the hour')
+      await show(false)
+      own.pass(40)
+      await wait(500)
+      await show(true)
+      await whole('after a hidden tab')
+      const before = await asked()
+      await page.click('.drawer .segmented button', 'Час')
+      for (let i = 0; i < 30 && (await asked()) === before; i++) await wait(100)
+      if ((await asked()) === before) throw new Error('The hour stands still for a while on the way back')
+    } finally {
+      own.stop()
+      await send('DELETE', `nodes/${own.id}`)
+    }
+  }, usual)
+
+  await step('Breaks of the connection are listed, one opens the charts around it', async () => {
+    await page.go(`${base}/infra/nodes`)
+    const own = await addNode({ hostname: 'Обрывистый', breaks: true })
+    await page.text('подключилась', 15_000)
+    await page.click('dialog[open] button', 'Готово')
+    try {
+      await page.go(`${base}/infra/nodes/${own.id}`)
+      await page.text('обрывов не было')
+      const at = (ago) => new Date(Date.now() - ago * 1000).toISOString()
+      await own.sync({ breaks: [{ from: at(600), to: at(572), kind: 'net' }, { from: at(300), to: at(275), kind: 'stall' }] })
+      await page.go(`${base}/infra/nodes/${own.id}`)
+      await page.text('Сервер был без интернета')
+      await page.text('Сервер замирал')
+      await page.text('28 с')
+      await page.size(390, 844)
+      const over = await page.get(`(() => { const t = document.querySelector('.brk-table').parentElement; return t.scrollWidth - t.clientWidth })()`)
+      await page.size(1366, 860)
+      if (over > 0) throw new Error(`On a phone it goes ${over} px past the edge`)
+      await page.click('.drawer .atk-row', 'Сервер был без интернета')
+      await page.until('the charts around it', `document.querySelector('.drawer .zoombar')`)
+    } finally {
+      own.stop()
+      await send('DELETE', `nodes/${own.id}`)
+    }
+  }, usual)
 
   // A month of a chart is made of averages: a surge must not drown in them.
   await step('A surge stays visible on the chart of a month', async () => {
@@ -710,7 +805,7 @@ async function run() {
 
 console.log(`Interface tests, ${base}`)
 const began = Date.now()
-// About a minute is usual. Far beyond that something hangs.
+// Two minutes are usual. Far beyond that something hangs.
 setTimeout(() => {
   console.log('  FAIL  not finished in 4 minutes')
   void tidy().finally(() => process.exit(1))

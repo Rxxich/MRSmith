@@ -12,7 +12,7 @@ import { crowdsecLine } from './NodeCrowdSec'
 
 /** What each feature does, in the words of remnanode-tools. */
 const FEATURES: { id: string; title: string; hint: (s: GuardSettings) => string }[] = [
-  { id: 'scan', title: 'Анти-скан портов', hint: () => 'SYN на закрытые порты: сначала подозрение, при продолжении — бан' },
+  { id: 'scan', title: 'Анти-скан портов', hint: () => 'перебор закрытых портов: сначала подозрение, при продолжении — бан' },
   { id: 'ssh', title: 'Защита SSH от перебора', hint: (s) => `больше ${s.sshRate} подключений в минуту с IP — сначала drop, потом бан` },
   { id: 'syn', title: 'Лимит SYN-флуда с одного IP', hint: (s) => `${s.synRate} новых соединений в секунду с адреса, лишнее отбрасывается без бана` },
   { id: 'icmp', title: 'Лимит пинга', hint: () => 'не больше 10 ICMP echo в секунду с адреса' },
@@ -288,7 +288,7 @@ export function Protect() {
             <Field label="SSH: подключений в минуту">
               {(id) => <Input id={id} mono type="number" value={form.sshRate} onChange={(e) => set('sshRate', Number(e.target.value))} />}
             </Field>
-            <Field label="Анти-скан: попыток в минуту">
+            <Field label="Анти-скан: портов в минуту">
               {(id) => <Input id={id} mono type="number" value={form.scanRate} onChange={(e) => set('scanRate', Number(e.target.value))} />}
             </Field>
             <Field label="SYN: соединений в секунду с IP">

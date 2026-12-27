@@ -335,6 +335,7 @@ func (s *Server) routes() {
 	a.HandleFunc("GET /api/nodes/{id}/metrics", s.authed(s.handleNodeMetrics))
 	a.HandleFunc("GET /api/nodes/{id}/live", s.authed(s.handleNodeLive))
 	a.HandleFunc("GET /api/nodes/{id}/attacks", s.authed(s.handleNodeAttacks))
+	a.HandleFunc("GET /api/nodes/{id}/breaks", s.authed(s.handleNodeBreaks))
 	a.HandleFunc("GET /api/nodes/{id}/packages", s.authed(s.handleNodePackages))
 	a.HandleFunc("GET /api/nodes/{id}/containers", s.authed(s.handleNodeContainers))
 	a.HandleFunc("GET /api/nodes/{id}/containers/{name}/log", s.authed(s.handleContainerLog))

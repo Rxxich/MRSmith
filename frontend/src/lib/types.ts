@@ -735,6 +735,8 @@ export interface NodeInfo {
   /** How the server is tuned: optimization, sshd, updates. */
   system?: SystemStatus
   packages?: PackagesStatus
+  /** The agent looks after the server's connection: agents since 1.2.6 that have somebody to ask. */
+  breaks?: boolean
 }
 
 /** The pending package updates in numbers; the list comes apart. */
@@ -1186,6 +1188,20 @@ export interface NodeAttack {
   full?: boolean
 }
 
+/** A time the server was cut off or stood still. */
+export interface NodeBreak {
+  from: string
+  to: string
+  kind: 'net' | 'stall' | 'reboot'
+}
+
+export interface NodeBreaks {
+  /** When the agent began to look after the connection. */
+  since?: string
+  /** The newest first. */
+  list: NodeBreak[]
+}
+
 export interface NodeView {
   id: string
   name: string
@@ -1248,6 +1264,8 @@ export interface NodeHistory {
 /** Samples of every second, as they come. */
 export interface NodeLive {
   samples: NodeMetrics[]
+  /** The ordinary ones of the same time: they fill in where there are none of a second. */
+  usual?: NodeMetrics[]
   /** The agent sends them already. */
   ready: boolean
   /** The agent of this node cannot do it. */

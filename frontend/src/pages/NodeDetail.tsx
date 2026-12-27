@@ -43,6 +43,7 @@ import { Menu } from '../ui/menu'
 import { Modal, useOverlay } from '../ui/overlay'
 import { AgentUpdate, MODE_LABEL } from './NodeAgent'
 import { AttackBanner, AttackList, useAttacks } from './NodeAttacks'
+import { BreakList } from './NodeBreaks'
 import { CheckPanel } from './NodeCheck'
 import { Containers } from './NodeContainers'
 import { CrowdSecCard } from './NodeCrowdSec'
@@ -267,7 +268,19 @@ function NodePage({
   const fresh = tab === 'charts' && range !== 'minute' && (!zoom || zoom.to > Date.now() - 60_000)
   useInterval(() => hist.poll(), near ? 10_000 : 60_000, fresh)
   useInterval(() => spent.poll(), 60_000, fresh)
+  // Back from the minute or from another tab: the charts are as old as the stay there.
+  useEffect(() => {
+    if (!fresh) return
+    hist.poll()
+    spent.poll()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fresh])
   const attacks = useAttacks(n, tab === 'charts')
+  const showCharts = (from: number, to: number) => {
+    if (range === 'minute') setRangeOnly('hour')
+    setZoom({ from, to })
+    document.querySelector('.drawer-scroll')?.scrollTo({ top: 0, behavior: 'smooth' })
+  }
   const changed = useCallback(() => {
     void nodeList.reload()
     void attention.reload()
@@ -395,14 +408,12 @@ function NodePage({
             )}
             {attacks.length > 0 && (
               <div className="atk-list">
-                <AttackList
-                  attacks={attacks}
-                  onShow={(from, to) => {
-                    if (range === 'minute') setRangeOnly('hour')
-                    setZoom({ from, to })
-                    document.querySelector('.drawer-scroll')?.scrollTo({ top: 0, behavior: 'smooth' })
-                  }}
-                />
+                <AttackList attacks={attacks} onShow={showCharts} />
+              </div>
+            )}
+            {n.info.breaks && (
+              <div className="atk-list">
+                <BreakList node={n} onShow={showCharts} />
               </div>
             )}
           </>

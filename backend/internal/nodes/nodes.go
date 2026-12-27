@@ -133,6 +133,7 @@ type live struct {
 	link      link
 	watch     watch
 	csDown    time.Time // CrowdSec fails since then, see crowdsec.go
+	breaks    bool      // since when the agent looks after the connection is written
 }
 
 type Service struct {
@@ -617,6 +618,7 @@ func (s *Service) Sync(id string, req nodeproto.SyncRequest, ip string) (*nodepr
 	l.lastSeen, l.heard, l.ip = now, true, ip
 	l.crowdsec(info.CrowdSec, csBusy, now)
 	var pts []point
+	last, first := l.lastAt, time.Time{}
 	sort.Slice(req.Samples, func(i, j int) bool { return req.Samples[i].At.Before(req.Samples[j].At) })
 	for _, m := range req.Samples {
 		// A clock far off would break the charts; such samples are dropped.
@@ -625,6 +627,9 @@ func (s *Service) Sync(id string, req nodeproto.SyncRequest, ip string) (*nodepr
 		}
 		if !saneMetrics(&m) {
 			continue
+		}
+		if first.IsZero() {
+			first = m.At
 		}
 		pts = append(pts, l.add(m)...)
 		b, e := l.watch.add(m, busy, channel)
@@ -652,14 +657,19 @@ func (s *Service) Sync(id string, req nodeproto.SyncRequest, ip string) (*nodepr
 	if persist {
 		l.saved = now
 	}
+	if !first.IsZero() {
+		l.link.came()
+	}
+	news := info.Breaks && (len(req.Breaks) > 0 || !l.breaks)
+	l.breaks = info.Breaks
 	s.mu.Unlock()
 	s.write(id, pts, now)
 
 	// The record on disk changes when the node changes, and now and then
 	// to keep LastSeen roughly right across restarts.
-	name := id
+	name, joined := id, time.Time{}
 	_, err := store.Modify(s.db, store.Nodes, id, func(n *Node) error {
-		name = n.Name
+		name, joined = n.Name, n.JoinedAt
 		if reflect.DeepEqual(n.Info, info) && n.LastIP == ip && !persist {
 			return errUnchanged
 		}
@@ -673,6 +683,14 @@ func (s *Service) Sync(id string, req nodeproto.SyncRequest, ip string) (*nodepr
 		return nil, err
 	}
 	s.attackNews(id, name, began, ended)
+	// The kernel started after the last sample: the server was away between the
+	// two. Another server in the node's place is no restart.
+	if info.Breaks && !last.IsZero() && !first.IsZero() && info.BootTime.After(last) && joined.Before(last) {
+		req.Breaks, news = append(req.Breaks, nodeproto.Break{From: last, To: first, Kind: nodeproto.BreakReboot}), true
+	}
+	if news {
+		s.saveBreaks(id, req.Breaks, now)
+	}
 	if req.Packages != nil {
 		s.savePackages(id, req.Packages.Items)
 	}
@@ -1226,6 +1244,7 @@ func (s *Service) forget(id string) {
 	s.dropJobs(id, nil)
 	s.forgetHistory(id)
 	_ = s.db.Delete(store.Meta, attackKey(id))
+	_ = s.db.Delete(store.Meta, breaksKey(id))
 	_ = s.db.Delete(store.Meta, packagesKey(id))
 }
 

@@ -147,6 +147,36 @@
   overflow-wrap: anywhere;
 }
 
+/* ---- text to read ---------------------------------------------------------- */
+
+.help {
+  color: var(--ink-2);
+}
+
+.help :is(h3, b, dt) {
+  color: var(--ink);
+}
+
+.help h3 {
+  margin: 22px 0 8px;
+}
+
+.help .facts {
+  grid-template-columns: max-content minmax(0, 1fr);
+  column-gap: 20px;
+}
+
+.help :is(ul, ol) {
+  display: grid;
+  gap: 7px;
+  margin: 0;
+  padding-left: 20px;
+}
+
+.help li::marker {
+  color: var(--ink-3);
+}
+
 /* ---- something folded ------------------------------------------------------ */
 
 summary {
@@ -376,6 +406,8 @@ summary:hover::before {
   vertical-align: bottom;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+  /* The order of the cells is their own matter: they showed through a window opened over them. */
+  isolation: isolate;
 }
 
 .ctr-col {

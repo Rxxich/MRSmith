@@ -1486,6 +1486,17 @@ label.pkg-sec:hover {
   min-width: 150px;
 }
 
+/* Only three columns: they fit a phone. */
+@media (max-width: 640px) {
+  .brk-table :is(th, td) {
+    padding-inline: 8px;
+  }
+
+  .brk-table td:nth-child(2) {
+    min-width: 0;
+  }
+}
+
 /* ---- the check of a node: sites, speeds, region ------------------------------ */
 
 .chk-speeds {

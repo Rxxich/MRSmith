@@ -65,6 +65,40 @@ func TestRenderGuard(t *testing.T) {
 	if !strings.Contains(conf, "ct count over 500 } counter name c_connlimit drop") || strings.Contains(conf, "jump blocklists") || strings.Contains(conf, "jump ssh_over") {
 		t.Errorf("conn only:\n%s", conf)
 	}
+	if strings.Contains(conf, "knock") || strings.Contains(conf, "jump scan") {
+		t.Errorf("anti-scan without the feature:\n%s", conf)
+	}
+}
+
+// Members of a download knock at one closed port for hours: only an address
+// that tries many ports is a scanner.
+func TestRenderScanCountsPorts(t *testing.T) {
+	sp := testSpec()
+	conf := renderGuard(sp, []int{22}, []portRange{{443, 443}})
+	input, rest, _ := strings.Cut(conf, "chain ssh_over {")
+	if !strings.Contains(input, "== syn tcp dport != @open_tcp tcp dport != @ssh_tcp jump scan\n") || strings.Contains(input, "@m_scan") {
+		t.Errorf("packets are counted before their port is looked at:\n%s", input)
+	}
+	_, scan, _ := strings.Cut(rest, "chain scan {")
+	scan, _, _ = strings.Cut(scan, "}\n\n")
+	for _, v := range []string{"4", "6"} {
+		if !strings.Contains(conf, "set knock"+v+" { type ipv"+v+"_addr . inet_service; size 65536; flags dynamic,timeout; timeout 10m; }") {
+			t.Errorf("no memory of ports for IPv%s", v)
+		}
+		known, add, count := strings.Index(scan, "@knock"+v+" return"), strings.Index(scan, "add @knock"+v), strings.Index(scan, "@m_scan"+v)
+		if known < 0 || add < known || count < add {
+			t.Errorf("IPv%s: a known port must leave first, then be noted, then counted: %d, %d, %d", v, known, add, count)
+		}
+	}
+	for rate, want := range map[int][2]string{
+		20: {"limit rate over 20/minute burst 20 packets } jump scan_over", "limit rate over 2/minute burst 40 packets } add @ban4"},
+		5:  {"limit rate over 5/minute burst 5 packets } jump scan_over", "limit rate over 1/minute burst 10 packets } add @ban4"},
+	} {
+		sp.ScanRate = rate
+		if conf := renderGuard(sp, []int{22}, nil); !strings.Contains(conf, want[0]) || !strings.Contains(conf, want[1]) {
+			t.Errorf("%d ports a minute: no %q in\n%s", rate, want, conf)
+		}
+	}
 }
 
 // fakeNode records the commands of the protector.
