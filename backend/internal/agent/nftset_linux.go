@@ -72,11 +72,15 @@ func setMessages(orders []setOrder) (out []byte, answers int) {
 			}
 			var list []byte
 			n := 0
-			for _, k := range o.places {
+			for i, k := range o.places {
 				if k.Addr().Is4() != (v == "4") {
 					continue
 				}
-				list = append(list, nlAttr(1|nlaNested, nlAttr(1|nlaNested, nlAttr(1, placeKey(k))))...)
+				key := placeKey(k)
+				if o.ports != nil {
+					key = append(binary.BigEndian.AppendUint16(key, o.ports[i]), 0, 0)
+				}
+				list = append(list, nlAttr(1|nlaNested, nlAttr(1|nlaNested, nlAttr(1, key)))...)
 				if n++; n == setChunk {
 					put(o.verb, o.set+v, list)
 					list, n = nil, 0

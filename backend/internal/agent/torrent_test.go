@@ -107,6 +107,35 @@ func TestTorrentWatch(t *testing.T) {
 	}
 }
 
+// Switched inside five minutes: the counts before and after are two windows,
+// and neither takes the place of the other.
+func TestTorrentSplit(t *testing.T) {
+	now := time.Date(2026, 12, 26, 12, 1, 0, 0, time.UTC)
+	w := testTorrents(t, &now)
+	var all uint64
+	read := func(ago time.Duration, more uint64) {
+		now, all = now.Add(ago), all+more
+		w.account(torrentRead{all: all}, now)
+		w.last, w.readAt = torrentRead{all: all}, now
+	}
+	w.readAt = now
+	read(30*time.Second, 100)
+	for range 2 {
+		w.closeLocked()
+		w.last, all = torrentRead{}, 0
+		read(30*time.Second, 7)
+	}
+	read(4*time.Minute, 1)
+	now = now.Add(5 * time.Minute)
+	var got []string
+	for _, g := range w.take() {
+		got = append(got, fmt.Sprint(g.From.Format("15:04:05"), " ", g.All))
+	}
+	if want := "[12:00:00 100 12:01:30 7 12:02:00 7 12:05:00 1]"; fmt.Sprint(got) != want {
+		t.Errorf("%v, want %s", got, want)
+	}
+}
+
 // A port that was a torrent goes to another client: the new one is not blamed.
 func TestTorrentPortReused(t *testing.T) {
 	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
@@ -452,10 +481,10 @@ func TestTorrentTable(t *testing.T) {
 			t.Errorf("the watch must only count, found %q", bad)
 		}
 	}
-	if !strings.Contains(full, "@ih,0,128") || strings.Contains(old, "@ih") {
+	if strings.Count(full, "@ih,0,40 0x0000000d06") != 2 || !strings.Contains(full, "@ih,0,128") || strings.Contains(old, "@ih") {
 		t.Error("TCP signs: with them on new kernels, without on old ones")
 	}
-	for _, want := range []string{"udp dport { 27032 } goto ask", "5222", "8802, 27032 } return", "reject with tcp reset", "        drop\n", "@coded4 update @bad4"} {
+	for _, want := range []string{"@ih,0,40 0x0000000d06", "tcp sport @stale4 jump guess", "udp dport { 27032 } goto ask", "5222", "8802, 27032 } return", "reject with tcp reset", "        drop\n", "@coded4 jump guilty"} {
 		if !strings.Contains(cuts, want) {
 			t.Errorf("blocking has no %q", want)
 		}
@@ -581,13 +610,29 @@ func TestTorrentHandle(t *testing.T) {
 	if st := w.status(); !there || st.Mode == "" || st.NoTCP || st.Error != "" {
 		t.Fatalf("not put back: %+v", st)
 	}
-	// To blocking and back; what is known of the peers goes into the new table.
-	w.last = torrentRead{conns: map[torrentFlow]uint64{torFlow("5.5.5.5:6881", 50001): 9}, mates: []torrentFlow{torFlow("[2a00::5]:6881", 40001)}}
+	// To blocking and back; what the kernel knows of the peers goes into the
+	// new table, whether or not the agent has read it lately.
+	inKernel := map[string]string{"peers4": `["5.5.5.5", 6881]`, "coded4": `["5.5.5.6", 7000]`, "wary4": `["5.5.5.7", 7001]`, "bad6": `["2a00::8", 7002]`, "mates6": `["2a00::5", 6881, 40001]`}
+	w.nft = func(_ context.Context, args ...string) ([]byte, error) {
+		set := args[len(args)-1]
+		if inKernel[set] == "" {
+			return nil, errors.New("No such file or directory")
+		}
+		return []byte(`{"nftables": [{"set": {"name": "` + set + `", "elem": [{"elem": {"val": {"concat": ` + inKernel[set] + `}, "expires": 60}}]}}]}`), nil
+	}
 	block := &nodeproto.TorrentSpec{Mode: nodeproto.TorrentBlock, Ports: []int{27032, 0, 70000}}
 	w.handle(ctx, block)
-	if st := w.status(); st.Mode != nodeproto.TorrentBlock || !strings.Contains(table, "reject") || !strings.Contains(table, "peers4 { 5.5.5.5 . 6881 }") ||
-		!strings.Contains(table, "mates6 { 2a00::5 . 6881 . 40001 timeout 20m }") || !strings.Contains(table, "{ 27032 }") {
+	if st := w.status(); st.Mode != nodeproto.TorrentBlock || !strings.Contains(table, "reject") || !strings.Contains(table, "{ 27032 }") {
 		t.Fatalf("blocking: %+v\n%s", st, table)
+	}
+	for _, want := range []string{"peers4 { 5.5.5.5 . 6881 }", "coded4 { 5.5.5.6 . 7000 }", "wary4 { 5.5.5.7 . 7001 }", "bad6 { 2a00::8 . 7002 }",
+		"mates6 { 2a00::5 . 6881 . 40001 timeout 20m }", "live { 40001 timeout 20m }"} {
+		if !strings.Contains(table, "add element inet mrsmith_torrent "+want) {
+			t.Errorf("the new table does not have %s", want)
+		}
+	}
+	if !w.last.coded[netip.MustParseAddrPort("5.5.5.6:7000")] {
+		t.Error("the agent forgot what began as an encrypted torrent")
 	}
 	table = ""
 	if w.handle(ctx, block); table != "" {
@@ -596,8 +641,8 @@ func TestTorrentHandle(t *testing.T) {
 	if w.handle(ctx, &nodeproto.TorrentSpec{Mode: nodeproto.TorrentBlock}); strings.Contains(table, "27032") || table == "" {
 		t.Error("the ports did not change")
 	}
-	if w.handle(ctx, watch); strings.Contains(table, "reject") || w.status().Mode != nodeproto.TorrentWatch {
-		t.Error("blocking goes on")
+	if w.handle(ctx, watch); strings.Contains(table, "reject") || strings.Contains(table, "wary4 {") || !strings.Contains(table, "peers4 { 5") || w.status().Mode != nodeproto.TorrentWatch {
+		t.Error("blocking goes on, or the peers are forgotten")
 	}
 	w.handle(ctx, &nodeproto.TorrentSpec{})
 	if st := w.status(); there || *st != (nodeproto.TorrentStatus{Block: true}) {

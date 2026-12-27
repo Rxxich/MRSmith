@@ -17,9 +17,10 @@ func TestSetMessages(t *testing.T) {
 	}
 	msg, answers := setMessages([]setOrder{
 		{verb: "flush", set: "clean"},
-		{"add", "wary", []netip.AddrPort{netip.MustParseAddrPort("5.6.7.8:6881"), netip.MustParseAddrPort("[2a00::7]:9000")}},
-		{"delete", "clean", []netip.AddrPort{netip.MustParseAddrPort("5.6.7.8:6881")}},
-		{"add", "bad", many},
+		{"add", "wary", []netip.AddrPort{netip.MustParseAddrPort("5.6.7.8:6881"), netip.MustParseAddrPort("[2a00::7]:9000")}, nil},
+		{"delete", "clean", []netip.AddrPort{netip.MustParseAddrPort("5.6.7.8:6881")}, nil},
+		{"add", "bad", many, nil},
+		{"add", "stale", []netip.AddrPort{netip.MustParseAddrPort("5.6.7.8:6881")}, []uint16{40001}},
 	})
 	list, err := syscall.ParseNetlinkMessage(msg)
 	if err != nil {
@@ -35,7 +36,7 @@ func TestSetMessages(t *testing.T) {
 			t.Errorf("message %d asks for an answer: %v", i, ack)
 		}
 	}
-	want := []uint16{nfBatchFrom, nftDelElem, nftDelElem, nftNewElem, nftNewElem, nftDelElem, nftNewElem, nftNewElem, nfBatchTo}
+	want := []uint16{nfBatchFrom, nftDelElem, nftDelElem, nftNewElem, nftNewElem, nftDelElem, nftNewElem, nftNewElem, nftNewElem, nfBatchTo}
 	if len(kinds) != len(want) || answers != len(want)-2 {
 		t.Fatalf("%d answers, messages %x", answers, kinds)
 	}
@@ -50,6 +51,9 @@ func TestSetMessages(t *testing.T) {
 	}
 	if got := hex.EncodeToString(list[4].Data); !strings.HasSuffix(got, "2a000000000000000000000000000007"+"23280000") {
 		t.Errorf("a place over IPv6: %s", got)
+	}
+	if got := hex.EncodeToString(list[8].Data); !strings.HasSuffix(got, "050607081ae10000"+"9c410000") {
+		t.Errorf("a connection: %s", got)
 	}
 	if n := binary.NativeEndian.Uint32(msg[len(msg)-20:]); n != 20 {
 		t.Errorf("the last message has %d bytes", n)

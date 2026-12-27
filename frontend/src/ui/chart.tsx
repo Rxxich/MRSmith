@@ -174,11 +174,11 @@ function timeTicks(from: number, to: number, width: number) {
   return out
 }
 
-/** "14:02:10 — 14:09:30", with dates when the stretch crosses a day. */
+/** "14:02:10 — 14:09:30", "14:05 — 14:10", with dates when the stretch crosses a day. */
 export function fmtStretch(from: number, to: number) {
   const day = new Date(from).toDateString() !== new Date(to).toDateString()
   const today = new Date(from).toDateString() === new Date().toDateString()
-  const f = to - from < SECONDS ? secFmt : timeFmt
+  const f = to - from < SECONDS && (from % M || to % M) ? secFmt : timeFmt
   const one = (t: number) => (day || !today ? `${dateFmt.format(t)} ${f.format(t)}` : f.format(t))
   return day ? `${one(from)} — ${one(to)}` : `${one(from)} — ${f.format(to)}`
 }
@@ -307,6 +307,26 @@ function nearest(times: number[], t: number) {
   return lo
 }
 
+/**
+ * A report of sums over `step` seconds each, known by their beginnings, for a
+ * line chart. A sum stands where its stretch ends. The stretch that goes on,
+ * or that not every node has told of yet, is left out, and the chart begins
+ * and ends with its data: what stays empty is time nobody told of.
+ */
+export function sumPoints<T extends { at: string }>({ from: begin, to: end, step, timeline }: { from: string; to: string; step: number; timeline: T[] }) {
+  const now = Date.parse(end)
+  const len = step * S
+  const told = timeline.filter((p) => Date.parse(p.at) + len + M <= now)
+  const points = told.length ? told : timeline
+  const times = points.map((p) => Math.min(now, Date.parse(p.at) + len))
+  const last = times[times.length - 1]
+  const to = now - last <= 2 * len + M ? last : now
+  const since = Date.parse(begin)
+  const from = times[0] - since <= 2 * len ? Math.max(times[0], since) : since
+  const holes = [from, ...times, to].some((t, i, all) => i > 0 && t - all[i - 1] > 2.5 * len)
+  return { points, times, from, to, holes }
+}
+
 // ---- line chart -------------------------------------------------------------------
 
 interface Props {
@@ -333,6 +353,8 @@ interface Props {
   sub?: ReactNode
   /** Show the highest sample of each point: a pale band and a figure in the hint. */
   peaks?: boolean
+  /** Values are sums over the step before their time (sumPoints): the hint names the stretch. */
+  sums?: boolean
   /** Series drawn as layers on top of each other (parts of a whole). */
   stacked?: boolean
   /** Colours in place of the series palette. */
@@ -365,6 +387,7 @@ export function LineChart({
   height = 172,
   sub,
   peaks = true,
+  sums,
   stacked,
   colors = SERIES_COLORS,
   hints,
@@ -410,7 +433,8 @@ export function LineChart({
       hi = hi > 0 ? hi * 1.08 : 1
     }
     const unit = bytes ? Math.pow(1024, Math.max(0, Math.floor(Math.log(hi / 4) / Math.log(1024)))) : 1
-    const st = integer ? Math.max(1, niceStep(hi, 4)) : niceStep(hi / unit, 4) * unit
+    const nice = niceStep(hi / unit, 4) * unit
+    const st = integer ? Math.max(1, nice) : bytes && unit === 1 ? Math.ceil(nice) : nice
     const t = max ?? Math.ceil(hi / st) * st
     const out: number[] = []
     for (let v = 0; v <= t + st / 1000; v += st) out.push(v)
@@ -704,7 +728,7 @@ export function LineChart({
         ) : (
           hover !== null && (
             <div ref={tip} className="chart-tip" style={tipLeft ? { right: width - hx + 12 } : { left: hx + 12 }}>
-              <div className="chart-tip-time">{(to - from < SECONDS ? fullFmt : minuteFmt).format(times[hover])}</div>
+              <div className="chart-tip-time">{sums && pts.span === step * S ? fmtStretch(times[hover] - pts.span, times[hover]) : (to - from < SECONDS ? fullFmt : minuteFmt).format(times[hover])}</div>
               {(stacked ? raw.map((_, i) => raw.length - 1 - i) : raw.map((_, i) => i)).map((i) => {
                 const v = pts.avg[i][hover]
                 const pk = pts.peak[i][hover]

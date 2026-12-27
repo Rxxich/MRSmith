@@ -58,7 +58,7 @@ func (s *Store) AddTorrents(node string, ws []nodeproto.TorrentWindow) error {
 func cleanTorrent(w nodeproto.TorrentWindow) nodeproto.TorrentWindow {
 	bytes := func(n uint64) uint64 { return min(n, maxTorrentBytes) }
 	times := func(n int) int { return min(max(n, 0), maxTimes) }
-	w.From, w.Secs = w.From.UTC().Truncate(windowLen), min(max(w.Secs, 0), int(windowLen/time.Second))
+	w.From, w.Secs = w.From.UTC().Truncate(time.Second), min(max(w.Secs, 0), int(windowLen/time.Second))
 	w.All, w.UDP, w.TCP, w.Web, w.Rest = bytes(w.All), bytes(w.UDP), bytes(w.TCP), bytes(w.Web), bytes(w.Rest)
 	w.Cut = times(w.Cut)
 	users := make([]nodeproto.TorrentUser, 0, min(len(w.Users), nodeproto.MaxTorrentUsers))

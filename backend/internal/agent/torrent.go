@@ -48,6 +48,10 @@ import (
 // can be read. Such a torrent is told by how the client behaves (crowded).
 // What is left of a client who has a torrent is shown as not proved.
 //
+// A connection that was open before the table shows no start. An open torrent
+// still asks for one block after another. For an encrypted one the end of the
+// log tells who opened it (torrent_past.go).
+//
 // The signs are those of nDPI (bittorrent.c), checked against its samples.
 // Its guesses by port number and by neighbouring ports are left out: behind
 // one address they hit other clients.
@@ -95,17 +99,19 @@ func renderTorrent(set torrentSet) string {
 		place := f.typ + " . inet_service"
 		flow := place + " . inet_service"
 		w("    set asked%s { type %s; size 65536; flags dynamic,timeout; timeout 10s; }", f.v, flow)
-		w("    set first%s { type %s; size 4096; flags dynamic,timeout; timeout 5m; }", f.v, flow)
+		w("    set first%s { type %s; size 16384; flags dynamic,timeout; timeout 5m; }", f.v, flow)
 		w("    set mates%s { type %s; size 16384; flags dynamic,timeout; timeout 5m; }", f.v, flow)
 		w("    set hello%s { type %s; size 4096; flags dynamic,timeout; timeout 2m; }", f.v, flow)
 		w("    set peers%s { type %s; size 65536; flags dynamic,timeout; timeout 20m; }", f.v, place)
 		w("    set tcps%s { type %s; size 16384; flags dynamic,timeout; timeout 3m; counter; }", f.v, flow)
 		w("    set rest%s { type %s; size 16384; flags dynamic,timeout; timeout 3m; counter; }", f.v, flow)
-		w("    set coded%s { type %s; size 16384; flags dynamic,timeout; timeout 20m; }", f.v, place)
+		w("    set coded%s { type %s; size 65536; flags dynamic,timeout; timeout 20m; }", f.v, place)
 		if set.block {
 			w("    set bad%s { type %s; size 65536; flags dynamic,timeout; timeout 20m; }", f.v, place)
-			w("    set wary%s { type %s; size 65536; flags timeout; timeout 30m; }", f.v, place)
+			w("    set wary%s { type %s; size 65536; flags timeout; timeout 30m; }", f.v, place) // waryLife
+			w("    set stale%s { type %s; size 16384; flags timeout; timeout 10m; }", f.v, flow)
 			w("    set clean%s { type %s; size 65536; }", f.v, place)
+			w("    set own%s { type %s; size 16384; }", f.v, place)
 			w("    set cutu%s { type %s; size 16384; flags dynamic,timeout; timeout 5m; }", f.v, flow)
 			w("    set cutt%s { type %s; size 16384; flags dynamic,timeout; timeout 5m; }", f.v, flow)
 		}
@@ -184,20 +190,18 @@ func renderTorrent(set torrentSet) string {
 	// A uTP connection: with this peer there is an exchange, not a mere question.
 	each("linked", "IP saddr . udp sport . udp dport @asked%[1]s update @live { udp dport } update @mates%[1]s { IP saddr . udp sport . udp dport }")
 
-	const hello = "0x13426974546f7272656e742070726f74" // \x13BitTorrent prot
-	const known2bad = "IP daddr . tcp dport @wary%[1]s IP daddr . tcp dport @coded%[1]s update @bad%[1]s { IP daddr . tcp dport } jump cut"
+	// \x13BitTorrent prot, and the question for a block of 16 KB, which who
+	// downloads sends all the time. Sites need not be looked through for it.
+	hello, block := "@ih,0,128 0x13426974546f7272656e742070726f74", "@ih,0,40 0x0000000d06 @ih,104,32 0x00004000"
+	const known2bad = "IP daddr . tcp dport @wary%[1]s IP daddr . tcp dport @coded%[1]s jump guilty"
 	var out, fresh []string
 	if set.block {
 		out = append(out, "tcp flags & (syn | rst) == syn jump fresh")
-		fresh = []string{"IP daddr . tcp dport @peers%s jump cut", "tcp dport < 1024 return", "IP daddr . tcp dport @bad%s jump cut", known2bad}
+		fresh = []string{"IP daddr . tcp dport @peers%s jump cut", "tcp dport < 1024 return", "IP daddr . tcp dport @bad%s jump guess", known2bad}
 	}
 	out = append(out, "tcp flags & (syn | rst) != 0x0 return")
-	then := ""
-	if set.block {
-		then = " jump cut"
-	}
 	if set.tcp {
-		out = append(out, "@ih,0,128 "+hello+" update @hello%[1]s { IP daddr . tcp dport . tcp sport } update @peers%[1]s { IP daddr . tcp dport }"+then)
+		out = append(out, hello+" jump spoke")
 	}
 	if set.block {
 		out = append(out, "IP daddr . tcp dport @peers%s jump cut")
@@ -205,8 +209,11 @@ func renderTorrent(set torrentSet) string {
 	// A long download may ask nothing over UDP: the peer stays one meanwhile.
 	out = append(out, "IP daddr . tcp dport @peers%[1]s update @peers%[1]s { IP daddr . tcp dport } update @tcps%[1]s { IP daddr . tcp dport . tcp sport } return",
 		"tcp dport { 80, 443 } counter name c_web return", "tcp dport < 1024 return")
+	if set.tcp {
+		out = append(out, block+" jump spoke")
+	}
 	if set.block {
-		out = append(out, "IP daddr . tcp dport @bad%s jump cut")
+		out = append(out, "IP daddr . tcp dport @bad%s jump guess", "IP daddr . tcp dport . tcp sport @stale%s jump guess")
 	}
 	// The first two packets after the one that opens a connection: the last
 	// step of the handshake and what the client says first.
@@ -220,21 +227,33 @@ func renderTorrent(set torrentSet) string {
 	}
 	each("start", startLines()...)
 	each("secret", "update @coded%s { IP daddr . tcp dport }")
-
-	var in []string
-	in = append(in, "tcp flags & (syn | rst) != 0x0 return")
-	if set.tcp {
-		in = append(in, "@ih,0,128 "+hello+" update @hello%[1]s { IP saddr . tcp sport . tcp dport } update @peers%[1]s { IP saddr . tcp sport }")
+	// A set that is full ends its rule: the verdict has one of its own.
+	spoke := []string{"update @hello%s { IP daddr . tcp dport . tcp sport }", "update @peers%s { IP daddr . tcp dport }"}
+	if set.block {
+		spoke = append(spoke, "jump cut")
+		each("guilty", "update @bad%s { IP daddr . tcp dport }", "jump guess")
+		// Not proved: a program of his own is let through.
+		each("guess", "IP daddr . tcp dport @own%s return", "jump cut")
 	}
-	each("in_tcp", append(in, "IP saddr . tcp sport @peers%[1]s update @tcps%[1]s { IP saddr . tcp sport . tcp dport } return",
-		"tcp sport { 80, 443 } counter name c_web return", "tcp sport < 1024 return", "update @rest%s { IP saddr . tcp sport . tcp dport }")...)
+	each("spoke", spoke...)
+	each("heard", "update @hello%s { IP saddr . tcp sport . tcp dport }", "update @peers%s { IP saddr . tcp sport }")
+
+	in := []string{"tcp flags & (syn | rst) != 0x0 return"}
+	if set.tcp {
+		in = append(in, hello+" jump heard")
+	}
+	in = append(in, "IP saddr . tcp sport @peers%[1]s update @tcps%[1]s { IP saddr . tcp sport . tcp dport } return",
+		"tcp sport { 80, 443 } counter name c_web return", "tcp sport < 1024 return")
+	if set.tcp {
+		in = append(in, block+" jump heard")
+	}
+	each("in_tcp", append(in, "update @rest%s { IP saddr . tcp sport . tcp dport }")...)
 	if set.block {
 		// A place other clients use as well is a server, whoever else goes there.
 		refuse, cut := []string{"IP daddr . udp dport @clean%s goto ask"}, []string{"tcp dport " + portSet(chatPorts, set.ports) + " return", "IP daddr . tcp dport @clean%s return"}
 		if len(set.ports) > 0 {
 			refuse = append([]string{"udp dport " + portSet(set.ports) + " goto ask"}, refuse...)
 		}
-		// A set that is full ends its rule: the verdict has one of its own.
 		each("refuse", append(refuse, "udp dport >= 1024 update @peers%s { IP daddr . udp dport }", "update @cutu%s { IP daddr . udp dport . udp sport }", "jump note", "drop")...)
 		each("cut", append(cut, "update @cutt%s { IP daddr . tcp dport . tcp sport }", "reject with tcp reset")...)
 	}
@@ -262,6 +281,8 @@ type torrentRead struct {
 	// Whom blocking cut off, and how long ago: over UDP and TCP.
 	cutUDP map[torrentFlow]time.Duration
 	cutTCP map[torrentFlow]time.Duration
+	// Only a new table asks for these (heritage).
+	peers, wary, bad []netip.AddrPort
 }
 
 // torrentFirst is whom a UDP port of the node asked first, and how long ago.
@@ -295,6 +316,30 @@ type went struct {
 	who   xrayWho
 	since time.Time
 	at    time.Time
+	busy  time.Time // when a connection he has there last had data
+	peer  bool      // the kernel was told it is a peer of his
+	near  bool      // he first went there soon after signs of a torrent
+	own   bool      // he goes there again and again: a program of his, no peer
+	tries int       // how often within a minute
+	from  time.Time // when that minute began
+}
+
+// again counts how often he goes there. A torrent goes to a peer once or
+// twice, a program that is cut off tries on and on.
+func (x *went) again(at time.Time) {
+	if d := at.Sub(x.from); d < 0 || d >= time.Minute {
+		x.from, x.tries = at, 0
+	}
+	x.tries++
+	x.own = x.own || x.tries >= ownTries
+}
+
+// used is when he last had to do with the place.
+func (x went) used() time.Time {
+	if x.busy.After(x.at) {
+		return x.busy
+	}
+	return x.at
 }
 
 // torrentPlace is a client and a peer of his.
@@ -341,24 +386,30 @@ type torrents struct {
 	pollAt  time.Time
 	cost    time.Duration // of the last reading
 
-	mu      sync.Mutex
-	st      nodeproto.TorrentStatus
-	went    map[netip.AddrPort][]went // over TCP
-	udp     []udpLine
-	owner   map[uint16]torrentOwner
-	whose   map[torrentFlow]xrayWho                 // of the TCP connections
-	met     map[string]map[netip.AddrPort]time.Time // client → peers he went to
-	proved  map[string]time.Time
-	crowds  map[string]crowdSeen
-	fed     map[string]map[netip.AddrPort]uint64 // client → bytes with places nothing is known of
-	telling time.Duration                        // it took to tell the kernel the last time
-	hurry   bool                                 // somebody may have a torrent: look sooner
-	moved   bool                                 // there is news for the kernel
+	mu     sync.Mutex
+	st     nodeproto.TorrentStatus
+	went   map[netip.AddrPort][]went // over TCP
+	udp    []udpLine
+	owner  map[uint16]torrentOwner
+	whose  map[torrentFlow]xrayWho                 // of the TCP connections
+	met    map[string]map[netip.AddrPort]time.Time // client → peers he went to
+	proved map[string]time.Time
+	crowds map[string]crowdSeen
+	fed    map[string]map[netip.AddrPort]uint64 // client → bytes with places nothing is known of
+	roams  map[string]*roamer
+	// dark are the open connections that began as an encrypted torrent does,
+	// and those that were there before the table: how they began is not known.
+	dark    map[torrentFlow]bool
+	darkAt  time.Time     // when the latter were listed
+	telling time.Duration // it took to tell the kernel the last time
+	hurry   bool          // somebody may have a torrent: look sooner
+	moved   bool          // there is news for the kernel
 	told    told
 	anew    bool // the kernel took nothing the last time
 	last    torrentRead
 	readAt  time.Time
 	cur     *torrentAcc
+	split   time.Time // when a window ended before its five minutes did
 	ready   []nodeproto.TorrentWindow
 }
 
@@ -374,6 +425,7 @@ func (t *torrents) clear() {
 	t.went, t.udp, t.owner = map[netip.AddrPort][]went{}, nil, map[uint16]torrentOwner{}
 	t.whose, t.met, t.proved = map[torrentFlow]xrayWho{}, map[string]map[netip.AddrPort]time.Time{}, map[string]time.Time{}
 	t.crowds, t.fed, t.told = map[string]crowdSeen{}, map[string]map[netip.AddrPort]uint64{}, newTold()
+	t.roams, t.dark = map[string]*roamer{}, map[torrentFlow]bool{}
 	t.anew = false
 	t.last, t.readAt = torrentRead{}, t.now()
 }
@@ -424,13 +476,8 @@ func (t *torrents) handle(ctx context.Context, sp *nodeproto.TorrentSpec) {
 	if on && t.want == want || t.now().Before(t.retryAt) {
 		return
 	}
-	t.mu.Lock()
-	more := ""
-	if on && set.block {
-		more = t.carry()
-	}
-	t.mu.Unlock()
-	noTCP, err := t.load(ctx, set, more)
+	was := t.heritage(ctx)
+	noTCP, err := t.load(ctx, set, carry(was, set.block))
 	if err != nil {
 		t.retryAt = t.now().Add(torrentRetry)
 		if !on { // or the table before goes on
@@ -443,12 +490,17 @@ func (t *torrents) handle(ctx context.Context, sp *nodeproto.TorrentSpec) {
 	t.mu.Lock()
 	if on { // who has a torrent is known, only the counters begin anew
 		t.closeLocked()
-		t.last, t.readAt, t.told, t.moved, t.anew = torrentRead{coded: t.last.coded}, t.now(), newTold(), true, false
+		t.last, t.readAt, t.told, t.moved, t.anew = torrentRead{coded: was.coded}, t.now(), newTold(), true, false
 	} else {
 		t.clear()
+		t.last.coded, t.dark, t.darkAt = was.coded, openFlows(), t.now()
 	}
 	t.st = nodeproto.TorrentStatus{Mode: sp.Mode, Block: true, NoTCP: noTCP}
 	t.mu.Unlock()
+	t.pollAt = t.now().Add(torrentHurry - torrentPoll) // what goes on already is to be known soon
+	if !on {
+		t.recall(rooted(t.a.xrayLogDir() + "/access.log"))
+	}
 	t.a.log.Info("торренты", "режим", sp.Mode, "tcp", !noTCP)
 }
 
@@ -497,9 +549,17 @@ func (t *torrents) off(ctx context.Context) {
 // blockedOut: such an outbound lets nothing through (telemetry.Blocked).
 var blockedOut = regexp.MustCompile(`(?i)block|black|reject|deny`)
 
-// visit notes a line of the Xray log. Of TCP only bare addresses count:
-// torrents have no names to go to. A messenger has ports of its own.
+// visit hears of a line of the Xray log.
 func (t *torrents) visit(l xrayLine, at time.Time) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.note(l, at, nil)
+}
+
+// note keeps where a client went. Of TCP only bare addresses count: torrents
+// have no names to go to. A messenger has ports of its own. What is long ago
+// matters only for the places with a connection open; the caller holds mu.
+func (t *torrents) note(l xrayLine, at time.Time, open map[netip.AddrPort]bool) {
 	if !l.Accepted || l.UDP && (l.Port == 53 || l.Port == 443) || !l.UDP && (l.Port < 1024 || slices.Contains(chatPorts, l.Port)) {
 		return
 	}
@@ -507,8 +567,6 @@ func (t *torrents) visit(l xrayLine, at time.Time) {
 	if err != nil && !l.UDP {
 		return
 	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
 	if t.st.Mode == "" || blockedOut.MatchString(l.Out) {
 		return
 	}
@@ -521,13 +579,24 @@ func (t *torrents) visit(l xrayLine, at time.Time) {
 		return
 	}
 	k := netip.AddrPortFrom(a.Unmap(), uint16(l.Port))
+	t.roam(who.name(), k, at)
+	if t.now().Sub(at) > wentKeep && !open[k] {
+		return
+	}
 	list, ok := t.went[k]
 	if !ok && len(t.went) >= maxWent {
 		return
 	}
 	for i := range list {
-		if list[i].who == who {
-			list[i].at, t.moved = at, true
+		if x := &list[i]; x.who == who { // the end of the log may be read after a newer line
+			if at.Before(x.since) {
+				x.since = at
+			}
+			if at.After(x.at) {
+				x.at = at
+			}
+			x.again(at)
+			t.moved = true
 			return
 		}
 	}
@@ -540,7 +609,7 @@ func (t *torrents) visit(l xrayLine, at time.Time) {
 		}
 		list = slices.Delete(list, old, old+1)
 	}
-	t.went[k], t.moved = append(list, went{who, at, at}), true
+	t.went[k], t.moved = append(list, went{who: who, since: at, at: at, near: t.lately(who.name(), at), tries: 1, from: at}), true
 }
 
 // find says who went there. Two clients at one address: only the one who came
@@ -594,10 +663,13 @@ func (t *torrents) opened(f torrentFirst, now time.Time) (xrayWho, bool) {
 // window is the one at hand; the caller holds mu.
 func (t *torrents) window(now time.Time) *torrentAcc {
 	from := now.Truncate(torrentWindow)
-	if t.cur != nil && !t.cur.from.Equal(from) {
+	if t.cur != nil && !t.cur.from.Truncate(torrentWindow).Equal(from) {
 		t.closeLocked()
 	}
 	if t.cur == nil {
+		if t.split.After(from) { // a second one with the same start would take the place of the first
+			from = t.split
+		}
 		t.cur = &torrentAcc{from: from, ports: map[uint16]uint64{}, portWho: map[uint16]xrayWho{}, mates: map[torrentFlow]xrayWho{},
 			conns: map[torrentFlow]uint64{}, rest: map[torrentFlow]uint64{}, coded: map[netip.AddrPort]bool{}, cut: map[torrentPlace]bool{}}
 	}
@@ -686,6 +758,7 @@ func (t *torrents) account(r torrentRead, now time.Time) {
 		}
 		if ok && (!seen || n != before) {
 			t.meet(who.name(), f.peer, now)
+			t.busy(f.peer, who, now)
 		}
 	}
 	// The sets keep a cut for longer than a reading: count the new ones.
@@ -718,7 +791,8 @@ func (t *torrents) account(r torrentRead, now time.Time) {
 		}
 	}
 	for f, n := range r.rest {
-		if d := grown(n, t.last.rest[f]); d > 0 {
+		d := grown(n, t.last.rest[f])
+		if d > 0 {
 			w.rest[f] += d
 		}
 		if _, ok := t.whose[f]; !ok {
@@ -726,7 +800,13 @@ func (t *torrents) account(r torrentRead, now time.Time) {
 				t.whose[f] = who
 			}
 		}
-		if who, ok := t.whose[f]; ok && r.coded[f.peer] {
+		if who, ok := t.whose[f]; ok && d > 0 {
+			t.busy(f.peer, who, now)
+		}
+		if r.coded[f.peer] { // the kernel forgets it after a while
+			t.dark[f] = true
+		}
+		if who, ok := t.whose[f]; ok && t.dark[f] {
 			w.coded[f.peer] = true
 			m := t.fed[who.name()]
 			if m == nil {
@@ -735,6 +815,9 @@ func (t *torrents) account(r torrentRead, now time.Time) {
 			}
 			m[f.peer] = max(m[f.peer], n)
 		}
+	}
+	if now.Sub(t.darkAt) > oldKeep { // those left are the ones with data
+		maps.DeleteFunc(t.dark, func(f torrentFlow, _ bool) bool { _, open := r.rest[f]; return !open })
 	}
 	for f := range t.whose {
 		_, open := r.conns[f]
@@ -746,7 +829,7 @@ func (t *torrents) account(r torrentRead, now time.Time) {
 		}
 	}
 	for k, list := range t.went {
-		if list = slices.DeleteFunc(list, func(x went) bool { return now.Sub(x.at) > wentKeep }); len(list) == 0 {
+		if list = slices.DeleteFunc(list, func(x went) bool { return now.Sub(x.used()) > wentKeep }); len(list) == 0 {
 			delete(t.went, k)
 		} else {
 			t.went[k] = list
@@ -780,6 +863,9 @@ func (t *torrents) closeLocked() {
 	t.cur = nil
 	if c == nil || c.watched < time.Second {
 		return
+	}
+	if now := t.now(); now.Truncate(torrentWindow).Equal(c.from.Truncate(torrentWindow)) {
+		t.split = now.Truncate(time.Second)
 	}
 	w := nodeproto.TorrentWindow{From: c.from.UTC(), Secs: int(min(c.watched, torrentWindow) / time.Second), All: c.all, Web: c.web, Block: t.st.Mode == nodeproto.TorrentBlock}
 	users := map[xrayWho]*nodeproto.TorrentUser{}
@@ -929,7 +1015,7 @@ func topPorts(l map[int]int) []nodeproto.TorrentPort {
 func (t *torrents) take() []nodeproto.TorrentWindow {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.cur != nil && t.now().Sub(t.cur.from) >= torrentWindow {
+	if t.cur != nil && t.now().Sub(t.cur.from.Truncate(torrentWindow)) >= torrentWindow {
 		t.closeLocked()
 	}
 	w := t.ready
@@ -1040,6 +1126,12 @@ func parseTorrent(out []byte) (torrentRead, error) {
 					r.rest[f] = e.Elem.Counter.Bytes
 				case "coded":
 					r.coded[f.peer] = true
+				case "peers":
+					r.peers = append(r.peers, f.peer)
+				case "wary":
+					r.wary = append(r.wary, f.peer)
+				case "bad":
+					r.bad = append(r.bad, f.peer)
 				case "cutu":
 					r.cutUDP[f] = ago
 				case "cutt":

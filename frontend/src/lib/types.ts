@@ -662,6 +662,8 @@ export interface CatalogPreview {
 // ---- torrents ---------------------------------------------------------------
 
 export interface TorrentReport {
+  from: string
+  to: string
   secs: number
   all: number
   udp: number

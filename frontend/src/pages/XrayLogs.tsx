@@ -8,7 +8,7 @@ import { useAsync, useDebounced, useInterval, useTitle } from '../lib/hooks'
 import { useRussian, useRussianRules } from '../lib/russian'
 import type { LogLine, NodeList, Paged, XrayIPRow, XrayReport } from '../lib/types'
 import { Button, Loading, Notice, SearchBox, Segmented, Select, Tabs } from '../ui/core'
-import { LineChart } from '../ui/chart'
+import { LineChart, sumPoints } from '../ui/chart'
 import { OwnerLine, useIPInfo } from '../ui/ipinfo'
 import { Roll } from '../ui/counter'
 import { useOverlay } from '../ui/overlay'
@@ -23,7 +23,6 @@ type Kind = 'host' | 'user' | 'ip'
 type Tab = 'dests' | 'visits' | 'users' | 'rejects' | 'errors'
 const TABS: Tab[] = ['dests', 'visits', 'users', 'rejects', 'errors']
 
-const RANGE_MS: Record<Range, number> = { hour: 3600e3, day: 86400e3, week: 7 * 86400e3 }
 const KIND_HINT: Record<Kind, string> = {
   host: 'Сайт или IP, куда ходили: x.com найдёт и все его поддомены',
   user: 'ID клиента — то, что в логе после «email:»',
@@ -91,6 +90,7 @@ export function XrayLogs() {
   const toHost = (h: string, t: Tab) => look({ kind: '', q: h, who: kind === 'user' ? q : who, tab: t === 'dests' ? '' : t })
   const toIP = (ip: string) => look({ kind: 'ip', q: ip, who: '', tab: 'users' })
   const r = rep.data?.report
+  const line = r && sumPoints(r)
 
   return (
     <div className="stack">
@@ -223,11 +223,12 @@ export function XrayLogs() {
             <section className="panel">
               <LineChart
                 title={`${blocked ? 'Заблокированные подключения' : 'Подключения'}${ru ? ' в Россию' : ''} за ${r.step > 300 ? 'час' : '5 минут'}`}
-                times={r.timeline.map((p) => new Date(p.at).getTime())}
-                series={[{ name: 'Подключения', values: r.timeline.map((p) => p.conns) }]}
-                from={Date.now() - RANGE_MS[range]}
-                to={Date.now()}
+                times={line!.times}
+                series={[{ name: 'Подключения', values: line!.points.map((p) => p.conns) }]}
+                from={line!.from}
+                to={line!.to}
                 step={r.step}
+                sums
                 format={(v) => fmtNum(Math.round(v))}
                 axisFormat={fmtCompact}
                 integer

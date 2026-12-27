@@ -68,6 +68,24 @@ func TestTorrentRest(t *testing.T) {
 	}
 }
 
+// The mode was switched inside five minutes: both parts are one point.
+func TestTorrentSplit(t *testing.T) {
+	s, now := open(t)
+	n := now.UTC().Truncate(5 * time.Minute).Add(-10 * time.Minute)
+	for range 2 { // the agent sends a window again when it heard no answer
+		if err := s.AddTorrents("nodeA", []nodeproto.TorrentWindow{{From: n, Secs: 130, TCP: 100}, {From: n.Add(130 * time.Second), Secs: 170, TCP: 7}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rep, err := s.Torrents(n.Add(-time.Hour), *now, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.TCP != 107 || rep.Secs != 300 || len(rep.Timeline) != 1 || rep.Timeline[0].TCP != 107 || !rep.Timeline[0].At.Equal(n) {
+		t.Errorf("%+v %+v", rep.TorrentSum, rep.Timeline)
+	}
+}
+
 func TestTorrents(t *testing.T) {
 	s, now := open(t)
 	n := now.UTC().Truncate(5 * time.Minute)

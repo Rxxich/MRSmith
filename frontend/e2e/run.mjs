@@ -478,9 +478,11 @@ async function run() {
     await page.until('the ports', `document.querySelector('.tor-ports input').value === '6112, 27032'`)
     const told = await own.sync()
     if (JSON.stringify(told.torrent) !== '{"mode":"block","ports":[6112,27032]}') throw new Error(`The node is told ${JSON.stringify(told.torrent)}`)
-    const from = new Date(Math.floor(Date.now() / 300_000) * 300_000 - 300_000).toISOString()
+    const ago = (windows) => new Date((Math.floor(Date.now() / 300_000) - windows) * 300_000).toISOString()
+    const from = ago(1)
     await own.sync({
-      torrent: [{
+      // It counted for the whole hour, but for 20 minutes in the middle.
+      torrent: [...[2, 3, 4, 9, 10, 11, 12].map((n) => ({ from: ago(n), secs: 300 })), {
         from, secs: 300, all: 4e9, udp: 9e8, tcp: 1e8, web: 2e9, rest: 6e8, block: true, cut: 37,
         users: [{ u: 'качает', ip: '198.51.100.9', ports: 1, conns: 2, udp: 8e8, tcp: 1e8, guess: 6e7, maybe: 4, maybeTcp: 5e8, cut: 36, peers: 10, swarm: [{ p: 27032, n: 8 }] }, { ports: 1, udp: 1e8 }],
         others: [{ u: 'играет', ip: '198.51.100.10', h: '203.0.113.5', p: 5222, n: 3, cut: true }],
@@ -490,6 +492,12 @@ async function run() {
     await page.until('the client', `[...document.querySelectorAll('.dest-row')].some((x) => x.innerText.includes('качает') && x.innerText.includes('858 МБ') && x.innerText.includes('до 10 собеседников') && x.innerText.includes('похоже на обновление игры'))`)
     await page.until('whom blocking would hit', `[...document.querySelectorAll('.rej-tr')].some((x) => x.innerText.includes('203.0.113.5:5222') && x.innerText.includes('играет') && x.innerText.includes('оборвало'))`)
     await page.text('25% трафика')
+    await page.until('the chart from edge to edge, the hole explained', `(() => {
+      const c = [...document.querySelectorAll('.chart')].find((x) => x.innerText.includes('Торренты за 5 минут'))
+      const line = c?.querySelector('path[stroke-linecap]')?.getAttribute('d') || ''
+      const [first, last] = [/^M([\\d.]+),/, /([\\d.]+),[\\d.]+$/].map((x) => Number(x.exec(line)?.[1]))
+      return line.split('M').length === 3 && first < 47 && last > Number(c.querySelector('svg').getAttribute('width')) - 11 && document.body.innerText.includes('Где на графике нет линии, торренты не считались')
+    })()`)
     await page.text('37 участников раздач оборвано')
     await page.text('оборвано 36 участников')
     await page.text('ещё под вопросом: 477 МБ')

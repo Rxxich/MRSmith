@@ -7,7 +7,7 @@ import { count, dateTime, fmtBytes, fmtNum, relTime } from '../lib/format'
 import { useAsync, useInterval, useTitle } from '../lib/hooks'
 import type { NodeList, NodeView, TorrentReport } from '../lib/types'
 import { Button, Field, Input, Loading, Notice, Segmented, Select } from '../ui/core'
-import { LineChart } from '../ui/chart'
+import { LineChart, sumPoints } from '../ui/chart'
 import { OwnerLine } from '../ui/ipinfo'
 import { useOverlay } from '../ui/overlay'
 
@@ -23,7 +23,6 @@ const MODES: { value: Mode; label: string }[] = [
   { value: 'watch', label: 'Считать' },
   { value: 'block', label: 'Блокировать' },
 ]
-const RANGE_MS: Record<Range, number> = { hour: 3600e3, day: 86400e3, week: 7 * 86400e3 }
 const CLIENTS: [string, string, string] = ['клиент', 'клиента', 'клиентов']
 const PEERS: [string, string, string] = ['собеседника', 'собеседников', 'собеседников']
 const PLACES: [string, string, string] = ['адресе', 'адресах', 'адресах']
@@ -91,6 +90,7 @@ export function Torrents() {
   const r = res.data
   const found = r ? r.udp + r.tcp : 0
   const top = Math.max(1, ...(r?.clients || []).map((c) => c.udp + c.tcp))
+  const line = r && sumPoints(r)
 
   const turn = async (n: NodeView, mode: Mode) => {
     if (mode === (n.torrent || '')) return
@@ -264,19 +264,21 @@ export function Torrents() {
 
           <p className="small muted">
             Весь трафик нод в интернет {fmtBytes(r.all)}: {parts(r).map(([name, n]) => `${name} ${fmtBytes(n)}`).join(', ')}.
+            {line!.holes && ' Где на графике нет линии, торренты не считались: режим был «Выкл» или агент не работал.'}
           </p>
 
           <section className="panel">
             <LineChart
               title={`Торренты за ${r.step >= 86400 ? 'сутки' : r.step >= 3600 ? count(r.step / 3600, ['час', 'часа', 'часов']) : `${r.step / 60} минут`}`}
-              times={r.timeline.map((p) => new Date(p.at).getTime())}
+              times={line!.times}
               series={[
-                { name: 'UDP', values: r.timeline.map((p) => p.udp) },
-                { name: 'TCP', values: r.timeline.map((p) => p.tcp) },
+                { name: 'UDP', values: line!.points.map((p) => p.udp) },
+                { name: 'TCP', values: line!.points.map((p) => p.tcp) },
               ]}
-              from={Date.now() - RANGE_MS[range]}
-              to={Date.now()}
+              from={line!.from}
+              to={line!.to}
               step={r.step}
+              sums
               format={(v) => fmtBytes(Math.round(v))}
               bytes
               stacked

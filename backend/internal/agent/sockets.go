@@ -9,6 +9,7 @@ import (
 
 // Socket states in /proc/net/tcp.
 const (
+	tcpOpen    = 0x01
 	tcpSynSent = 0x02
 	tcpSynRecv = 0x03
 	tcpClose   = 0x07
