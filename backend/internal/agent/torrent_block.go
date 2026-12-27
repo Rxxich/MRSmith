@@ -226,17 +226,29 @@ func newTold() told {
 	return told{map[netip.AddrPort]time.Time{}, map[netip.AddrPort]time.Time{}, map[netip.AddrPort]bool{}}
 }
 
-// orders are the changes since then as a script for nft, and what the kernel
-// knows after it.
-func (t *torrents) orders(now time.Time) (string, told) {
+// setOrder adds places to a set, or deletes them; "flush" empties it.
+type setOrder struct {
+	verb, set string
+	places    []netip.AddrPort
+}
+
+func (o setOrder) String() string {
+	if o.verb == "flush" {
+		return fmt.Sprintf("flush set %[1]s %[2]s4\nflush set %[1]s %[2]s6\n", nodeproto.TorrentTable, o.set)
+	}
+	return placeLines(o.verb, o.set, o.places)
+}
+
+// orders are the changes since then, and what the kernel knows after them.
+func (t *torrents) orders(now time.Time) ([]setOrder, told) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.st.Mode != nodeproto.TorrentBlock || !t.moved {
-		return "", t.told
+		return nil, t.told
 	}
-	first := ""
+	var out []setOrder
 	if t.anew {
-		first = fmt.Sprintf("flush set %[1]s clean4\nflush set %[1]s clean6\n", nodeproto.TorrentTable)
+		out = append(out, setOrder{verb: "flush", set: "clean"})
 	}
 	next := told{maps.Clone(t.told.wary), maps.Clone(t.told.bad), map[netip.AddrPort]bool{}}
 	old := func(_ netip.AddrPort, at time.Time) bool { return now.Sub(at) > wearyKeep }
@@ -279,7 +291,12 @@ func (t *torrents) orders(now time.Time) (string, told) {
 		}
 	}
 	t.moved = false
-	return first + placeLines("delete", "clean", gone) + placeLines("add", "clean", clean) + placeLines("add", "wary", wary) + placeLines("add", "bad", bad), next
+	for _, o := range []setOrder{{"delete", "clean", gone}, {"add", "clean", clean}, {"add", "wary", wary}, {"add", "bad", bad}} {
+		if len(o.places) > 0 {
+			out = append(out, o)
+		}
+	}
+	return out, next
 }
 
 // placeLines writes what to do with places of a set.
@@ -303,13 +320,23 @@ func placeLines(verb, set string, places []netip.AddrPort) string {
 func (t *torrents) enforce(ctx context.Context) {
 	t.table.Lock()
 	defer t.table.Unlock()
-	script, next := t.orders(t.now())
-	if script == "" {
+	list, next := t.orders(t.now())
+	if len(list) == 0 {
 		return
 	}
-	err := t.script(ctx, script)
+	at := time.Now()
+	err := t.direct(list)
+	if err != nil {
+		var script strings.Builder
+		for _, o := range list {
+			script.WriteString(o.String())
+		}
+		err = t.script(ctx, script.String())
+	}
+	took := time.Since(at)
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.telling = took
 	if err != nil { // what the kernel has is not known: all is told again
 		if !t.anew {
 			t.a.log.Warn("блокировка торрентов: адреса не переданы ядру", "err", err)

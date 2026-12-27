@@ -331,6 +331,8 @@ type torrents struct {
 	nft func(ctx context.Context, args ...string) ([]byte, error)
 	// script gives nft a list of commands.
 	script func(ctx context.Context, script string) error
+	// direct tells the kernel the same without nft; script is for when it fails.
+	direct func([]setOrder) error
 
 	table   sync.Mutex // one at a time asks or changes the table
 	checked bool       // a table left by the agent before was looked for
@@ -339,28 +341,29 @@ type torrents struct {
 	pollAt  time.Time
 	cost    time.Duration // of the last reading
 
-	mu     sync.Mutex
-	st     nodeproto.TorrentStatus
-	went   map[netip.AddrPort][]went // over TCP
-	udp    []udpLine
-	owner  map[uint16]torrentOwner
-	whose  map[torrentFlow]xrayWho                 // of the TCP connections
-	met    map[string]map[netip.AddrPort]time.Time // client → peers he went to
-	proved map[string]time.Time
-	crowds map[string]crowdSeen
-	fed    map[string]map[netip.AddrPort]uint64 // client → bytes with places nothing is known of
-	hurry  bool                                 // somebody may have a torrent: look sooner
-	moved  bool                                 // there is news for the kernel
-	told   told
-	anew   bool // the kernel took nothing the last time
-	last   torrentRead
-	readAt time.Time
-	cur    *torrentAcc
-	ready  []nodeproto.TorrentWindow
+	mu      sync.Mutex
+	st      nodeproto.TorrentStatus
+	went    map[netip.AddrPort][]went // over TCP
+	udp     []udpLine
+	owner   map[uint16]torrentOwner
+	whose   map[torrentFlow]xrayWho                 // of the TCP connections
+	met     map[string]map[netip.AddrPort]time.Time // client → peers he went to
+	proved  map[string]time.Time
+	crowds  map[string]crowdSeen
+	fed     map[string]map[netip.AddrPort]uint64 // client → bytes with places nothing is known of
+	telling time.Duration                        // it took to tell the kernel the last time
+	hurry   bool                                 // somebody may have a torrent: look sooner
+	moved   bool                                 // there is news for the kernel
+	told    told
+	anew    bool // the kernel took nothing the last time
+	last    torrentRead
+	readAt  time.Time
+	cur     *torrentAcc
+	ready   []nodeproto.TorrentWindow
 }
 
 func newTorrents(a *Agent) *torrents {
-	t := &torrents{a: a, now: a.now, nft: runNft, script: nftScript}
+	t := &torrents{a: a, now: a.now, nft: runNft, script: nftScript, direct: tellSets}
 	t.st.Block = true
 	t.clear()
 	return t
@@ -1108,7 +1111,7 @@ func (t *torrents) pace() time.Duration {
 	if t.st.Mode != nodeproto.TorrentBlock || len(t.crowds) == 0 && !t.hurry {
 		return torrentQuick
 	}
-	return min(torrentQuick, torrentChase*time.Duration(1+len(t.went)/5000))
+	return min(torrentQuick, max(torrentChase*time.Duration(1+len(t.went)/5000), 20*t.telling))
 }
 
 func (t *torrents) run(ctx context.Context) {

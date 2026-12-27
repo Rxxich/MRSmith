@@ -25,6 +25,7 @@ func testTorrents(t *testing.T, now *time.Time) *torrents {
 	a.now = func() time.Time { return *now }
 	a.tor = newTorrents(a)
 	a.tor.st.Mode = nodeproto.TorrentWatch
+	a.tor.direct = func([]setOrder) error { return errors.ErrUnsupported } // never the kernel of who tests
 	return a.tor
 }
 
