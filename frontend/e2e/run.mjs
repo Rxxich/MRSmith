@@ -41,7 +41,9 @@ const panel = spawn(bin, [], {
     MRSMITH_BACKUP_DIR: path.join(tmp, 'backup'),
     MRSMITH_PUBLIC_URL: base,
     MRSMITH_COOKIE_SECURE: 'false',
+    // The steps must not depend on what is outside: nobody listens there.
     MRSMITH_FETCH_TIMEOUT: '1ms',
+    MRSMITH_GITHUB_PROXY: 'socks5h://127.0.0.1:1',
   },
 })
 for (const s of [panel.stdout, panel.stderr]) s.on('data', (b) => (log += b))
@@ -266,6 +268,18 @@ async function run() {
     await page.go(`${base}/settings?tab=notify`)
     await page.until('the switch', `__see.find('switch', 'Нода не отвечает')`)
     if ((await read()) === was) throw new Error('The switch went back')
+  })
+
+  await step('Downloads go through the proxy only once it is switched on', async () => {
+    const see = `__see.find('switch', 'Автоматически переключаться на прокси')`
+    const on = async () => (await api('integrations')).spareOn
+    await page.until('the switch', `${see} && !${see}.control.checked`)
+    if (await on()) throw new Error('On from the start')
+    await page.click('switch', 'Автоматически переключаться на прокси')
+    await page.until('the answer', `${see}.control.checked && !${see}.control.disabled`)
+    if (!(await on())) throw new Error('Not saved')
+    await page.click('switch', 'Автоматически переключаться на прокси')
+    await page.until('the answer', `!${see}.control.checked && !${see}.control.disabled`)
   })
 
   await step('Changes of «Защита» wait for «Сохранить», also on another page', async () => {

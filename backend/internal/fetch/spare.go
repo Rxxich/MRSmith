@@ -24,7 +24,8 @@ import (
 // asked through it first for a day.
 
 const (
-	// waitElsewhere: how long a site may be silent while there is another way.
+	// waitElsewhere: how long a site may be silent while there is another way;
+	// less when the caller has little time, see patience.
 	waitElsewhere = 20 * time.Second
 	// waitLast: the same on the last way, where a pause is better than a failure.
 	waitLast = 5 * time.Minute
@@ -172,6 +173,15 @@ func (a *answer) why(err error) error {
 	return err
 }
 
+// patience is how long to bear silence while there is another way. Half of
+// the caller's time is left for that way.
+func (c *Client) patience(ctx context.Context) time.Duration {
+	if end, ok := ctx.Deadline(); ok {
+		return min(c.wait, time.Until(end)/2)
+	}
+	return c.wait
+}
+
 // ask sends the request on one route and waits for the headers.
 func (c *Client) ask(ctx context.Context, r route, j *job, last bool) (*answer, error) {
 	a := &answer{route: r}
@@ -192,7 +202,7 @@ func (c *Client) ask(ctx context.Context, r route, j *job, last bool) (*answer, 
 		req.Header.Set("Accept", "*/*")
 	}
 	if !last {
-		t := time.AfterFunc(c.wait, func() { a.cancel(errSilent) })
+		t := time.AfterFunc(c.patience(ctx), func() { a.cancel(errSilent) })
 		defer t.Stop()
 	}
 	resp, err := r.http.Do(req)
@@ -405,7 +415,7 @@ func (b *body) pull(p []byte) (int, error) {
 	}
 	a, d := b.a, b.c.waitLast
 	if len(b.left) > 0 {
-		d = b.c.wait
+		d = b.c.patience(b.ctx)
 	}
 	t := time.AfterFunc(d, func() { a.cancel(errSilent) })
 	n, err := a.resp.Body.Read(p)

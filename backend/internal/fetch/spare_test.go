@@ -270,18 +270,49 @@ func TestStoppedByTheCaller(t *testing.T) {
 	data := file(100 << 10)
 	s := newCut(t, cut(data, 18<<10), whole(data))
 	s.c.wait = time.Minute
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	st, err := s.c.Open(ctx, "https://"+site+"/list", "")
-	if err != nil {
-		t.Fatal(err)
+	read := func(ctx context.Context) error {
+		st, err := s.c.Open(ctx, "https://"+site+"/list", "")
+		if err != nil {
+			return err
+		}
+		defer st.Body.Close()
+		_, err = io.ReadAll(st.Body)
+		return err
 	}
-	defer st.Body.Close()
-	if _, err = io.ReadAll(st.Body); err == nil || err.Error() != "загрузка не закончилась вовремя: скачалось 18 КБ из 100 КБ" {
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(time.Second, cancel)
+	if err := read(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("%v", err)
+	}
+	s.on.Store(false)
+	ctx, cancel = context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := read(ctx); err == nil || err.Error() != "загрузка не закончилась вовремя: скачалось 18 КБ из 100 КБ" {
 		t.Fatalf("%v", err)
 	}
 	if s.spareN.Load() != 0 {
 		t.Fatal("went on after the caller had stopped")
+	}
+}
+
+// A caller with little time gets the file too: some wait for 20 seconds in all.
+func TestTimeIsLeftForTheProxy(t *testing.T) {
+	t.Parallel()
+	data := file(100 << 10)
+	for name, direct := range map[string]http.HandlerFunc{"cut": cut(data, 18<<10), "silent": silent} {
+		s := newCut(t, direct, whole(data))
+		s.c.wait = time.Minute
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		st, err := s.c.Open(ctx, "https://"+site+"/list", "")
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		got, err := io.ReadAll(st.Body)
+		st.Body.Close()
+		cancel()
+		if err != nil || !bytes.Equal(got, data) || !st.Proxied() {
+			t.Fatalf("%s: %d bytes, %v", name, len(got), err)
+		}
 	}
 }
 
