@@ -126,7 +126,8 @@ func serve() error {
 		return err
 	}
 	fetcher := fetch.New(cfg.FetchTimeout, cfg.MaxFetchBytes, cfg.AllowPrivateFetch, cfg.FetchAllow, version.Version,
-		fetch.WithGitHubProxy(cfg.GitHubProxy))
+		fetch.WithGitHubProxy(cfg.GitHubProxy),
+		fetch.WithSpareProxy(fetch.Spare{Proxy: cfg.SpareProxy, On: func() bool { return prefs.Load(db).SpareProxy }, Log: log}))
 	if cfg.GitHubProxy != nil {
 		log.Info("GitHub загружается через прокси", "proxy", cfg.GitHubProxy.String())
 	}

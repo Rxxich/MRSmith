@@ -137,10 +137,12 @@ func TestSilentServerTimesOutInPlainWords(t *testing.T) {
 	}))
 	defer drip.Close()
 	c := New(400*time.Millisecond, 1<<20, true, nil, "test")
-	for _, u := range []string{headers.URL, drip.URL} {
+	for u, want := range map[string]string{
+		headers.URL: "сервер не ответил вовремя", drip.URL: "загрузка не закончилась вовремя: скачалось ",
+	} {
 		start := time.Now()
 		_, err := c.Get(context.Background(), u, "", "")
-		if err == nil || err.Error() != "сервер не ответил вовремя" {
+		if err == nil || !strings.HasPrefix(err.Error(), want) {
 			t.Fatalf("%s: %v", u, err)
 		}
 		if d := time.Since(start); d > 3*time.Second {

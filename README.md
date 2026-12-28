@@ -134,7 +134,7 @@ ADMIN_ID=123456789
 | `MRSMITH_GITHUB_PROXY` | — | SOCKS5 для GitHub: `socks5h://[логин:пароль@]хост:порт` |
 | `MRSMITH_GITHUB_TOKEN` | — | токен GitHub для зеркала релизов: 5000 запросов в час вместо 60 |
 | `TELEGRAM_TOKEN`, `ADMIN_ID` | — | бот и получатели (через запятую) |
-| `TELEGRAM_PROXY` | — | SOCKS5 для Telegram |
+| `TELEGRAM_PROXY` | — | SOCKS5 для Telegram. Если включить в «Настройки» → «GitHub и Telegram», через него скачается и то, что не скачалось напрямую (без него берётся `MRSMITH_GITHUB_PROXY`) |
 | `MRSMITH_SESSION_TTL` / `MRSMITH_SESSION_IDLE` | `168h` / `24h` | длительность и простой сессии |
 | `MRSMITH_TRUSTED_PROXIES` | частные сети | от кого принимать `X-Forwarded-*` |
 | `MRSMITH_FETCH_ALLOW_CIDRS` | — | сети, которые можно скачивать вопреки защите от SSRF |

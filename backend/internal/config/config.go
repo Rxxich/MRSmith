@@ -28,6 +28,9 @@ type Config struct {
 	AllowPrivateFetch bool
 	FetchAllow        []netip.Prefix // extra ranges allowed despite SSRF rules, e.g. fake-ip 198.18.0.0/15
 	GitHubProxy       *netproxy.Proxy
+	// SpareProxy downloads what does not come directly: the one of Telegram,
+	// or of GitHub when there is no other.
+	SpareProxy *netproxy.Proxy
 	// GitHubToken raises the GitHub API limit from 60 to 5000 requests an
 	// hour; it is sent to the API only.
 	GitHubToken string
@@ -166,6 +169,13 @@ func Load() (*Config, error) {
 	}
 	if c.SessionIdle > c.SessionTTL {
 		c.SessionIdle = c.SessionTTL
+	}
+	c.SpareProxy = c.Telegram.Proxy
+	if v := env("TELEGRAM_PROXY", ""); c.SpareProxy == nil && v != "" {
+		c.SpareProxy, _ = netproxy.Parse(v) // without a bot a wrong one is no reason to stop
+	}
+	if c.SpareProxy == nil {
+		c.SpareProxy = c.GitHubProxy
 	}
 	return c, nil
 }

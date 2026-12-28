@@ -352,7 +352,10 @@ export function Protect() {
                     {l.version ? (
                       <>
                         {fmtNum(l.v4 + l.v6)} {l.v6 ? `(IPv6: ${fmtNum(l.v6)})` : ''}
-                        <span className="muted line">{relTime(l.updated)}</span>
+                        <span className="muted line">
+                          {relTime(l.updated)}
+                          {l.proxied && l.status === 'ok' && ', через прокси'}
+                        </span>
                       </>
                     ) : (
                       <span className="muted">{l.fresh ? 'скачается, когда сохраните' : l.enabled ? 'ещё не скачан' : '—'}</span>

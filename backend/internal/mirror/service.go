@@ -587,8 +587,6 @@ func (s *Service) syncFile(ctx context.Context, m *Mirror) error {
 		return ctx.Err()
 	}
 	defer func() { <-s.dl }()
-	ctx, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
 	st, err := s.fetch.Open(ctx, m.URL, "")
 	if err != nil {
 		return linkError(err)
@@ -611,7 +609,7 @@ func (s *Service) syncFile(ctx context.Context, m *Mirror) error {
 		return nil
 	}
 	f.Size, f.ETag, f.LastModified = max(st.Size, 0), st.ETag, st.LastModified
-	if err := s.store(ctx, cancel, m.ID, &f, st, 1, 1, MaxFile); err != nil {
+	if err := s.store(m.ID, &f, st, 1, 1, MaxFile); err != nil {
 		return err
 	}
 	f.Mirrored = true
@@ -682,22 +680,19 @@ func same(o *storage.Object, f *File) bool {
 	return o.Origin == f.Source && (f.Size <= 0 || o.Size == f.Size)
 }
 
-var errStalled = errors.New("загрузка остановилась: сервер пять минут не отдавал данные")
-
 func (s *Service) download(ctx context.Context, id string, f *File, n, count int, limit int64) error {
-	ctx, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
 	st, err := s.fetch.Open(ctx, f.Source, "")
 	if err != nil {
 		return linkError(err)
 	}
 	defer st.Body.Close()
-	return s.store(ctx, cancel, id, f, st, n, count, limit)
+	return s.store(id, f, st, n, count, limit)
 }
 
 // store writes an opened download of at most limit bytes into the bucket,
 // reporting progress, and checks it against the expected checksum and size.
-func (s *Service) store(ctx context.Context, cancel context.CancelCauseFunc, id string, f *File, st *fetch.Stream, n, count int, limit int64) error {
+// The client gives up a stalled download itself.
+func (s *Service) store(id string, f *File, st *fetch.Stream, n, count int, limit int64) error {
 	tooBig := fmt.Errorf("файл больше %d ГБ", MaxFile>>30)
 	if limit < MaxFile {
 		tooBig = errMirrorFull(s.MaxBytes)
@@ -715,16 +710,8 @@ func (s *Service) store(ctx context.Context, cancel context.CancelCauseFunc, id 
 		})
 	}}
 	pr.report(0)
-	// A stalled download would hold the slot forever: give up after five
-	// minutes without a byte.
-	stall := time.AfterFunc(5*time.Minute, func() { cancel(errStalled) })
-	defer stall.Stop()
-	pr.tick = func() { stall.Reset(5 * time.Minute) }
 	o, err := s.st.PutStream(storage.MirrorBucket, f.Key, pr, f.Source, limit)
 	if err != nil {
-		if errors.Is(context.Cause(ctx), errStalled) {
-			return errStalled
-		}
 		if errors.Is(err, storage.ErrTooLarge) {
 			return tooBig
 		}
@@ -748,16 +735,12 @@ type progressReader struct {
 	done   int64
 	last   time.Time
 	report func(done int64)
-	tick   func()
 }
 
 func (p *progressReader) Read(b []byte) (int, error) {
 	n, err := p.r.Read(b)
 	if n > 0 {
 		p.done += int64(n)
-		if p.tick != nil {
-			p.tick()
-		}
 		if time.Since(p.last) > time.Second {
 			p.last = time.Now()
 			p.report(p.done)

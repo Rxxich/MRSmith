@@ -35,6 +35,9 @@ type Prefs struct {
 	IPInfoOff bool `json:"ipInfoOff"`
 	IPCities  bool `json:"ipCities"`
 	IPPrecise bool `json:"ipPrecise,omitempty"`
+	// SpareProxy downloads through the proxy from .env what does not come
+	// directly.
+	SpareProxy bool `json:"spareProxy,omitempty"`
 	// Map holds the settings of the map page.
 	Map MapSettings `json:"map"`
 }

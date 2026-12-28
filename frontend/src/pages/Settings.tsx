@@ -170,12 +170,24 @@ function IntegrationsPanel() {
       setSaving('')
     }
   }
+  const setSpare = async (enabled: boolean) => {
+    if (!d) return
+    setSaving('spare')
+    try {
+      const r = await api.put<{ spareOn: boolean }>('integrations/spare-proxy', { enabled })
+      info.setData({ ...d, spareOn: r.spareOn })
+    } catch (e) {
+      toast(errorText(e), 'error')
+    } finally {
+      setSaving('')
+    }
+  }
   return (
     <section className="panel">
       <div className="panel-head">
         <div>
           <h2>GitHub и Telegram</h2>
-          <p>Прокси для загрузки с GitHub и уведомления в Telegram</p>
+          <p>Прокси для загрузок и уведомления в Telegram</p>
         </div>
       </div>
       {!d ? (
@@ -198,6 +210,17 @@ function IntegrationsPanel() {
                 </>
               )}
             </dl>
+            <Switch
+              checked={!!d.spareProxy && d.spareOn}
+              onChange={(v) => void setSpare(v)}
+              disabled={!d.spareProxy || saving === 'spare'}
+              label="Автоматически переключаться на прокси, если файл не скачивается"
+              hint={
+                d.spareProxy
+                  ? `Если сайт не отвечает или загрузка оборвалась, панель скачает файл через прокси из .env: ${d.spareProxy.url}. Касается блок-листов, баз IP, наборов, зеркал и всего, что берётся с GitHub.`
+                  : 'Сначала задайте прокси в .env: TELEGRAM_PROXY или MRSMITH_GITHUB_PROXY.'
+              }
+            />
             <div className="notices">
               <h3>О чём сообщать</h3>
               {!d.telegram.enabled && <Notice>Уведомления заработают, когда вы зададите TELEGRAM_TOKEN и ADMIN_ID в .env.</Notice>}

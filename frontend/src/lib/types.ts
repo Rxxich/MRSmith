@@ -331,6 +331,9 @@ export interface Integrations {
   telegram: { enabled: boolean; chats: number; proxy: ProxyInfo | null }
   /** Events by name: write about them or not. */
   notices: Record<string, boolean>
+  /** Downloads what does not come directly, while spareOn. */
+  spareProxy: ProxyInfo | null
+  spareOn: boolean
 }
 
 export interface AuditCandidate {
@@ -1123,6 +1126,8 @@ export interface BlockList {
   version?: string
   status?: 'ok' | 'fail'
   error?: string
+  /** Did not come directly, was downloaded through the proxy. */
+  proxied?: boolean
 }
 
 /** CrowdSec on a node, as its agent sees it. */

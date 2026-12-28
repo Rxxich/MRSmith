@@ -8,6 +8,7 @@ import (
 
 	"mrsmith/internal/nodeproto"
 	"mrsmith/internal/notify"
+	"mrsmith/internal/prefs"
 	"mrsmith/internal/store"
 )
 
@@ -212,6 +213,30 @@ func TestNoticeSwitches(t *testing.T) {
 	// A look at an empty panel must not fail.
 	if in, err := e.app.lookForNotices(time.Now()); err != nil || in.gone("disk", "x") != true {
 		t.Errorf("look: %v", err)
+	}
+}
+
+func TestSpareProxySwitch(t *testing.T) {
+	e := newEnv(t, "/")
+	get := func() (v struct{ SpareOn bool }) {
+		_, b := e.do("GET", "/api/integrations", nil, nil)
+		json.Unmarshal(b, &v)
+		return v
+	}
+	if r, _ := e.do("PUT", "/api/integrations/spare-proxy", map[string]any{"enabled": false}, nil); r.StatusCode != 401 {
+		t.Fatalf("without signing in: %d", r.StatusCode)
+	}
+	e.login("/")
+	if get().SpareOn {
+		t.Fatal("on by default")
+	}
+	for _, on := range []bool{true, false} {
+		if r, b := e.do("PUT", "/api/integrations/spare-proxy", map[string]any{"enabled": on}, nil); r.StatusCode != 200 {
+			t.Fatalf("%d %s", r.StatusCode, b)
+		}
+		if get().SpareOn != on || prefs.Load(e.app.db).SpareProxy != on {
+			t.Fatalf("set to %v, got %+v", on, get())
+		}
 	}
 }
 

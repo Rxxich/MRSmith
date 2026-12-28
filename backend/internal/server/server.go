@@ -258,6 +258,7 @@ func (s *Server) routes() {
 	a.HandleFunc("GET /api/downloads", s.authed(s.handleDownloads))
 	a.HandleFunc("DELETE /api/downloads", s.authed(s.handleClearDownloads))
 	a.HandleFunc("GET /api/integrations", s.authed(s.handleIntegrations))
+	a.HandleFunc("PUT /api/integrations/spare-proxy", s.authed(s.handleSpareProxy))
 	a.HandleFunc("POST /api/integrations/telegram/test", s.authed(s.handleTelegramTest))
 	a.HandleFunc("PUT /api/integrations/telegram/notices", s.authed(s.handleTelegramNotice))
 

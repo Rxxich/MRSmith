@@ -147,11 +147,30 @@ func (s *Server) handleIntegrations(w http.ResponseWriter, r *http.Request) erro
 	if s.tg != nil {
 		tg = telegramView{Enabled: true, Chats: s.tg.Chats(), Proxy: viewProxy(s.tg.Proxy())}
 	}
-	var gh *proxyView
+	var gh, spare *proxyView
 	if s.fetch != nil {
-		gh = viewProxy(s.fetch.GitHubProxy())
+		gh, spare = viewProxy(s.fetch.GitHubProxy()), viewProxy(s.fetch.SpareProxy())
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"githubProxy": gh, "telegram": tg, "notices": prefs.Load(s.db).AllNotices()})
+	p := prefs.Load(s.db)
+	writeJSON(w, http.StatusOK, map[string]any{"githubProxy": gh, "telegram": tg, "notices": p.AllNotices(),
+		"spareProxy": spare, "spareOn": p.SpareProxy})
+	return nil
+}
+
+// handleSpareProxy turns the downloads through the proxy on or off for files
+// that do not come directly.
+func (s *Server) handleSpareProxy(w http.ResponseWriter, r *http.Request) error {
+	var in struct {
+		Enabled bool `json:"enabled"`
+	}
+	if err := decodeJSON(w, r, &in, 1<<10); err != nil {
+		return err
+	}
+	p, err := prefs.Update(s.db, func(p *prefs.Prefs) { p.SpareProxy = in.Enabled })
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"spareOn": p.SpareProxy})
 	return nil
 }
 

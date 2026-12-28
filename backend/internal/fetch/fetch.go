@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"net/url"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -20,12 +21,20 @@ import (
 
 type Client struct {
 	http         *http.Client
-	stream       *http.Client // no overall timeout: large files take a while
+	timeout      time.Duration // of a whole Get; large files take a while
 	maxBytes     int64
 	allowPrivate bool
 	allow        []netip.Prefix
 	userAgent    string
 	github       *netproxy.Proxy
+
+	// The way for what does not come directly, see spare.go.
+	spare          Spare
+	around         *http.Client // through the spare proxy, nil without one
+	wait, waitLast time.Duration
+	now            func() time.Time
+	mu             sync.Mutex
+	detour         map[string]time.Time // hosts asked through the proxy first
 }
 
 // Option tunes a Client.
@@ -40,6 +49,7 @@ type Result struct {
 	ETag         string
 	LastModified string
 	NotModified  bool
+	Proxied      bool // came through the spare proxy
 }
 
 var ErrTooLarge = errors.New("файл по ссылке больше допустимого размера")
@@ -48,7 +58,8 @@ var ErrTooLarge = errors.New("файл по ссылке больше допус
 var fakeIP = netip.MustParsePrefix("198.18.0.0/15")
 
 func New(timeout time.Duration, maxBytes int64, allowPrivate bool, allow []netip.Prefix, version string, opts ...Option) *Client {
-	c := &Client{maxBytes: maxBytes, allowPrivate: allowPrivate, allow: allow, userAgent: "MRSmith/" + version}
+	c := &Client{timeout: timeout, maxBytes: maxBytes, allowPrivate: allowPrivate, allow: allow, userAgent: "MRSmith/" + version,
+		wait: waitElsewhere, waitLast: waitLast, now: time.Now, detour: map[string]time.Time{}}
 	for _, o := range opts {
 		o(c)
 	}
@@ -79,7 +90,42 @@ func New(timeout time.Duration, maxBytes int64, allowPrivate bool, allow []netip
 		}
 		return dialer.DialContext(ctx, network, addr)
 	}
-	transport := &http.Transport{
+	c.http = &http.Client{Transport: transport(dial), CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		return checkRedirect(req, via, false)
+	}}
+	if p := c.spare.Proxy; p != nil {
+		c.around = &http.Client{
+			Transport: transport(func(ctx context.Context, network, addr string) (net.Conn, error) {
+				host, _, err := net.SplitHostPort(addr)
+				if err != nil {
+					return nil, err
+				}
+				if err := c.checkName(ctx, host); err != nil {
+					return nil, err
+				}
+				return p.DialContext(ctx, network, addr, c.checkIP)
+			}),
+			CheckRedirect: func(req *http.Request, via []*http.Request) error { return checkRedirect(req, via, true) },
+		}
+	}
+	return c
+}
+
+func checkRedirect(req *http.Request, via []*http.Request, httpsOnly bool) error {
+	if len(via) >= 5 {
+		return refused{errors.New("слишком много перенаправлений")}
+	}
+	if httpsOnly && req.URL.Scheme != "https" {
+		return refused{errors.New("сайт перенаправил на ссылку без https")}
+	}
+	if err := ValidateURL(req.URL.String()); err != nil {
+		return refused{err}
+	}
+	return nil
+}
+
+func transport(dial func(ctx context.Context, network, addr string) (net.Conn, error)) *http.Transport {
+	return &http.Transport{
 		Proxy:                  nil, // never pick up proxy variables implicitly
 		DialContext:            dial,
 		ForceAttemptHTTP2:      true,
@@ -91,18 +137,6 @@ func New(timeout time.Duration, maxBytes int64, allowPrivate bool, allow []netip
 		MaxResponseHeaderBytes: 1 << 20,
 		TLSClientConfig:        &tls.Config{MinVersion: tls.VersionTLS12},
 	}
-	c.http = &http.Client{
-		Transport: transport,
-		Timeout:   timeout,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 5 {
-				return errors.New("слишком много перенаправлений")
-			}
-			return ValidateURL(req.URL.String())
-		},
-	}
-	c.stream = &http.Client{Transport: transport, CheckRedirect: c.http.CheckRedirect}
-	return c
 }
 
 // Stream is a download in progress.
@@ -116,6 +150,13 @@ type Stream struct {
 	// URLs lists the addresses passed through, from the asked one to the
 	// one that answered, so redirects (e.g. GitHub's "latest") are visible.
 	URLs []string
+}
+
+// Proxied tells whether the download goes through the spare proxy; ask when
+// it is over, for it may move there half way.
+func (s *Stream) Proxied() bool {
+	b, ok := s.Body.(*body)
+	return ok && b.a.route.spare
 }
 
 // Open starts downloading a large file and returns its body to read as a
@@ -132,26 +173,13 @@ func (c *Client) Open(ctx context.Context, rawURL, accept string) (*Stream, erro
 // OpenWith is Open with request headers of the caller's (e.g. an API
 // token). Go drops Authorization on a redirect to another host.
 func (c *Client) OpenWith(ctx context.Context, rawURL string, header http.Header) (*Stream, error) {
-	if err := ValidateURL(rawURL); err != nil {
-		return nil, err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	b, err := c.start(ctx, &job{url: rawURL, header: header})
 	if err != nil {
 		return nil, err
 	}
-	for k, v := range header {
-		req.Header[k] = v
-	}
-	req.Header.Set("User-Agent", c.userAgent)
-	if req.Header.Get("Accept") == "" {
-		req.Header.Set("Accept", "*/*")
-	}
-	resp, err := c.stream.Do(req)
-	if err != nil {
-		return nil, friendly(err)
-	}
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		resp.Body.Close()
+	resp := b.a.resp
+	if resp.StatusCode == http.StatusNotModified {
+		b.Close()
 		return nil, &StatusError{Code: resp.StatusCode, Header: resp.Header}
 	}
 	var urls []string
@@ -163,7 +191,7 @@ func (c *Client) OpenWith(ctx context.Context, rawURL string, header http.Header
 		r = r.Response.Request
 	}
 	return &Stream{
-		Body: readCloser{resp.Body}, Size: resp.ContentLength, ContentType: resp.Header.Get("Content-Type"),
+		Body: b, Size: resp.ContentLength, ContentType: resp.Header.Get("Content-Type"),
 		ETag: resp.Header.Get("ETag"), LastModified: resp.Header.Get("Last-Modified"), URLs: urls,
 	}, nil
 }
@@ -178,27 +206,16 @@ func (e *StatusError) Error() string {
 	return fmt.Sprintf("сервер ответил %d %s", e.Code, http.StatusText(e.Code))
 }
 
-// readCloser turns read errors into readable ones.
-type readCloser struct{ io.ReadCloser }
-
-func (r readCloser) Read(p []byte) (int, error) {
-	n, err := r.ReadCloser.Read(p)
-	if err != nil && err != io.EOF {
-		err = friendly(err)
-	}
-	return n, err
-}
-
 // checkIP refuses internal addresses unless they are explicitly allowed.
 func (c *Client) checkIP(ip netip.Addr) error {
 	if c.allowPrivate || IsPublicIP(ip) || c.allowed(ip) {
 		return nil
 	}
 	if fakeIP.Contains(ip.Unmap()) {
-		return fmt.Errorf("домен указывает на %s — это fake-ip от mihomo/sing-box в режиме TUN на этом сервере; "+
-			"разрешите диапазон переменной MRSMITH_FETCH_ALLOW_CIDRS=198.18.0.0/15", ip)
+		return refused{fmt.Errorf("домен указывает на %s — это fake-ip от mihomo/sing-box в режиме TUN на этом сервере; "+
+			"разрешите диапазон переменной MRSMITH_FETCH_ALLOW_CIDRS=198.18.0.0/15", ip)}
 	}
-	return fmt.Errorf("адрес %s находится во внутренней сети — загрузка запрещена", ip)
+	return refused{fmt.Errorf("адрес %s находится во внутренней сети — загрузка запрещена", ip)}
 }
 
 // GitHubProxy returns the proxy used for GitHub, or nil.
@@ -262,45 +279,36 @@ func RedactURL(raw string) string {
 
 // Get downloads url. With etag/lastModified it performs a conditional request.
 func (c *Client) Get(ctx context.Context, rawURL, etag, lastModified string) (*Result, error) {
-	if err := ValidateURL(rawURL); err != nil {
-		return nil, err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("User-Agent", c.userAgent)
-	req.Header.Set("Accept", "*/*")
+	h := http.Header{}
 	if etag != "" {
-		req.Header.Set("If-None-Match", etag)
+		h.Set("If-None-Match", etag)
 	}
 	if lastModified != "" {
-		req.Header.Set("If-Modified-Since", lastModified)
+		h.Set("If-Modified-Since", lastModified)
 	}
-	resp, err := c.http.Do(req)
+	b, err := c.start(ctx, &job{url: rawURL, header: h, limit: c.timeout})
 	if err != nil {
-		return nil, friendly(err)
+		return nil, err
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusNotModified {
-		return &Result{NotModified: true, ETag: etag, LastModified: lastModified}, nil
+	defer b.Close()
+	if b.a.resp.StatusCode == http.StatusNotModified {
+		return &Result{NotModified: true, ETag: etag, LastModified: lastModified, Proxied: b.a.route.spare}, nil
 	}
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		// The same text as before, now with the code for callers to check.
-		return nil, &StatusError{Code: resp.StatusCode, Header: resp.Header}
-	}
-	if resp.ContentLength > c.maxBytes {
+	if b.a.resp.ContentLength > c.maxBytes {
 		return nil, ErrTooLarge
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, c.maxBytes+1))
+	data, err := io.ReadAll(io.LimitReader(b, c.maxBytes+1))
 	if err != nil {
-		return nil, friendly(err)
+		return nil, err
 	}
-	if int64(len(body)) > c.maxBytes {
+	if int64(len(data)) > c.maxBytes {
 		return nil, ErrTooLarge
 	}
-	return &Result{Body: body, ETag: resp.Header.Get("ETag"), LastModified: resp.Header.Get("Last-Modified")}, nil
+	head := b.a.resp.Header
+	return &Result{Body: data, ETag: head.Get("ETag"), LastModified: head.Get("Last-Modified"), Proxied: b.a.route.spare}, nil
 }
+
+var errNoAnswer = errors.New("сервер не ответил вовремя")
 
 func friendly(err error) error {
 	var uerr *url.Error
@@ -309,7 +317,7 @@ func friendly(err error) error {
 	}
 	var perr *netproxy.Error
 	if errors.As(err, &perr) {
-		return fmt.Errorf("не удалось подключиться через прокси для GitHub %s: %v", perr.Proxy, perr.Err)
+		return fmt.Errorf("не удалось подключиться через прокси %s: %v", perr.Proxy, perr.Err)
 	}
 	msg := err.Error()
 	var nerr net.Error
@@ -318,7 +326,7 @@ func friendly(err error) error {
 		return err
 	case errors.Is(err, context.DeadlineExceeded) || strings.Contains(msg, "Client.Timeout") ||
 		strings.Contains(msg, "timeout awaiting response headers") || errors.As(err, &nerr) && nerr.Timeout():
-		return errors.New("сервер не ответил вовремя")
+		return errNoAnswer
 	case strings.Contains(msg, "no such host"):
 		return errors.New("домен не найден (DNS)")
 	case errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || strings.Contains(msg, "connection reset"):

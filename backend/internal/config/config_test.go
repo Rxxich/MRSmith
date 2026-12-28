@@ -60,3 +60,24 @@ func TestGitHubToken(t *testing.T) {
 		}
 	}
 }
+
+func TestSpareProxy(t *testing.T) {
+	for _, tc := range []struct{ token, telegram, github, want string }{
+		{tok, "socks5h://127.0.0.1:1080", "socks5://10.0.0.2:9050", "socks5h://127.0.0.1:1080"},
+		{"", "socks5h://127.0.0.1:1080", "", "socks5h://127.0.0.1:1080"}, // no bot
+		{"", "http://nonsense", "socks5://10.0.0.2:9050", "socks5://10.0.0.2:9050"},
+		{"", "", "", ""},
+	} {
+		t.Setenv("TELEGRAM_TOKEN", tc.token)
+		t.Setenv("ADMIN_ID", "1")
+		t.Setenv("TELEGRAM_PROXY", tc.telegram)
+		t.Setenv("MRSMITH_GITHUB_PROXY", tc.github)
+		c, err := Load()
+		if err != nil {
+			t.Fatalf("%+v: %v", tc, err)
+		}
+		if got := c.SpareProxy; (got == nil) != (tc.want == "") || got != nil && got.String() != tc.want {
+			t.Errorf("%+v: got %v", tc, got)
+		}
+	}
+}

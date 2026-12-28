@@ -51,6 +51,8 @@ type List struct {
 	Version string    `json:"version,omitempty"`
 	Status  string    `json:"status,omitempty"` // ok, fail
 	Error   string    `json:"error,omitempty"`
+	// Proxied: it did not come directly and was downloaded through the proxy.
+	Proxied bool `json:"proxied,omitempty"`
 }
 
 // presets are the lists of remnanode-tools, with its defaults.
@@ -296,7 +298,7 @@ func (s *Service) Lists() ([]List, error) {
 		l.Builtin = true
 		for _, sv := range saved {
 			if sv.ID == p.ID {
-				l.Enabled, l.Updated, l.V4, l.V6, l.Version, l.Status, l.Error = sv.Enabled, sv.Updated, sv.V4, sv.V6, sv.Version, sv.Status, sv.Error
+				l.Enabled, l.Updated, l.V4, l.V6, l.Version, l.Status, l.Error, l.Proxied = sv.Enabled, sv.Updated, sv.V4, sv.V6, sv.Version, sv.Status, sv.Error, sv.Proxied
 			}
 		}
 		out = append(out, l)
@@ -522,7 +524,7 @@ func (s *Service) UpdateDue(ctx context.Context, force bool) {
 		if !l.Enabled || (!force && l.Status != "" && s.now().Sub(l.Updated) < every && (l.Status == "ok" || s.now().Sub(l.Updated) < time.Hour)) {
 			continue
 		}
-		v4, v6, err := s.download(ctx, l)
+		v4, v6, proxied, err := s.download(ctx, l)
 		s.mu.Lock()
 		all, lerr := s.Lists()
 		if lerr == nil {
@@ -545,7 +547,7 @@ func (s *Service) UpdateDue(ctx context.Context, force bool) {
 					if ver, serr := s.saveBody(l.ID, v4, v6); serr != nil {
 						cur.Status, cur.Error = "fail", serr.Error()
 					} else {
-						cur.Status, cur.Error, cur.V4, cur.V6, cur.Version = "ok", "", len(v4), len(v6), ver
+						cur.Status, cur.Error, cur.V4, cur.V6, cur.Version, cur.Proxied = "ok", "", len(v4), len(v6), ver, proxied
 					}
 				}
 				if cur.Status == "fail" {
@@ -558,28 +560,29 @@ func (s *Service) UpdateDue(ctx context.Context, force bool) {
 	}
 }
 
-func (s *Service) download(ctx context.Context, l List) ([]string, []string, error) {
+func (s *Service) download(ctx context.Context, l List) (v4, v6 []string, proxied bool, err error) {
 	var buf bytes.Buffer
 	for _, u := range l.URLs {
 		ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 		st, err := s.fetch.Open(ctx, u, "")
 		if err != nil {
 			cancel()
-			return nil, nil, fmt.Errorf("не скачался %s: %v", u, err)
+			return nil, nil, false, fmt.Errorf("не скачался %s: %v", u, err)
 		}
 		_, err = io.Copy(&buf, io.LimitReader(st.Body, 64<<20))
+		proxied = proxied || st.Proxied()
 		st.Body.Close()
 		cancel()
 		if err != nil {
-			return nil, nil, fmt.Errorf("не скачался %s: %v", u, err)
+			return nil, nil, false, fmt.Errorf("не скачался %s: %v", u, err)
 		}
 		buf.WriteByte('\n')
 	}
-	v4, v6 := Parse(&buf)
+	v4, v6 = Parse(&buf)
 	if len(v4)+len(v6) > maxEntries {
-		return nil, nil, fmt.Errorf("в списке больше %d записей", maxEntries)
+		return nil, nil, false, fmt.Errorf("в списке больше %d записей", maxEntries)
 	}
-	return v4, v6, nil
+	return v4, v6, proxied, nil
 }
 
 // ---- parsing ----------------------------------------------------------------------
