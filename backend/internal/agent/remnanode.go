@@ -45,6 +45,10 @@ func (a *Agent) runJob(ctx context.Context, job nodeproto.Job, st *stepper) erro
 		return a.updatePackages(ctx, job.Packages, st)
 	case nodeproto.JobCleanup:
 		return a.cleanup(ctx, job.Cleanup, st)
+	case nodeproto.JobCore:
+		return a.updateCore(ctx, job.Core, st)
+	case nodeproto.JobImages:
+		return a.updateImages(ctx, job.Images, st)
 	case nodeproto.JobAgent:
 		return a.selfUpdate(ctx, st)
 	}
@@ -58,7 +62,7 @@ func currentLayout() (layout, *nodeState) {
 		return s.layout, s
 	}
 	base := remnanodeBase()
-	return newLayout(base, base != "remnanode", "latest"), nil
+	return newLayout(base, base != "remnanode", nodeproto.NodeImage+":latest"), nil
 }
 
 func composeFile(dir string) string { return rooted(dir + "/docker-compose.yml") }
@@ -124,6 +128,7 @@ func (a *Agent) updateNode(ctx context.Context, st *stepper) error {
 	}); err != nil {
 		return err
 	}
+	pid, _ := runningCore(ctx, l.NodeName)
 	if err := st.do("node", func() (string, error) {
 		version := "latest"
 		stealth := false
@@ -135,14 +140,9 @@ func (a *Agent) updateNode(ctx context.Context, st *stepper) error {
 		}
 		old := imageID(ctx, l.NodeName)
 		if stealth {
-			src := nodeproto.NodeImage + ":" + version
-			if _, err := runCmd(ctx, 15*time.Minute, "docker", "pull", src); err != nil {
+			if err := pullHidden(ctx, state.source(), l.Image); err != nil {
 				return "", err
 			}
-			if _, err := runCmd(ctx, time.Minute, "docker", "tag", src, l.Image); err != nil {
-				return "", err
-			}
-			_, _ = runCmd(ctx, time.Minute, "docker", "rmi", src)
 		} else if _, err := runCmd(ctx, 15*time.Minute, "docker", "compose", "-f", composeFile(l.NodeDir), "pull"); err != nil {
 			return "", err
 		}
@@ -155,7 +155,9 @@ func (a *Agent) updateNode(ctx context.Context, st *stepper) error {
 	}); err != nil {
 		return err
 	}
-	return st.do("check", func() (string, error) { return waitRunning(ctx, l.NodeName, 30*time.Second) })
+	// The image of legiz brings another core along, which may refuse the profile.
+	own := state != nil && state.ImageKind == nodeproto.ImageLegiz && pid != ""
+	return st.do("check", func() (string, error) { return nodeUp(ctx, l.NodeName, own) })
 }
 
 // dropImage removes the image an update replaced; Docker keeps it when
@@ -221,6 +223,7 @@ type nodeWatch struct {
 	coreAt  time.Time
 	coreOf  time.Time // the start of the container it was read from
 	core    string
+	fork    bool // it is a build of CoreRepo
 	docker  string
 	checked time.Time
 }
@@ -235,9 +238,10 @@ func (w *nodeWatch) status(ctx context.Context) *nodeproto.RemnanodeStatus {
 	l, state := currentLayout()
 	st := &nodeproto.RemnanodeStatus{Base: l.Base, CanReplace: true}
 	if state != nil {
-		st.ByAgent, st.Domain, st.Stealth = true, state.Domain, state.Stealth
+		st.ByAgent, st.Domain, st.Stealth, st.Setup = true, state.Domain, state.Stealth, state.setup()
 	}
-	if d := inspect(ctx, l.NodeName); d.State.Status != "" {
+	d := inspect(ctx, l.NodeName)
+	if d.State.Status != "" {
 		st.Installed, st.State, st.Image, st.Restarts = true, d.State.Status, d.Config.Image, d.RestartCount
 		if t, err := time.Parse(time.RFC3339Nano, d.State.StartedAt); err == nil && t.Year() > 2000 {
 			st.StartedAt = t.UTC()
@@ -251,10 +255,8 @@ func (w *nodeWatch) status(ctx context.Context) *nodeproto.RemnanodeStatus {
 	st.Proxy = inspect(ctx, l.NginxName).State.Status
 	now := time.Now()
 	if st.State == "running" && (now.Sub(w.coreAt) > 10*time.Minute || !st.StartedAt.Equal(w.coreOf)) {
-		if v, err := runCmd(ctx, 15*time.Second, "docker", "exec", l.NodeName, "xray", "version"); err == nil {
-			if f := strings.Fields(v); len(f) > 1 {
-				w.core = f[1]
-			}
+		if v, fork := coreIn(ctx, l.NodeName); v != "" {
+			w.core, w.fork = v, fork
 		}
 		w.coreAt, w.coreOf = now, st.StartedAt
 	}
@@ -265,6 +267,7 @@ func (w *nodeWatch) status(ctx context.Context) *nodeproto.RemnanodeStatus {
 		w.checked = now
 	}
 	st.Core, st.Docker = w.core, w.docker
+	st.CustomCore = coreMount(d) != "" && (w.fork || state != nil && state.Core)
 	return st
 }
 

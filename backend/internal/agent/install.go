@@ -44,6 +44,9 @@ const (
 // settle is a pause for containers to start; tests shorten it.
 var settle = 2 * time.Second
 
+// runWait is how long a new container may take to run without restarting.
+var runWait = 30 * time.Second
+
 var aptOpts = []string{"-y", "-qq", "-o", aptLockTimeout, "-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold"}
 
 // layout is where everything of a node lives.
@@ -61,7 +64,8 @@ type layout struct {
 	Image     string `json:"image"`
 }
 
-func newLayout(base string, stealth bool, version string) layout {
+// newLayout is a node made of an image ("remnawave/node:latest").
+func newLayout(base string, stealth bool, image string) layout {
 	if base == "" {
 		base = "remnanode"
 	}
@@ -71,7 +75,7 @@ func newLayout(base string, stealth bool, version string) layout {
 	}
 	l.NginxDir, l.SiteDir, l.AcmeDir = l.NodeDir+"/nginx", l.NodeDir+"/site", l.NodeDir+"/acme"
 	l.CoreBin = l.CoreDir + "/xray"
-	l.Image = nodeproto.NodeImage + ":" + version
+	l.Image = image
 	if stealth {
 		l.CoreBin = l.CoreDir + "/" + base
 		l.Image = base + ":stable"
@@ -83,18 +87,33 @@ func newLayout(base string, stealth bool, version string) layout {
 type nodeState struct {
 	layout
 	Domain      string    `json:"domain"`
+	ImageKind   string    `json:"imageKind,omitempty"` // InstallSpec.Image
 	Version     string    `json:"version"`
+	Digest      string    `json:"digest,omitempty"` // of the image in stealth mode, see pullHidden
 	Stealth     bool      `json:"stealth,omitempty"`
 	Core        bool      `json:"core,omitempty"`
 	Logs        bool      `json:"logs,omitempty"`
+	LogDays     int       `json:"logDays,omitempty"`
 	Firewall    bool      `json:"firewall,omitempty"`
 	NodePort    int       `json:"nodePort"`
 	XHTTPPath   string    `json:"xhttpPath"`
 	GRPCPath    string    `json:"grpcPath"`
 	Stub        string    `json:"stub"`
+	Template    string    `json:"template,omitempty"`
+	Uniquify    bool      `json:"uniquify,omitempty"`
 	Service     string    `json:"service,omitempty"`
 	AppPort     int       `json:"appPort,omitempty"`
 	InstalledAt time.Time `json:"installedAt"`
+}
+
+// source is the image the node was made of, with its tag.
+func (s *nodeState) source() string { return nodeproto.NodeImageOf(s.ImageKind) + ":" + s.Version }
+
+func (s *nodeState) setup() *nodeproto.RemnanodeSetup {
+	return &nodeproto.RemnanodeSetup{
+		Image: s.ImageKind, Version: s.Version, NodePort: s.NodePort, Stub: s.Stub, Template: s.Template, Uniquify: s.Uniquify, Service: s.Service, AppPort: s.AppPort,
+		XHTTPPath: s.XHTTPPath, GRPCPath: s.GRPCPath, Core: s.Core, Logs: s.Logs, LogDays: s.LogDays, Firewall: s.Firewall,
+	}
 }
 
 func readNodeState() *nodeState {
@@ -103,7 +122,7 @@ func readNodeState() *nodeState {
 		return nil
 	}
 	var s nodeState
-	if json.Unmarshal(raw, &s) != nil || !nodeproto.BaseNameRe.MatchString(s.Base) {
+	if json.Unmarshal(raw, &s) != nil || !nodeproto.BaseNameRe.MatchString(s.Base) || nodeproto.NodeImageOf(s.ImageKind) == "" {
 		return nil
 	}
 	return &s
@@ -118,8 +137,12 @@ func checkSpec(sp *nodeproto.InstallSpec) error {
 		return errors.New("неверный домен")
 	case !nodeproto.ValidSecret(sp.SecretKey):
 		return errors.New("нет SECRET_KEY: задайте его в «Настройках», вкладка «Ноды»")
+	case nodeproto.NodeImageOf(sp.Image) == "":
+		return errors.New("неизвестный образ ноды")
 	case !nodeproto.VersionRe.MatchString(sp.Version):
 		return errors.New("неверная версия образа")
+	case sp.Core && sp.Image == nodeproto.ImageLegiz:
+		return errors.New("в образе legiz уже есть кастомное ядро")
 	case sp.NodePort < 1 || sp.NodePort > 65535:
 		return errors.New("неверный порт ноды")
 	case sp.Stealth && !nodeproto.BaseNameRe.MatchString(sp.BaseName):
@@ -176,7 +199,7 @@ func (a *Agent) install(ctx context.Context, sp *nodeproto.InstallSpec, st *step
 	if sp.Stealth {
 		base = sp.BaseName
 	}
-	l := newLayout(base, sp.Stealth, sp.Version)
+	l := newLayout(base, sp.Stealth, nodeproto.NodeImageOf(sp.Image)+":"+sp.Version)
 	_, hasCS := lookPath("cscli")
 	old := findOldNode(ctx, l)
 	steps := [][2]string{
@@ -302,9 +325,9 @@ func (a *Agent) installNode(ctx context.Context, sp *nodeproto.InstallSpec, l la
 
 func saveNodeState(sp *nodeproto.InstallSpec, l layout) error {
 	raw, err := json.MarshalIndent(nodeState{
-		layout: l, Domain: sp.Domain, Version: sp.Version, Stealth: sp.Stealth, Core: sp.Core, Logs: sp.Logs,
+		layout: l, Domain: sp.Domain, ImageKind: sp.Image, Version: sp.Version, Stealth: sp.Stealth, Core: sp.Core, Logs: sp.Logs, LogDays: sp.LogDays,
 		Firewall: sp.Firewall, NodePort: sp.NodePort, XHTTPPath: sp.XHTTPPath, GRPCPath: sp.GRPCPath,
-		Stub: sp.Stub, Service: sp.Service, AppPort: sp.AppPort, InstalledAt: time.Now().UTC(),
+		Stub: sp.Stub, Template: sp.Template, Uniquify: sp.Uniquify, Service: sp.Service, AppPort: sp.AppPort, InstalledAt: time.Now().UTC(),
 	}, "", "  ")
 	if err != nil {
 		return err
@@ -577,8 +600,7 @@ func latestCoreTag(ctx context.Context) (string, error) {
 	return r.Tag, nil
 }
 
-// installCore downloads the core fork, checks its SHA-256 against the
-// release and puts the binary where the node container mounts it.
+// installCore puts the core fork where the node container mounts it.
 func installCore(ctx context.Context, tag, dst string) (string, error) {
 	var err error
 	if tag == "" {
@@ -586,13 +608,22 @@ func installCore(ctx context.Context, tag, dst string) (string, error) {
 			return "", err
 		}
 	}
-	base := "https://github.com/" + nodeproto.CoreRepo + "/releases/download/" + tag + "/" + coreAsset()
-	zipData, err := download(ctx, base, maxDownload)
+	ver, note, err := fetchCore(ctx, tag, dst)
 	if err != nil {
 		return "", err
 	}
+	return ver + note, putCore(dst)
+}
+
+// fetchCore downloads a release of the core fork, checks its SHA-256 against
+// the release, tries it on this server and leaves it beside dst as .new.
+func fetchCore(ctx context.Context, tag, dst string) (version, note string, err error) {
+	base := "https://github.com/" + nodeproto.CoreRepo + "/releases/download/" + tag + "/" + coreAsset()
+	zipData, err := download(ctx, base, maxDownload)
+	if err != nil {
+		return "", "", err
+	}
 	sum := sha256.Sum256(zipData)
-	note := ""
 	if dgst, err := download(ctx, base+".dgst", 1<<20); err == nil {
 		want := ""
 		for _, line := range strings.Split(string(dgst), "\n") {
@@ -604,14 +635,14 @@ func installCore(ctx context.Context, tag, dst string) (string, error) {
 		if want == "" {
 			note = ", без контрольной суммы в релизе"
 		} else if want != hex.EncodeToString(sum[:]) {
-			return "", errors.New("контрольная сумма ядра не совпала с релизом")
+			return "", "", errors.New("контрольная сумма ядра не совпала с релизом")
 		}
 	} else {
 		note = ", без контрольной суммы в релизе"
 	}
 	zr, err := zip.NewReader(bytes.NewReader(zipData), int64(len(zipData)))
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	var bin []byte
 	for _, f := range zr.File {
@@ -620,38 +651,31 @@ func installCore(ctx context.Context, tag, dst string) (string, error) {
 		}
 		rc, err := f.Open()
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 		bin, err = io.ReadAll(io.LimitReader(rc, maxDownload))
 		rc.Close()
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 	}
 	if len(bin) == 0 {
-		return "", errors.New("в архиве нет xray")
+		return "", "", errors.New("в архиве нет xray")
 	}
 	tmp := dst + ".new"
 	if err := putFile(tmp, bin, 0o755); err != nil {
-		return "", err
+		return "", "", err
 	}
 	out, err := runCmd(ctx, 30*time.Second, rooted(tmp), "version")
 	if err != nil {
 		os.Remove(rooted(tmp))
-		return "", errors.New("скачанное ядро не запускается на этом сервере")
+		return "", "", errors.New("скачанное ядро не запускается на этом сервере")
 	}
-	if _, err := os.Stat(rooted(dst)); err == nil {
-		_ = os.Rename(rooted(dst), rooted(dst+".prev"))
+	version = tag
+	if f := strings.Fields(out); len(f) > 1 {
+		version = f[1]
 	}
-	if err := os.Rename(rooted(tmp), rooted(dst)); err != nil {
-		return "", err
-	}
-	ver := strings.Fields(out)
-	v := tag
-	if len(ver) > 1 {
-		v = ver[1]
-	}
-	return v + note, nil
+	return version, note, nil
 }
 
 func setupLogs(l layout, days int) (string, error) {
@@ -1011,14 +1035,9 @@ func deployNode(ctx context.Context, sp *nodeproto.InstallSpec, l layout) (strin
 		return "", err
 	}
 	if sp.Stealth {
-		src := nodeproto.NodeImage + ":" + sp.Version
-		if _, err := runCmd(ctx, 15*time.Minute, "docker", "pull", src); err != nil {
+		if err := pullHidden(ctx, nodeproto.NodeImageOf(sp.Image)+":"+sp.Version, l.Image); err != nil {
 			return "", err
 		}
-		if _, err := runCmd(ctx, time.Minute, "docker", "tag", src, l.Image); err != nil {
-			return "", err
-		}
-		_, _ = runCmd(ctx, time.Minute, "docker", "rmi", src)
 	}
 	if _, err := runCmd(ctx, 15*time.Minute, "docker", "compose", "-f", rooted(file), "up", "-d", "--force-recreate"); err != nil {
 		return "", err

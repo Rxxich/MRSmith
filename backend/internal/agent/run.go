@@ -68,6 +68,7 @@ type Agent struct {
 	// the check after a reboot.
 	tuning sync.Mutex
 	pkgs   packages
+	imgs   images
 	// replaced: a new build of the agent is in place; it starts once the
 	// panel has heard the job ended (restart then).
 	replaced atomic.Bool
@@ -154,6 +155,7 @@ func (a *Agent) gather(ctx context.Context) (req nodeproto.SyncRequest, pkgsGen 
 	info.Xray = a.xrayStatus()
 	info.Addrs, info.Local = PublicAddrs(), a.nearby.place()
 	info.Breaks, req.Breaks = a.link.on.Load(), a.link.report()
+	info.NodeImages, info.Docker = nodeproto.ExtraImages, a.imgs.report()
 	csCtx, csCancel := context.WithTimeout(ctx, crowdSecTime)
 	a.cs.poll(csCtx)
 	a.cs.pollAlerts(csCtx)
@@ -298,6 +300,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	go a.tor.run(ctx)
 	go a.keepLoop(ctx)
 	go a.packagesLoop(ctx)
+	go a.imagesLoop(ctx)
 	ports := time.NewTicker(sampleEvery)
 	defer ports.Stop()
 	// The first report goes out soon, so the node shows up at once.

@@ -1357,6 +1357,60 @@ label.pkg-sec:hover {
   border-bottom: 1px solid var(--line);
 }
 
+/* The images of the containers, in the same tab. */
+.img-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.img-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1.4fr);
+  align-items: center;
+  gap: 6px 16px;
+  padding: 10px 18px;
+  border-top: 1px solid var(--line);
+  font-size: 13.5px;
+}
+
+.img-list > :first-child {
+  border-top: 0;
+}
+
+.img-row small {
+  overflow-wrap: anywhere;
+}
+
+.img-top,
+.img-state {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+
+.img-state > small {
+  flex: 1 1 180px;
+}
+
+.img-facts {
+  display: grid;
+}
+
+.img-ok {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ok);
+}
+
+@container pkg (max-width: 620px) {
+  .img-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 .pkg-foot {
   display: grid;
   gap: 4px;

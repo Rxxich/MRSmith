@@ -552,7 +552,7 @@ func TestStubStatus(t *testing.T) {
 
 func TestRefreshNginxConf(t *testing.T) {
 	setupSys(t)
-	l := newLayout("remnanode", false, "latest")
+	l := newLayout("remnanode", false, "remnawave/node:latest")
 	os.MkdirAll(filepath.Join(rootDir, "opt/remnanode/nginx"), 0o755)
 	os.WriteFile(filepath.Join(rootDir, "opt/remnanode/nginx/nginx.conf"), []byte("old config"), 0o644)
 	if _, err := refreshNginxConf(context.Background(), l, nil); !errors.Is(err, errSkip) {

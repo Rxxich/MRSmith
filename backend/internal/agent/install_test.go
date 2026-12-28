@@ -182,7 +182,7 @@ func setupInstall(t *testing.T) (*Agent, *fakeHost, nodeproto.InstallSpec) {
 		"/Xray-linux-64.zip.dgst":   []byte(dgst),
 		"/tar.gz/refs/heads/main":   templatesTarball(t),
 	}}
-	runCmd, download, settle = h.run, h.download, time.Millisecond
+	runCmd, download, settle = h.run, h.download, quick
 	lookPath = func(name string) (string, bool) {
 		if name == "docker" {
 			return "/usr/bin/docker", h.docker
@@ -475,7 +475,9 @@ func TestInstallReplacesOldNode(t *testing.T) {
 		t.Errorf("state: %+v", s)
 	}
 
-	// the agent's own node under another name goes without asking
+	// the agent's own node under another name goes without asking (its copy is
+	// named by the second: the one above must not be in the way)
+	os.RemoveAll(filepath.Dir(copies[0]))
 	h.ps = map[string]string{"remnanode": oldNodeUp, "remnanode-proxy": "running|/opt/remnanode/nginx|nginx|nginx|/opt/remnanode/nginx/docker-compose.yml"}
 	sp.Replace, sp.Stealth, sp.BaseName = false, true, "webcache"
 	if st, err := runInstall(t, a, sp); err != nil || stepOf(st, "old").Status != nodeproto.StepOK {

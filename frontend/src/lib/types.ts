@@ -737,6 +737,32 @@ export interface NodeInfo {
   packages?: PackagesStatus
   /** The agent looks after the server's connection: agents since 1.2.6 that have somebody to ask. */
   breaks?: boolean
+  /** Which images besides the official one the agent can install a node from: agents since 1.2.7. */
+  nodeImages?: string[]
+  /** The running containers and the new images for them; none: no Docker, or an agent before 1.2.7. */
+  docker?: ImagesStatus
+}
+
+export interface ImagesStatus {
+  /** When the registries were asked; none: not yet. */
+  at?: string
+  /** How often the agent asks them itself, hours. */
+  every?: number
+  error?: string
+  items: ContainerImage[]
+}
+
+export interface ContainerImage {
+  name: string
+  image: string
+  role?: 'node' | 'nginx' | 'panel'
+  built?: string
+  version?: string
+  /** The registry has another image under the same tag. */
+  new?: boolean
+  /** It cannot be updated from here; note says why. */
+  fixed?: boolean
+  note?: string
 }
 
 /** The pending package updates in numbers; the list comes apart. */
@@ -955,9 +981,29 @@ export interface RemnanodeStatus {
   note?: string
   /** The agent can put a new node in place of one it did not make. */
   canReplace?: boolean
+  /** The core fork is mounted over the one of the image, and the agent can change it. */
+  customCore?: boolean
+  /** How the agent installed the node; agents since 1.2.7. */
+  setup?: {
+    image?: string
+    version: string
+    nodePort: number
+    stub: InstallSpec['stub']
+    /** Not known for a node installed before 1.2.7, as uniquify and logDays. */
+    template?: string
+    uniquify?: boolean
+    service?: string
+    appPort?: number
+    xhttpPath: string
+    grpcPath: string
+    core?: boolean
+    logs?: boolean
+    logDays?: number
+    firewall?: boolean
+  }
 }
 
-export type JobKind = 'install' | 'restart' | 'update' | 'logs' | 'crowdsec' | 'optimize' | 'probe' | 'ssh' | 'updates' | 'cleanup' | 'ipv6' | 'packages' | 'agent'
+export type JobKind = 'install' | 'restart' | 'update' | 'core' | 'logs' | 'crowdsec' | 'optimize' | 'probe' | 'ssh' | 'updates' | 'cleanup' | 'ipv6' | 'packages' | 'images' | 'agent'
 
 export interface JobStep {
   name: string
@@ -982,6 +1028,8 @@ export interface JobState {
 export interface InstallSpec {
   domain: string
   certId: string
+  /** An id of InstallOptions.images; empty: the official one. */
+  image?: string
   version: string
   nodePort: number
   stealth?: boolean
@@ -1013,6 +1061,7 @@ export interface NodeJob {
   cleanup?: CleanupSpec
   ipv6?: { off?: boolean }
   packages?: { names?: string[] }
+  images?: { names?: string[] }
   status: 'queued' | 'running' | 'done' | 'failed'
   state?: JobState
   createdAt: string
@@ -1020,7 +1069,9 @@ export interface NodeJob {
 }
 
 export interface InstallOptions {
-  versions: string[]
+  images: { id: string; image: string; versions: string[] }[]
+  /** Releases of the core fork, newest first; empty when GitHub does not answer. */
+  coreTags: string[]
   services: { name: string; image: string; port: number; note: string }[]
   templates: string[]
   templatesError?: string
@@ -1028,7 +1079,7 @@ export interface InstallOptions {
   certs: { id: string; name: string; domains: string[]; notAfter: string; staging?: boolean }[]
   settings: { secretKeySet: boolean; panelIps: string[]; nodePort: number }
   defaults: { xhttpPath: string; grpcPath: string; appPort: number; logDays: number }
-  repos: { core: string; templates: string; image: string }
+  repos: { core: string; templates: string; legiz: string }
   mode: NodeMode
   online: boolean
 }

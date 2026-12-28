@@ -26,6 +26,8 @@ type Job struct {
 	Cleanup  *nodeproto.CleanupSpec  `json:"cleanup,omitempty"`
 	IPv6     *nodeproto.IPv6Spec     `json:"ipv6,omitempty"`
 	Packages *nodeproto.PackagesSpec `json:"packages,omitempty"`
+	Core     *nodeproto.CoreSpec     `json:"core,omitempty"`
+	Images   *nodeproto.ImagesSpec   `json:"images,omitempty"`
 	// Secret is the sealed SECRET_KEY of an install or the key of the
 	// CrowdSec console; it never leaves the panel except to the agent, and
 	// goes when the job ends.
@@ -138,6 +140,8 @@ type JobRequest struct {
 	Cleanup  *nodeproto.CleanupSpec
 	IPv6     *nodeproto.IPv6Spec
 	Packages *nodeproto.PackagesSpec
+	Core     *nodeproto.CoreSpec
+	Images   *nodeproto.ImagesSpec
 }
 
 // CreateJob queues work for a node. An install takes the saved SECRET_KEY.
@@ -167,6 +171,17 @@ func (s *Service) CreateJob(node string, req JobRequest) (*Job, error) {
 		if n.Info.Packages == nil {
 			return nil, apperr.Bad("агент этой ноды не умеет обновлять пакеты: обновите его")
 		}
+	case nodeproto.JobCore:
+		if len(n.Info.NodeImages) == 0 {
+			return nil, apperr.Bad("агент этой ноды не умеет обновлять ядро: обновите его")
+		}
+		if n.Info.Remnanode == nil || !n.Info.Remnanode.CustomCore {
+			return nil, apperr.Bad("на этой ноде нет кастомного ядра")
+		}
+	case nodeproto.JobImages:
+		if len(n.Info.NodeImages) == 0 {
+			return nil, apperr.Bad("агент этой ноды не умеет проверять образы Docker: обновите его")
+		}
 	default:
 		return nil, apperr.Bad("неизвестное задание")
 	}
@@ -187,6 +202,9 @@ func (s *Service) CreateJob(node string, req JobRequest) (*Job, error) {
 		}
 		if r := n.Info.Remnanode; spec.Replace && r != nil && !r.CanReplace {
 			return nil, apperr.Bad("агент этой ноды не умеет заменять чужую Remnanode: обновите его")
+		}
+		if spec.Image != "" && !slices.Contains(n.Info.NodeImages, spec.Image) {
+			return nil, apperr.Bad("агент этой ноды не умеет ставить образ %s: обновите его", spec.Image)
 		}
 		key, err := s.SecretKey()
 		if err != nil {
@@ -275,6 +293,29 @@ func (s *Service) CreateJob(node string, req JobRequest) (*Job, error) {
 			}
 		}
 		j.Packages = &sp
+	case nodeproto.JobCore:
+		sp := nodeproto.CoreSpec{}
+		if req.Core != nil {
+			sp = *req.Core
+		}
+		if sp.Tag != "" && !nodeproto.CoreTagRe.MatchString(sp.Tag) {
+			return nil, apperr.Bad("тег ядра, например v26.7.29")
+		}
+		j.Core = &sp
+	case nodeproto.JobImages:
+		sp := nodeproto.ImagesSpec{}
+		if req.Images != nil {
+			sp.Names = slices.Compact(slices.Sorted(slices.Values(req.Images.Names)))
+		}
+		if len(sp.Names) > nodeproto.MaxImages {
+			return nil, apperr.Bad("не больше %d контейнеров за раз", nodeproto.MaxImages)
+		}
+		for _, name := range sp.Names {
+			if !nodeproto.ContainerNameRe.MatchString(name) {
+				return nil, apperr.Bad("неверное имя контейнера")
+			}
+		}
+		j.Images = &sp
 	}
 	if err := s.db.Put(store.NodeJobs, j.ID, j); err != nil {
 		return nil, err
@@ -363,7 +404,7 @@ func (s *Service) jobForAgent(node string, report *nodeproto.JobState) *nodeprot
 		if j.Status != JobQueued {
 			continue
 		}
-		out := &nodeproto.Job{ID: j.ID, Kind: j.Kind, CrowdSec: j.CrowdSec, Optimize: j.Optimize, Probe: j.Probe, SSH: j.SSH, Updates: j.Updates, Cleanup: j.Cleanup, IPv6: j.IPv6, Packages: j.Packages}
+		out := &nodeproto.Job{ID: j.ID, Kind: j.Kind, CrowdSec: j.CrowdSec, Optimize: j.Optimize, Probe: j.Probe, SSH: j.SSH, Updates: j.Updates, Cleanup: j.Cleanup, IPv6: j.IPv6, Packages: j.Packages, Core: j.Core, Images: j.Images}
 		if j.Install != nil {
 			key, err := s.box.Open(j.Secret, "job/"+j.ID)
 			if err != nil {

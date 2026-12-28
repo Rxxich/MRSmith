@@ -48,6 +48,7 @@ import { CheckPanel } from './NodeCheck'
 import { Containers } from './NodeContainers'
 import { CrowdSecCard } from './NodeCrowdSec'
 import { JobCard, type NodeJobs, ProtectCard, RemnanodePanel, covers, useNodeJobs } from './NodeRemnanode'
+import { ImagesPanel, freshImages } from './NodeImages'
 import { PackagesPanel } from './NodePackages'
 import { SystemPanel } from './NodeSystem'
 import { stretch, toParts } from '../lib/period'
@@ -293,6 +294,7 @@ function NodePage({
   const running = jobs.busy ? jobs.last : undefined
   const runningTab = running && running.kind !== 'agent' ? JOB_NAMES[running.kind]?.tab : undefined
   const pk = n.info.packages
+  const updates = (pk?.total || 0) + freshImages(n)
   const hasRemnanode = !!n.info.remnanode?.installed || !!jobs.shown('remnanode')
   // The attack has a banner, the lost link its words by the name.
   const todo = (issues || []).filter((x) => x.kind !== 'attack' && x.kind !== 'offline' && !(x.kind === 'agent' && agentJob))
@@ -314,8 +316,8 @@ function NodePage({
     extra:
       runningTab === t.id && running ? (
         <span className="tab-busy" title={`Идёт: ${jobTitle(running)}`} />
-      ) : t.id === 'updates' && pk?.total ? (
-        <span className={pk.security ? 'tab-count is-bad' : 'tab-count'}>{pk.total}</span>
+      ) : t.id === 'updates' && updates ? (
+        <span className={pk?.security ? 'tab-count is-bad' : 'tab-count'}>{updates}</span>
       ) : undefined,
   }))
 
@@ -438,12 +440,20 @@ function NodePage({
             <ServerFacts node={n} outdated={outdated} onAgent={() => setAgentDialog(true)} />
           </div>
         )}
-        {tab === 'updates' &&
-          (pk ? (
-            <PackagesPanel node={n} jobs={jobs} />
-          ) : (
-            <Notice>Агент этой ноды не присылает обновления пакетов{outdated ? ': обновите его' : ''}.</Notice>
-          ))}
+        {tab === 'updates' && (
+          <div className="stack">
+            {n.info.docker ? (
+              <ImagesPanel node={n} jobs={jobs} />
+            ) : (
+              !n.info.nodeImages && n.info.remnanode && <Notice>Чтобы видеть новые образы Docker, обновите агент этой ноды.</Notice>
+            )}
+            {pk ? (
+              <PackagesPanel node={n} jobs={jobs} />
+            ) : (
+              <Notice>Агент этой ноды не присылает обновления пакетов{outdated ? ': обновите его' : ''}.</Notice>
+            )}
+          </div>
+        )}
         {tab === 'check' && (
           <div className="stack">
             <CheckPanel node={n} jobs={jobs} />

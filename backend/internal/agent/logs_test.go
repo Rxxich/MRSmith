@@ -24,7 +24,7 @@ func logsHost(t *testing.T, conf string, files map[string]string) (*Agent, strin
 	rootDir = t.TempDir()
 	t.Cleanup(func() { rootDir, runCmd, logMax = oldRoot, oldRun, oldMax })
 	a := New(&Config{Panel: "http://127.0.0.1:1", Token: "tok", Mode: nodeproto.ModeManage}, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	st, _ := json.Marshal(nodeState{layout: newLayout("remnanode", false, "latest"), Logs: true})
+	st, _ := json.Marshal(nodeState{layout: newLayout("remnanode", false, "remnawave/node:latest"), Logs: true})
 	dir := filepath.Join(rootDir, "var/log/remnanode")
 	os.MkdirAll(dir, 0o755)
 	if err := putFile(nodeStateFile, st, 0o600); err != nil {

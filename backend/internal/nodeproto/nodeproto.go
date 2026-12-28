@@ -56,6 +56,10 @@ type Info struct {
 	Packages *PackagesStatus `json:"packages,omitempty"`
 	// Breaks: the agent looks after the connection and reports its breaks.
 	Breaks bool `json:"breaks,omitempty"`
+	// NodeImages: which ExtraImages the agent can install a node from.
+	NodeImages []string `json:"nodeImages,omitempty"`
+	// Docker is the running containers and the new images for them.
+	Docker *ImagesStatus `json:"docker,omitempty"`
 }
 
 // Target is a place for certificates on a node. The list is defined by the

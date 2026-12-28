@@ -510,6 +510,44 @@ async function run() {
     await send('DELETE', `nodes/${own.id}`)
   }, /HTTP 400 .*\/torrents\/ports/)
 
+  await step('A node with the core fork offers another release of it, «Переустановить» starts with its settings', async () => {
+    const setup = { version: 'v9.9.9', nodePort: 3333, stub: 'none', xhttpPath: '/own/', grpcPath: '/rpc', core: true, logs: true, logDays: 9 }
+    await page.go(`${base}/infra/nodes`)
+    const own = await addNode({ hostname: 'Со своим ядром', nodeImages: ['legiz'], remnanode: { installed: true, byAgent: true, base: 'remnanode', domain: 'de.example.com', image: 'remnawave/node:v9.9.9', state: 'running', core: '26.11.10-1249', customCore: true, setup } })
+    await page.text('подключилась', 15_000)
+    await page.click('dialog[open] button', 'Готово')
+    const block = `[...document.querySelectorAll('.panel')].find((x) => x.querySelector('h2')?.innerText === 'Remnanode')`
+    const has = (label) => `[...(${block}?.querySelectorAll('button') || [])].some((x) => x.innerText === '${label}')`
+    const value = (label) => `(() => { const l = [...document.querySelectorAll('dialog[open] label')].find((x) => x.innerText.startsWith('${label}')); return l && document.getElementById(l.htmlFor)?.value })()`
+    await page.go(`${base}/infra/nodes/${own.id}?tab=docker`)
+    await page.until('the button', has('Обновить ядро'))
+
+    await page.click('button', 'Переустановить')
+    for (const [label, want] of [['Образ', ''], ['Тег образа', 'v9.9.9'], ['Порт ноды', '3333'], ['XHTTP', '/own/'], ['gRPC', '/rpc'], ['Версия ядра', 'v26.11.10-1249'], ['Хранить логи', '9']]) {
+      await page.until(`${label}: ${want}`, `${value(label)} === '${want}'`)
+    }
+    await page.get(`(() => { const s = [...document.querySelectorAll('dialog[open] select')].find((x) => [...x.options].some((o) => o.value === 'legiz')); s.value = 'legiz'; s.dispatchEvent(new Event('change', { bubbles: true })) })()`)
+    await page.until('no core beside the one in the image', `${value('Версия ядра')} === undefined && document.querySelector('dialog[open]').innerText.includes('Уже встроено в образ legiz')`)
+    await page.click('dialog[open] button', 'Отмена')
+
+    await page.click('button', 'Обновить ядро')
+    await page.type('Версия ядра', 'v26.11.10-1249')
+    await page.text('Эта версия уже стоит')
+    await page.type('Версия ядра', 'v26.12.23-1733')
+    await page.click('dialog[open] button', 'Обновить ядро')
+    await page.until('the job', `!document.querySelector('dialog[open]') && ${block}.innerText.includes('Обновление ядра Xray')`)
+    const { jobs } = await api(`nodes/${own.id}/jobs`)
+    if (jobs[0].kind !== 'core' || jobs[0].core.tag !== 'v26.12.23-1733') throw new Error(`The job is ${JSON.stringify(jobs[0])}`)
+
+    // The core of the image is not ours to change.
+    own.info.remnanode.customCore = false
+    await own.sync()
+    await page.go(`${base}/infra/nodes/${own.id}?tab=docker`)
+    await page.until('no button', `${has('Обновить')} && !${has('Обновить ядро')}`)
+    own.stop()
+    await send('DELETE', `nodes/${own.id}`)
+  }, /HTTP 409 .*\/containers/) // this server has no Docker to ask
+
   await step('The help of «Торренты» says that it is an experiment, and closes', async () => {
     await page.go(`${base}/infra/torrents`)
     await page.click('button', 'Справка')
@@ -683,6 +721,37 @@ async function run() {
       await page.go(`${base}/infra/nodes`)
       await page.click('.side-job', 'Проверка обновлений')
       await page.until('the tab', there)
+    } finally {
+      other.stop()
+      await send('DELETE', `nodes/${other.id}`)
+    }
+    await page.go(`${base}/infra/nodes`)
+    await page.until('the row', `__see.find('row', 'Испытание')`)
+  })
+
+  await step('«Обновления» shows new Docker images and updates the chosen containers', async () => {
+    const at = new Date().toISOString()
+    const items = [
+      { name: 'caddy', image: 'caddy:2', version: '2.10.1', built: '2026-11-14T00:43:31Z', new: true },
+      { name: 'byhand', image: 'redis:7', new: true, fixed: true, note: 'запущен не через docker compose: обновите его на сервере' },
+      { name: 'remnanode', image: 'remnawave/node:latest', role: 'node', new: true },
+      { name: 'remnanode-proxy', image: 'nginx:latest', role: 'nginx' },
+    ]
+    const other = await addNode({ hostname: 'images-1', nodeImages: ['legiz'], packages: { total: 2, security: 0 }, docker: { at, every: 12, items } })
+    try {
+      await page.go(`${base}/infra/nodes/${other.id}?tab=updates`)
+      const rows = `[...document.querySelectorAll('#images .img-row')].map((x) => x.innerText.replace(/\\s+/g, ' '))`
+      await page.until('the containers', `${rows}.length === 4`)
+      const got = await page.get(rows)
+      const buttons = await page.get(`[...document.querySelectorAll('#images .img-row')].map((x) => x.querySelectorAll('button').length).join('')`)
+      if (!got[1].includes('не через docker compose') || !got[3].includes('Последний') || buttons !== '1010') throw new Error(`${buttons}: ${JSON.stringify(got)}`)
+      if ((await page.get(`document.querySelector('.drawer .node-tabs .tab-count')?.innerText`)) !== '4') throw new Error('The tab does not count them')
+      await page.click('#images button', 'Обновить все: 2')
+      await page.until('the warnings', `/caddy, remnanode[^]*Клиенты этой ноды отключатся[^]*сначала сделайте её копию/.test(document.querySelector('dialog[open]')?.innerText)`)
+      await page.click('dialog[open] button', 'Обновить 2 контейнера')
+      await page.until('the job', `!document.querySelector('dialog[open]') && document.querySelector('#images')?.innerText.includes('Обновление образов: caddy, remnanode')`)
+      const { jobs } = await api(`nodes/${other.id}/jobs`)
+      if (jobs[0].kind !== 'images' || jobs[0].images.names.join() !== 'caddy,remnanode') throw new Error(`The job is ${JSON.stringify(jobs[0])}`)
     } finally {
       other.stop()
       await send('DELETE', `nodes/${other.id}`)

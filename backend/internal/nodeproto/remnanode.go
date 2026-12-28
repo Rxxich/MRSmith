@@ -15,6 +15,8 @@ const (
 	JobLogs    = "logs"    // the last lines of the node and nginx logs
 	// JobCrowdSec installs CrowdSec with the nftables bouncer.
 	JobCrowdSec = "crowdsec"
+	// JobCore puts another version of the core fork into a node that runs it.
+	JobCore = "core"
 	// JobAgent replaces the agent with the panel's build of it and restarts it.
 	JobAgent = "agent"
 )
@@ -45,6 +47,13 @@ type Job struct {
 	Cleanup  *CleanupSpec  `json:"cleanup,omitempty"`
 	IPv6     *IPv6Spec     `json:"ipv6,omitempty"`
 	Packages *PackagesSpec `json:"packages,omitempty"`
+	Core     *CoreSpec     `json:"core,omitempty"`
+	Images   *ImagesSpec   `json:"images,omitempty"`
+}
+
+// CoreSpec names the release of CoreRepo to put in; empty: the latest.
+type CoreSpec struct {
+	Tag string `json:"tag,omitempty"`
 }
 
 // CrowdSecSpec is how CrowdSec is set up (as in remnanode-tools).
@@ -80,7 +89,9 @@ type InstallSpec struct {
 	// node (target "remnanode") so renewals reach it too.
 	CertID    string `json:"certId"`
 	SecretKey string `json:"secretKey,omitempty"`
-	// Version is the remnawave/node image tag.
+	// Image is one of ExtraImages; empty: the official one.
+	Image string `json:"image,omitempty"`
+	// Version is the tag of the image.
 	Version  string `json:"version"`
 	NodePort int    `json:"nodePort"`
 	// Stealth renames containers, folders and the image after BaseName.
@@ -96,6 +107,7 @@ type InstallSpec struct {
 	XHTTPPath string `json:"xhttpPath"`
 	GRPCPath  string `json:"grpcPath"`
 	// Core swaps in the Xray core fork of CoreRepo (CoreTag, or the latest).
+	// Not with ImageLegiz: it has the fork inside.
 	Core    bool   `json:"core,omitempty"`
 	CoreTag string `json:"coreTag,omitempty"`
 	// Logs keeps Xray access and error logs on the host for LogDays.
@@ -150,6 +162,29 @@ type RemnanodeStatus struct {
 	Note      string    `json:"note,omitempty"`
 	// CanReplace: the agent knows InstallSpec.Replace.
 	CanReplace bool `json:"canReplace,omitempty"`
+	// CustomCore: the core fork is mounted over the one of the image, and the
+	// agent knows JobCore.
+	CustomCore bool `json:"customCore,omitempty"`
+	// Setup is how the agent installed the node.
+	Setup *RemnanodeSetup `json:"setup,omitempty"`
+}
+
+// RemnanodeSetup is what the wizard starts from when a node is installed again.
+type RemnanodeSetup struct {
+	Image     string `json:"image,omitempty"`
+	Version   string `json:"version"`
+	NodePort  int    `json:"nodePort"`
+	Stub      string `json:"stub"`
+	Template  string `json:"template,omitempty"` // agents since 1.2.7
+	Uniquify  bool   `json:"uniquify,omitempty"` // known when Template is
+	Service   string `json:"service,omitempty"`
+	AppPort   int    `json:"appPort,omitempty"`
+	XHTTPPath string `json:"xhttpPath"`
+	GRPCPath  string `json:"grpcPath"`
+	Core      bool   `json:"core,omitempty"`
+	Logs      bool   `json:"logs,omitempty"`
+	LogDays   int    `json:"logDays,omitempty"` // agents since 1.2.7
+	Firewall  bool   `json:"firewall,omitempty"`
 }
 
 // Fixed sources: the agent takes these and nothing the panel names.
@@ -157,7 +192,26 @@ const (
 	NodeImage    = "remnawave/node"
 	CoreRepo     = "Jolymmiles/Xray-core"
 	TemplateRepo = "Mrvibecodic/node-templates"
+
+	// ImageLegiz is the official node built with the core of CoreRepo inside.
+	ImageLegiz = "legiz"
+	LegizImage = "ghcr.io/legiz-ru/remnanode-smux"
+	LegizRepo  = "legiz-ru/remnanode-smux"
 )
+
+// ExtraImages are the images an agent can take besides the official one.
+var ExtraImages = []string{ImageLegiz}
+
+// NodeImageOf is the image InstallSpec.Image names; empty when unknown.
+func NodeImageOf(name string) string {
+	switch name {
+	case "":
+		return NodeImage
+	case ImageLegiz:
+		return LegizImage
+	}
+	return ""
+}
 
 // NodeVersions are the image tags offered first (as in remnanode-tools).
 var NodeVersions = []string{"latest", "3.4.3", "3.2.2", "2.8.0"}

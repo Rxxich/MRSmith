@@ -129,7 +129,7 @@ func (o *oldNode) putAside(ctx context.Context, sp *nodeproto.InstallSpec, l lay
 		}
 		c.image, c.ref, _ = strings.Cut(strings.TrimSpace(out), "|")
 	}
-	for _, img := range []string{nodeproto.NodeImage + ":" + sp.Version, "nginx:latest"} {
+	for _, img := range []string{nodeproto.NodeImageOf(sp.Image) + ":" + sp.Version, "nginx:latest"} {
 		if _, err := runCmd(ctx, 15*time.Minute, "docker", "pull", img); err != nil {
 			return "", err
 		}

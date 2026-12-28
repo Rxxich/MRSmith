@@ -4,6 +4,7 @@ import {
   IconCircleCheck,
   IconCircleDashed,
   IconCircleX,
+  IconCpu,
   IconDownload,
   IconFileText,
   IconLoader2,
@@ -22,6 +23,7 @@ import { Button, CopyField, Field, Input, Loading, Notice, Segmented, Select, Sw
 import { Modal, useOverlay } from '../ui/overlay'
 import { useListMotion } from '../ui/motion'
 import { JobLogs } from './NodeContainers'
+import { CoreField, coreTagOf, CoreUpdate } from './NodeCore'
 
 /** How long a finished job stays on its block: a success briefly, a failure for a day. */
 const SHOW_DONE = 10 * 60e3
@@ -131,11 +133,20 @@ export function RemnanodePanel({ node, jobs }: { node: NodeView; jobs: NodeJobs 
   const { busy } = jobs
   const shown = jobs.shown('remnanode')
   const [wizard, setWizard] = useState(false)
+  const [coreOpen, setCoreOpen] = useState(false)
   const [starting, setStarting] = useState<JobKind | null>(null)
 
   const rn = node.info.remnanode
   const manage = node.info.mode === 'manage'
   const manageCmd = `curl -fsSL ${publicBase(me)}/agent/install.sh | sh -s -- --manage`
+
+  // What «Обновить» does to the core: it depends on where the core comes from.
+  const withImage = rn?.setup?.image === 'legiz'
+  const coreNote = rn?.customCore
+    ? ' Кастомное ядро Xray не изменится: для него есть кнопка «Обновить ядро».'
+    : withImage && rn?.setup?.version === 'latest'
+      ? ' Вместе с образом legiz обновится и ядро Xray: новое может не принять профиль.'
+      : ''
 
   const run = async (kind: JobKind) => {
     if (kind === 'restart' || kind === 'update') {
@@ -144,7 +155,7 @@ export function RemnanodePanel({ node, jobs }: { node: NodeView; jobs: NodeJobs 
         body:
           kind === 'restart'
             ? 'Контейнеры nginx и Remnanode перезапустятся: клиенты переподключатся через несколько секунд.'
-            : 'Агент обновит конфиг nginx (лимит запросов с адреса, счётчики для графика), скачает свежие образы nginx и Remnanode и перезапустит обновлённые контейнеры. Нода с закреплённой версией не обновляется.',
+            : `Агент обновит конфиг nginx (лимит запросов с адреса, счётчики для графика), скачает свежие образы nginx и Remnanode и перезапустит обновлённые контейнеры. Нода с закреплённой версией не обновляется.${coreNote}`,
         confirm: kind === 'restart' ? 'Перезапустить' : 'Обновить',
       })
       if (!ok) return
@@ -182,6 +193,11 @@ export function RemnanodePanel({ node, jobs }: { node: NodeView; jobs: NodeJobs 
               >
                 Обновить
               </Button>
+              {rn.customCore && (
+                <Button size="sm" icon={<IconCpu size={15} />} disabled={!manage || !node.online || busy} onClick={() => setCoreOpen(true)}>
+                  Обновить ядро
+                </Button>
+              )}
             </>
           )}
           <Button
@@ -221,7 +237,11 @@ export function RemnanodePanel({ node, jobs }: { node: NodeView; jobs: NodeJobs 
             <dt>Образ</dt>
             <dd className="mono">{rn.image || '—'}</dd>
             <dt>Ядро Xray</dt>
-            <dd className="mono">{rn.core || '—'}</dd>
+            <dd>
+              <span className="mono">{rn.core || '—'}</span>
+              {rn.customCore && <span className="muted"> · кастомное</span>}
+              {withImage && <span className="muted"> · из образа legiz</span>}
+            </dd>
             {rn.domain && (
               <>
                 <dt>Домен</dt>
@@ -267,6 +287,7 @@ export function RemnanodePanel({ node, jobs }: { node: NodeView; jobs: NodeJobs 
         {shown && <JobCard job={shown} onLogs={() => jobs.showLogs(shown)} onHide={() => jobs.hide(shown.id)} />}
       </div>
       <InstallWizard node={node} open={wizard} onClose={() => setWizard(false)} onStarted={() => void jobs.reload()} />
+      <CoreUpdate node={node} open={coreOpen} onClose={() => setCoreOpen(false)} start={(tag) => jobs.start({ kind: 'core', core: { tag } })} />
     </section>
   )
 }
@@ -368,29 +389,37 @@ function domainFor(names: string[], nodeDomain?: string) {
   return names.find((d) => !d.startsWith('*.')) || ''
 }
 
+/** The form starts with the settings of the node the agent installed, else with the usual ones. */
 function initialForm(o: InstallOptions, node: NodeView): Form {
+  const rn = node.info.remnanode
+  const was = rn?.setup
+  const domain = (was && rn.domain) || node.domain
   // The node's domain picks the certificate; without one, the first.
-  const cert = (node.domain && o.certs.find((c) => covers(c.domains, node.domain!))) || o.certs[0]
+  const cert = (domain && o.certs.find((c) => covers(c.domains, domain))) || o.certs[0]
+  const image = o.images.find((i) => i.id === (was?.image || '')) || o.images[0]
+  const listed = !was || image.versions.includes(was.version)
   return {
-    domain: cert ? domainFor(cert.domains, node.domain) : node.domain || '',
+    domain: cert ? domainFor(cert.domains, domain) : domain || '',
     certId: cert?.id || '',
-    version: 'latest',
-    customVersion: '',
-    nodePort: o.settings.nodePort,
-    stealth: false,
-    baseName: o.stealthNames[Math.floor(Math.random() * o.stealthNames.length)],
-    stub: 'static',
-    template: 'random',
-    uniquify: true,
-    service: 'random',
-    appPort: o.defaults.appPort,
-    xhttpPath: o.defaults.xhttpPath,
-    grpcPath: o.defaults.grpcPath,
-    core: false,
-    coreTag: '',
-    logs: true,
-    logDays: o.defaults.logDays,
-    firewall: false,
+    image: image.id,
+    version: !was ? 'latest' : listed ? was.version : 'other',
+    customVersion: was && !listed ? was.version : '',
+    nodePort: was?.nodePort || o.settings.nodePort,
+    stealth: !!was && !!rn?.stealth,
+    baseName: (was && rn?.stealth && rn.base) || o.stealthNames[Math.floor(Math.random() * o.stealthNames.length)],
+    stub: was?.stub || 'static',
+    template: was?.template && o.templates.includes(was.template) ? was.template : 'random',
+    uniquify: was?.template ? !!was.uniquify : true,
+    service: was?.service || 'random',
+    appPort: was?.appPort || o.defaults.appPort,
+    xhttpPath: was?.xhttpPath || o.defaults.xhttpPath,
+    grpcPath: was?.grpcPath || o.defaults.grpcPath,
+    core: !!was?.core,
+    // The same release: a new one may refuse the profile.
+    coreTag: was?.core && rn?.customCore ? coreTagOf(rn.core) : '',
+    logs: was ? !!was.logs : true,
+    logDays: was?.logDays || (was?.logs && node.info.xray?.logDays) || o.defaults.logDays,
+    firewall: !!was?.firewall,
     panelIpsText: o.settings.panelIps.join(', '),
     replace: false,
   }
@@ -416,15 +445,17 @@ function InstallWizard({ node, open, onClose, onStarted }: { node: NodeView; ope
   // A node the agent did not make is replaced only when the owner says so.
   const foreign = !!rn?.installed && !rn.byAgent
   const version = f?.version === 'other' ? f.customVersion : f?.version
+  const image = o?.images.find((i) => i.id === f?.image)
+  const legiz = f?.image === 'legiz'
   const names = useMemo(
     () =>
       f && {
         node: base,
         proxy: `${base}-proxy`,
-        image: f.stealth ? `${base}:stable` : `remnawave/node:${version || 'latest'}`,
+        image: f.stealth ? `${base}:stable` : `${image?.image}:${version || 'latest'}`,
         dir: `/opt/${base}`,
       },
-    [f, base, version],
+    [f, base, version, image],
   )
 
   const submit = async () => {
@@ -443,6 +474,7 @@ function InstallWizard({ node, open, onClose, onStarted }: { node: NodeView; ope
       const install = {
         domain: f.domain,
         certId: f.certId,
+        image: f.image,
         version,
         nodePort: Number(f.nodePort),
         stealth: f.stealth,
@@ -454,7 +486,7 @@ function InstallWizard({ node, open, onClose, onStarted }: { node: NodeView; ope
         appPort: Number(f.appPort),
         xhttpPath: f.xhttpPath,
         grpcPath: f.grpcPath,
-        core: f.core,
+        core: f.core && !legiz,
         coreTag: f.coreTag,
         logs: f.logs,
         logDays: Number(f.logDays),
@@ -510,6 +542,8 @@ function InstallWizard({ node, open, onClose, onStarted }: { node: NodeView; ope
             <Notice tone="warn">
               На ноде уже есть Remnanode{rn.base && rn.base !== base ? ` (${rn.base})` : ''}:{' '}
               {rn.base && rn.base !== base ? 'новая встанет вместо неё' : 'конфиги перезапишутся, контейнеры перезапустятся'}, клиенты переподключатся.
+              {rn.setup && ' Поля ниже заполнены её нынешними настройками.'}
+              {rn.setup?.stub === 'static' && !rn.setup.template && ' Какой у неё шаблон сайта, неизвестно: выберите его, иначе он сменится на случайный.'}
             </Notice>
           )}
           {foreign &&
@@ -592,16 +626,42 @@ function InstallWizard({ node, open, onClose, onStarted }: { node: NodeView; ope
 
           <fieldset className="wiz-section">
             <legend>Нода</legend>
+            <Field
+              label="Образ"
+              hint={
+                legiz
+                  ? `github.com/${o.repos.legiz}: обычная нода, в которую уже встроено ядро ${o.repos.core.split('/')[0]} с поддержкой smux`
+                  : node.info.nodeImages?.includes('legiz')
+                    ? undefined
+                    : 'legiz умеет ставить агент 1.2.7: обновите агента'
+              }
+            >
+              {(id) => (
+                <Select id={id} value={f.image} onChange={(e) => setF({ ...f, image: e.target.value, version: 'latest', customVersion: '' })}>
+                  {o.images.map((i) => (
+                    <option key={i.id} value={i.id} disabled={!!i.id && !node.info.nodeImages?.includes(i.id)}>
+                      {i.id ? `${i.id} (${i.image})` : `${i.image} — официальный`}
+                    </option>
+                  ))}
+                </Select>
+              )}
+            </Field>
             <div className="wiz-grid">
               <Field
                 label="Версия образа"
-                hint={version === 'latest' ? 'стабильная, рекомендуется; обновляется кнопкой «Обновить»' : 'закреплённая версия не обновляется сама'}
+                hint={
+                  version !== 'latest'
+                    ? `закреплённая версия не обновляется сама${legiz ? '; в теге версия ноды и версия ядра' : ''}`
+                    : legiz
+                      ? 'кнопка «Обновить» обновит ноду вместе с ядром; новое ядро может не принять профиль'
+                      : 'стабильная, рекомендуется; обновляется кнопкой «Обновить»'
+                }
               >
                 {(id) => (
                   <Select id={id} value={f.version} onChange={(e) => set('version', e.target.value)}>
-                    {o.versions.map((v) => (
+                    {image?.versions.map((v) => (
                       <option key={v} value={v}>
-                        {o.repos.image}:{v}
+                        {v}
                       </option>
                     ))}
                     <option value="other">Другая версия…</option>
@@ -609,7 +669,7 @@ function InstallWizard({ node, open, onClose, onStarted }: { node: NodeView; ope
                 )}
               </Field>
               {f.version === 'other' ? (
-                <Field label="Тег образа" hint="например 3.5.0 или dev">
+                <Field label="Тег образа" hint={legiz ? 'например v3.4.6-26.12.23-1733' : 'например 3.5.0 или dev'}>
                   {(id) => <Input id={id} mono value={f.customVersion} onChange={(e) => set('customVersion', e.target.value.trim())} />}
                 </Field>
               ) : (
@@ -748,16 +808,17 @@ function InstallWizard({ node, open, onClose, onStarted }: { node: NodeView; ope
           <fieldset className="wiz-section">
             <legend>Дополнительно</legend>
             <Switch
-              checked={f.core}
+              checked={f.core && !legiz}
+              disabled={legiz}
               onChange={(v) => set('core', v)}
               label={`Кастомное ядро Xray (${o.repos.core.split('/')[0]})`}
-              hint={`Бинарник из github.com/${o.repos.core} с проверкой SHA-256, подменяется томом в контейнере ноды.`}
+              hint={
+                legiz
+                  ? 'Уже встроено в образ legiz.'
+                  : `Бинарник из github.com/${o.repos.core} с проверкой SHA-256, подменяется томом в контейнере ноды.`
+              }
             />
-            {f.core && (
-              <Field label="Версия ядра" hint="пусто — последний релиз">
-                {(id) => <Input id={id} mono value={f.coreTag} placeholder="v26.7.29" onChange={(e) => set('coreTag', e.target.value.trim())} />}
-              </Field>
-            )}
+            {f.core && !legiz && <CoreField tags={o.coreTags} value={f.coreTag} current={coreTagOf(rn?.core)} onChange={(t) => set('coreTag', t)} />}
             <Switch
               checked={f.logs}
               onChange={(v) => set('logs', v)}

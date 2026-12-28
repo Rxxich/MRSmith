@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -73,6 +74,59 @@ func (s *Server) templates(r *http.Request) ([]string, string) {
 	return templateList.names, templateList.err
 }
 
+// releaseLists caches the releases of the repositories the wizard offers.
+var releaseLists struct {
+	sync.Mutex
+	of map[string]releaseList
+}
+
+type releaseList struct {
+	tags []string
+	at   time.Time
+}
+
+// releases lists the latest releases of a repository, newest first, cached
+// for an hour. Empty when GitHub does not answer: the form then takes a tag.
+func (s *Server) releases(ctx context.Context, repo string) []string {
+	releaseLists.Lock()
+	have := releaseLists.of[repo]
+	releaseLists.Unlock()
+	if time.Since(have.at) < time.Hour {
+		return have.tags
+	}
+	have.at = time.Now().Add(-50 * time.Minute) // after a failure ask again in ten minutes
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+	defer cancel()
+	if st, err := s.fetch.Open(ctx, "https://api.github.com/repos/"+repo+"/releases?per_page=30", "application/vnd.github+json"); err != nil {
+		s.log.Warn("releases not listed", "repo", repo, "err", err)
+	} else {
+		var items []struct {
+			Tag        string `json:"tag_name"`
+			Draft      bool   `json:"draft"`
+			Prerelease bool   `json:"prerelease"`
+		}
+		err := json.NewDecoder(io.LimitReader(st.Body, 16<<20)).Decode(&items)
+		st.Body.Close()
+		if err != nil {
+			s.log.Warn("releases not listed", "repo", repo, "err", err)
+		} else {
+			have = releaseList{tags: []string{}, at: time.Now()}
+			for _, it := range items {
+				if !it.Draft && !it.Prerelease && nodeproto.CoreTagRe.MatchString(it.Tag) {
+					have.tags = append(have.tags, it.Tag)
+				}
+			}
+		}
+	}
+	releaseLists.Lock()
+	defer releaseLists.Unlock()
+	if releaseLists.of == nil {
+		releaseLists.of = map[string]releaseList{}
+	}
+	releaseLists.of[repo] = have
+	return have.tags
+}
+
 type installCert struct {
 	ID       string    `json:"id"`
 	Name     string    `json:"name"`
@@ -104,20 +158,30 @@ func (s *Server) handleInstallOptions(w http.ResponseWriter, r *http.Request) er
 			}
 		}
 	}
+	// Side by side: a GitHub that does not answer is waited for once.
+	var coreTags, legizTags []string
+	var wg sync.WaitGroup
+	wg.Go(func() { coreTags = s.releases(r.Context(), nodeproto.CoreRepo) })
+	wg.Go(func() { legizTags = s.releases(r.Context(), nodeproto.LegizRepo) })
 	tpl, tplErr := s.templates(r)
+	wg.Wait()
 	nodePort := st.NodePort
 	if nodePort == 0 {
 		nodePort = nodeproto.DefaultNodePort
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"versions": nodeproto.NodeVersions, "services": nodeproto.StubServices, "templates": tpl, "templatesError": tplErr,
+		"images": []map[string]any{
+			{"id": "", "image": nodeproto.NodeImage, "versions": nodeproto.NodeVersions},
+			{"id": nodeproto.ImageLegiz, "image": nodeproto.LegizImage, "versions": append([]string{"latest"}, legizTags...)},
+		},
+		"coreTags": append([]string{}, coreTags...), "services": nodeproto.StubServices, "templates": tpl, "templatesError": tplErr,
 		"stealthNames": nodeproto.StealthNames, "certs": list,
 		"settings": map[string]any{"secretKeySet": st.SecretKeySet, "panelIps": st.PanelIPs, "nodePort": nodePort},
 		"defaults": map[string]any{
 			"xhttpPath": nodeproto.DefaultXHTTPPath, "grpcPath": nodeproto.DefaultGRPCPath,
 			"appPort": nodeproto.DefaultAppPort, "logDays": nodeproto.DefaultLogDays,
 		},
-		"repos":  map[string]string{"core": nodeproto.CoreRepo, "templates": nodeproto.TemplateRepo, "image": nodeproto.NodeImage},
+		"repos":  map[string]string{"core": nodeproto.CoreRepo, "templates": nodeproto.TemplateRepo, "legiz": nodeproto.LegizRepo},
 		"mode":   v.Info.Mode,
 		"online": v.Online,
 	})
@@ -150,6 +214,12 @@ func (s *Server) cleanInstall(r *http.Request, in installInput) (*nodeproto.Inst
 	}
 	if !certs.Covers(c.Issued.Domains, sp.Domain) {
 		return nil, apperr.Bad("сертификат «%s» не подходит к %s: в нём %s", c.Name, sp.Domain, strings.Join(c.Issued.Domains, ", "))
+	}
+	if nodeproto.NodeImageOf(sp.Image) == "" {
+		return nil, apperr.Bad("выберите образ ноды")
+	}
+	if sp.Image == nodeproto.ImageLegiz {
+		sp.Core = false // it has the fork inside
 	}
 	sp.Version = strings.TrimSpace(sp.Version)
 	if sp.Version == "" {
@@ -273,6 +343,8 @@ func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) error {
 		Cleanup  *nodeproto.CleanupSpec  `json:"cleanup"`
 		IPv6     *nodeproto.IPv6Spec     `json:"ipv6"`
 		Packages *nodeproto.PackagesSpec `json:"packages"`
+		Core     *nodeproto.CoreSpec     `json:"core"`
+		Images   *nodeproto.ImagesSpec   `json:"images"`
 	}
 	if err := decodeJSON(w, r, &in, 64<<10); err != nil {
 		return err
@@ -306,7 +378,7 @@ func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) error {
 			cs.Whitelist = append(cs.Whitelist, st.PanelIPs...)
 		}
 	}
-	job, err := s.nodes.CreateJob(id, nodes.JobRequest{Kind: in.Kind, Install: spec, CrowdSec: cs, Optimize: in.Optimize, Probe: in.Probe, SSH: in.SSH, Updates: in.Updates, Cleanup: in.Cleanup, IPv6: in.IPv6, Packages: in.Packages})
+	job, err := s.nodes.CreateJob(id, nodes.JobRequest{Kind: in.Kind, Install: spec, CrowdSec: cs, Optimize: in.Optimize, Probe: in.Probe, SSH: in.SSH, Updates: in.Updates, Cleanup: in.Cleanup, IPv6: in.IPv6, Packages: in.Packages, Core: in.Core, Images: in.Images})
 	if err != nil {
 		return err
 	}

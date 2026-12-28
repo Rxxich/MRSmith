@@ -383,6 +383,19 @@ func cleanInfo(in nodeproto.Info) nodeproto.Info {
 		}
 	}
 	in.Addrs = addrs
+	in.NodeImages = clipList(in.NodeImages, 10, 40)
+	if d := in.Docker; d != nil {
+		d.Error, d.Every = clip(d.Error, 400), min(max(d.Every, 0), 24*7)
+		d.Items = d.Items[:min(len(d.Items), nodeproto.MaxImages)]
+		if d.Items == nil {
+			d.Items = []nodeproto.ContainerImage{}
+		}
+		for i := range d.Items {
+			it := &d.Items[i]
+			it.Name, it.Image, it.Role = clip(it.Name, 128), clip(it.Image, 200), clip(it.Role, 20)
+			it.Version, it.Note = clip(it.Version, 60), clip(it.Note, 400)
+		}
+	}
 	if cs := in.CrowdSec; cs != nil {
 		cs.Note, cs.AlertsNote = clip(cs.Note, 300), clip(cs.AlertsNote, 300)
 		cs.Version, cs.Plan, cs.Settling = clip(cs.Version, 40), clip(cs.Plan, 40), false
@@ -402,6 +415,10 @@ func cleanInfo(in nodeproto.Info) nodeproto.Info {
 	if r := in.Remnanode; r != nil {
 		r.Base, r.Domain, r.Image, r.State = clip(r.Base, 40), clip(r.Domain, 253), clip(r.Image, 200), clip(r.State, 40)
 		r.Proxy, r.Core, r.Docker, r.Note = clip(r.Proxy, 40), clip(r.Core, 40), clip(r.Docker, 40), clip(r.Note, 300)
+		if s := r.Setup; s != nil {
+			s.Image, s.Version, s.Stub, s.Template = clip(s.Image, 40), clip(s.Version, 40), clip(s.Stub, 20), clip(s.Template, 80)
+			s.Service, s.XHTTPPath, s.GRPCPath = clip(s.Service, 40), clip(s.XHTTPPath, 100), clip(s.GRPCPath, 100)
+		}
 	}
 	if x := in.Xray; x != nil {
 		x.Rotate, x.LogBytes, x.LogDays = clip(x.Rotate, 200), max(x.LogBytes, 0), max(x.LogDays, 0)

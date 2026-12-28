@@ -786,8 +786,8 @@ function NewsLine({ x, own, onDiff }: { x: AttentionNews; own?: boolean; onDiff:
     note = `до ${fmtCompact(a.rxPps)} пакетов/с${a.dropped >= 1 ? `, отбито ${fmtCompact(a.dropped)}` : ''}${a.full ? ', канал был забит' : ''}`
   } else if (x.job) {
     const bad = x.job.status === 'failed'
-    icon = bad ? <IconHistory {...ICON} /> : x.job.kind === 'packages' ? <IconPackage {...ICON} /> : x.job.kind === 'cleanup' ? <IconBrush {...ICON} /> : <IconShieldCheck {...ICON} />
-    if (!['crowdsec'].includes(x.job.kind) && !bad && x.job.kind !== 'packages' && x.job.kind !== 'cleanup') icon = <IconChecks {...ICON} />
+    icon = bad ? <IconHistory {...ICON} /> : x.job.kind === 'packages' || x.job.kind === 'images' ? <IconPackage {...ICON} /> : x.job.kind === 'cleanup' ? <IconBrush {...ICON} /> : <IconShieldCheck {...ICON} />
+    if (!['crowdsec', 'images'].includes(x.job.kind) && !bad && x.job.kind !== 'packages' && x.job.kind !== 'cleanup') icon = <IconChecks {...ICON} />
     tone = bad ? 'warn' : ''
     body = (
       <>

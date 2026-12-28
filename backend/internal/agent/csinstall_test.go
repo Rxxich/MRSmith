@@ -78,7 +78,7 @@ func setupCS(t *testing.T) (*Agent, *csHost) {
 	os.WriteFile(filepath.Join(rootDir, "etc/os-release"), []byte("ID=debian\nVERSION_CODENAME=trixie\n"), 0o644)
 	os.WriteFile(filepath.Join(rootDir, "etc/crowdsec/bouncers/crowdsec-firewall-bouncer.yaml"), []byte(bouncerYAML), 0o600)
 	h := &csHost{bouncerUp: true}
-	runCmd, settle = h.run, time.Millisecond
+	runCmd, settle = h.run, quick
 	download = func(context.Context, string, int64) ([]byte, error) { return []byte("key"), nil }
 	lookPath = func(n string) (string, bool) { return "/usr/bin/" + n, n != "cscli" }
 	return New(&Config{Panel: "http://127.0.0.1:1", Token: "t", Mode: "manage"}, slog.New(slog.NewTextHandler(io.Discard, nil))), h

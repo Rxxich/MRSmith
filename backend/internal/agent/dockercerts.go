@@ -113,7 +113,7 @@ func discoverDocker(ctx context.Context, base string, known, plain map[string]bo
 	return list
 }
 
-var containerNameRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$`)
+var containerNameRe = nodeproto.ContainerNameRe
 
 type certPair struct{ cert, key string }
 

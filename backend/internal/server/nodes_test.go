@@ -677,9 +677,18 @@ func TestInstallJob(t *testing.T) {
 	templateList.Lock()
 	templateList.names, templateList.at, templateList.err = []string{"neon-site", "other"}, time.Now(), ""
 	templateList.Unlock()
+	releaseLists.Lock()
+	releaseLists.of = map[string]releaseList{
+		nodeproto.CoreRepo:  {tags: []string{"v26.12.23-1733", "v26.11.10-1249"}, at: time.Now()},
+		nodeproto.LegizRepo: {tags: []string{"v3.4.6-26.12.23-1733"}, at: time.Now()},
+	}
+	releaseLists.Unlock()
 	_, b = e.do("GET", "/api/nodes/"+de.NodeID+"/install", nil, nil)
 	if !strings.Contains(string(b), `"neon-site"`) || !strings.Contains(string(b), cert.ID) || !strings.Contains(string(b), `"secretKeySet":true`) || strings.Contains(string(b), secretKey) {
 		t.Fatalf("options: %s", b)
+	}
+	if !strings.Contains(string(b), `"coreTags":["v26.12.23-1733","v26.11.10-1249"]`) || !strings.Contains(string(b), `"versions":["latest","v3.4.6-26.12.23-1733"]`) {
+		t.Fatalf("releases: %s", b)
 	}
 
 	install := map[string]any{"domain": "DE.example.com", "certId": cert.ID, "version": "latest", "stub": "static", "template": "random",
@@ -692,6 +701,16 @@ func TestInstallJob(t *testing.T) {
 	if r, _ := e.do("POST", "/api/nodes/"+obs.NodeID+"/jobs", map[string]any{"kind": "restart"}, nil); r.StatusCode != 400 {
 		t.Fatalf("observe-mode node took a job: %d", r.StatusCode)
 	}
+	// an image the agent does not know, and one nobody knows
+	install["image"] = "legiz"
+	if r, b := e.do("POST", "/api/nodes/"+de.NodeID+"/jobs", map[string]any{"kind": "install", "install": install}, nil); r.StatusCode != 400 || !strings.Contains(string(b), "обновите") {
+		t.Fatalf("old agent took another image: %d %s", r.StatusCode, b)
+	}
+	install["image"] = "example.com/node"
+	if r, b := e.do("POST", "/api/nodes/"+de.NodeID+"/jobs", map[string]any{"kind": "install", "install": install}, nil); r.StatusCode != 400 || !strings.Contains(string(b), "образ") {
+		t.Fatalf("a foreign image: %d %s", r.StatusCode, b)
+	}
+	delete(install, "image")
 	// replacing a node the agent did not make: only an agent that can
 	install["replace"] = true
 	manage.Remnanode = &nodeproto.RemnanodeStatus{Installed: true, Base: "remnanode"}
@@ -1052,5 +1071,88 @@ func TestClientInBlockList(t *testing.T) {
 	report(&nodeproto.GuardStatus{Table: "t", Lists: []string{"gov"}})
 	if s := look(); !strings.Contains(s, `"foreign":true`) {
 		t.Fatalf("foreign: %s", s)
+	}
+}
+
+func TestCoreJob(t *testing.T) {
+	e := newEnv(t, "/")
+	e.login("/")
+	de := e.enrollNode("de-1")
+	info := nodeproto.Info{Hostname: "de-1", Mode: nodeproto.ModeManage, Remnanode: &nodeproto.RemnanodeStatus{Installed: true, Core: "26.11.10-1249"}}
+	sync := func() []byte {
+		_, b := e.agentDo(nodeproto.PathSync, de.Token, nodeproto.SyncRequest{Info: info})
+		return b
+	}
+	ask := func(tag string) (int, string) {
+		r, b := e.do("POST", "/api/nodes/"+de.NodeID+"/jobs", map[string]any{"kind": "core", "core": map[string]string{"tag": tag}}, nil)
+		return r.StatusCode, string(b)
+	}
+	sync()
+	if code, b := ask(""); code != 400 || !strings.Contains(b, "обновите") {
+		t.Fatalf("old agent: %d %s", code, b)
+	}
+	info.NodeImages = nodeproto.ExtraImages
+	sync()
+	if code, b := ask(""); code != 400 || !strings.Contains(b, "нет кастомного ядра") {
+		t.Fatalf("the core of the image: %d %s", code, b)
+	}
+	info.Remnanode.CustomCore = true
+	info.Remnanode.Setup = &nodeproto.RemnanodeSetup{Version: "latest", NodePort: 2222, Stub: nodeproto.StubStatic, Template: "neon-site", Core: true}
+	sync()
+	if _, b := e.do("GET", "/api/nodes/"+de.NodeID, nil, nil); !strings.Contains(string(b), `"customCore":true`) || !strings.Contains(string(b), `"template":"neon-site"`) {
+		t.Fatalf("node: %s", b)
+	}
+	if code, b := ask("../../x"); code != 400 || !strings.Contains(b, "тег ядра") {
+		t.Fatalf("bad tag: %d %s", code, b)
+	}
+	if code, b := ask("v26.12.23-1733"); code != 200 {
+		t.Fatalf("core: %d %s", code, b)
+	}
+	var res nodeproto.SyncResponse
+	json.Unmarshal(sync(), &res)
+	if res.Job == nil || res.Job.Kind != nodeproto.JobCore || res.Job.Core == nil || res.Job.Core.Tag != "v26.12.23-1733" {
+		t.Fatalf("job: %+v", res.Job)
+	}
+}
+
+func TestImagesJob(t *testing.T) {
+	e := newEnv(t, "/")
+	e.login("/")
+	de := e.enrollNode("de-1")
+	info := nodeproto.Info{Hostname: "de-1", Mode: nodeproto.ModeManage}
+	sync := func() []byte {
+		_, b := e.agentDo(nodeproto.PathSync, de.Token, nodeproto.SyncRequest{Info: info})
+		return b
+	}
+	ask := func(names ...string) (int, string) {
+		r, b := e.do("POST", "/api/nodes/"+de.NodeID+"/jobs", map[string]any{"kind": "images", "images": map[string]any{"names": names}}, nil)
+		return r.StatusCode, string(b)
+	}
+	sync()
+	if code, b := ask(); code != 400 || !strings.Contains(b, "обновите") {
+		t.Fatalf("old agent: %d %s", code, b)
+	}
+	info.NodeImages = nodeproto.ExtraImages
+	info.Docker = &nodeproto.ImagesStatus{At: time.Now(), Every: 12, Items: []nodeproto.ContainerImage{{Name: "web", Image: "caddy:2", New: true, Note: strings.Repeat("ш", 5000)}}}
+	for range 2 * nodeproto.MaxImages {
+		info.Docker.Items = append(info.Docker.Items, nodeproto.ContainerImage{Name: "x"})
+	}
+	sync()
+	var got struct{ Info nodeproto.Info }
+	_, b := e.do("GET", "/api/nodes/"+de.NodeID, nil, nil)
+	json.Unmarshal(b, &got)
+	if d := got.Info.Docker; d == nil || len(d.Items) != nodeproto.MaxImages || !d.Items[0].New || len(d.Items[0].Note) > 2000 {
+		t.Fatalf("node: %.300s", b)
+	}
+	if code, b := ask("web", "a b; reboot"); code != 400 || !strings.Contains(b, "имя контейнера") {
+		t.Fatalf("a bad name: %d %s", code, b)
+	}
+	if code, b := ask("web", "db", "web"); code != 200 {
+		t.Fatalf("update: %d %s", code, b)
+	}
+	var res nodeproto.SyncResponse
+	json.Unmarshal(sync(), &res)
+	if res.Job == nil || res.Job.Kind != nodeproto.JobImages || res.Job.Images == nil || strings.Join(res.Job.Images.Names, " ") != "db web" {
+		t.Fatalf("job: %+v", res.Job)
 	}
 }

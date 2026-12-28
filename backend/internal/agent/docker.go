@@ -79,6 +79,7 @@ type dockerInspect struct {
 	RestartCount int
 	Config       struct{ Image string }
 	State        struct{ Status, StartedAt string }
+	Mounts       []struct{ Source, Destination string }
 }
 
 // inspect reads one container: through the socket, which costs next to
@@ -95,10 +96,14 @@ func inspect(ctx context.Context, name string) dockerInspect {
 	if err == nil || err == errNoContainer {
 		return d
 	}
-	out, err := runCmd(ctx, 15*time.Second, "docker", "inspect", "-f", "{{.State.Status}}|{{.RestartCount}}|{{.State.StartedAt}}|{{.Config.Image}}", name)
-	if f := strings.Split(strings.TrimSpace(out), "|"); err == nil && len(f) == 4 {
+	out, err := runCmd(ctx, 15*time.Second, "docker", "inspect", "-f", "{{.State.Status}}|{{.RestartCount}}|{{.State.StartedAt}}|{{.Config.Image}}{{range .Mounts}}|{{.Source}}>{{.Destination}}{{end}}", name)
+	if f := strings.Split(strings.TrimSpace(out), "|"); err == nil && len(f) >= 4 {
 		d.State.Status, d.State.StartedAt, d.Config.Image = f[0], f[2], f[3]
 		d.RestartCount, _ = strconv.Atoi(f[1])
+		for _, m := range f[4:] {
+			from, to, _ := strings.Cut(m, ">")
+			d.Mounts = append(d.Mounts, struct{ Source, Destination string }{from, to})
+		}
 	}
 	return d
 }
@@ -110,6 +115,8 @@ type dockerItem struct {
 	State   string   `json:"State"`
 	Status  string   `json:"Status"`
 	Created int64    `json:"Created"`
+
+	HostConfig struct{ NetworkMode string }
 }
 
 func (d dockerItem) name() string {
