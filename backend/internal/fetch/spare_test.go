@@ -95,7 +95,12 @@ func cut(data []byte, n int) http.HandlerFunc {
 	}
 }
 
-func silent(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() }
+// silent never answers, not even when it is hung up on: a handler that returns
+// would send an empty 200, which may come before the connection is closed.
+func silent(w http.ResponseWriter, r *http.Request) {
+	<-r.Context().Done()
+	panic(http.ErrAbortHandler)
+}
 
 func file(n int) []byte {
 	b := make([]byte, n)
