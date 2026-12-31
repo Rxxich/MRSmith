@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -315,18 +314,33 @@ func (p *protector) apply(ctx context.Context, sp *nodeproto.GuardSpec) error {
 	if err := os.Rename(tmp, rooted(guardFile)); err != nil {
 		return err
 	}
-	if _, err := runCmd(ctx, time.Minute, "nft", "-f", rooted(guardFile)); err != nil {
-		_, _ = runCmd(ctx, 15*time.Second, "systemctl", "stop", guardSafety+".timer")
-		return fmt.Errorf("таблица не загрузилась: %v", err)
-	}
-	p.restoreBans(ctx, bans)
-	p.lists = map[string]string{}
+	// Bans and lists come with the table: while its sets are empty, even for a
+	// moment, those they stop get in, and an open connection stays.
+	full := []string{conf, p.banScript(bans)}
 	for _, l := range sp.Lists {
-		if err := p.loadList(ctx, bodies[l.ID]); err != nil {
-			p.a.log.Warn("блок-лист не загружен", "list", l.ID, "err", err)
-			continue
+		full = append(full, p.listScript(bodies[l.ID]))
+	}
+	p.lists = map[string]string{}
+	if err := nftLoad(ctx, 2*time.Minute, strings.Join(full, "")); err == nil {
+		for _, l := range sp.Lists {
+			p.lists[l.ID] = l.Version
 		}
-		p.lists[l.ID] = l.Version
+	} else {
+		p.a.log.Warn("защита не загрузилась целиком, ставлю по частям", "err", err)
+		if _, err := runCmd(ctx, time.Minute, "nft", "-f", rooted(guardFile)); err != nil {
+			_, _ = runCmd(ctx, 15*time.Second, "systemctl", "stop", guardSafety+".timer")
+			return fmt.Errorf("таблица не загрузилась: %v", err)
+		}
+		if err := nftScript(ctx, p.banScript(bans)); err != nil {
+			p.a.log.Warn("прежние баны не перенесены в новую таблицу", "err", err)
+		}
+		for _, l := range sp.Lists {
+			if err := p.loadList(ctx, bodies[l.ID]); err != nil {
+				p.a.log.Warn("блок-лист не загружен", "list", l.ID, "err", err)
+				continue
+			}
+			p.lists[l.ID] = l.Version
+		}
 	}
 	unit := fmt.Sprintf(`[Unit]
 Description=MRSmith: защита nftables (таблица %s)
@@ -676,39 +690,27 @@ func (p *protector) listBody(ctx context.Context, l nodeproto.GuardList) (*nodep
 	return b, nil
 }
 
-// loadList refills the sets of one list in chunks.
+// listScript puts a list into its sets, in chunks.
+func (p *protector) listScript(b *nodeproto.ListBody) string {
+	f, n := p.table()
+	var out strings.Builder
+	for v, list := range map[string][]string{"4": b.V4, "6": b.V6} {
+		good := make([]string, 0, len(list))
+		for _, e := range list {
+			if _, err := parseNet(e); err == nil {
+				good = append(good, e)
+			}
+		}
+		out.WriteString(addElements(f, n, "bl_"+b.ID+"_"+v, good))
+	}
+	return out.String()
+}
+
+// loadList refills the sets of one list, both at once.
 func (p *protector) loadList(ctx context.Context, b *nodeproto.ListBody) error {
 	f, n := p.table()
-	var buf bytes.Buffer
-	for _, fam := range []struct {
-		v    string
-		list []string
-	}{{"4", b.V4}, {"6", b.V6}} {
-		set := fmt.Sprintf("bl_%s_%s", b.ID, fam.v)
-		fmt.Fprintf(&buf, "flush set %s %s %s\n", f, n, set)
-		var chunk []string
-		for _, e := range fam.list {
-			if _, err := parseNet(e); err != nil {
-				continue
-			}
-			chunk = append(chunk, e)
-			if len(chunk) == listChunkSize {
-				fmt.Fprintf(&buf, "add element %s %s %s { %s }\n", f, n, set, strings.Join(chunk, ", "))
-				chunk = chunk[:0]
-			}
-		}
-		if len(chunk) > 0 {
-			fmt.Fprintf(&buf, "add element %s %s %s { %s }\n", f, n, set, strings.Join(chunk, ", "))
-		}
-	}
-	tmp, err := os.CreateTemp("", "mrsmith-list-*.nft")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	tmp.Write(buf.Bytes())
-	tmp.Close()
-	if _, err := runCmd(ctx, 2*time.Minute, "nft", "-f", tmp.Name()); err != nil {
+	flush := fmt.Sprintf("flush set %s %s bl_%s_4\nflush set %s %s bl_%s_6\n", f, n, b.ID, f, n, b.ID)
+	if err := nftLoad(ctx, 2*time.Minute, flush+p.listScript(b)); err != nil {
 		return fmt.Errorf("список %s не загрузился: %v", b.ID, err)
 	}
 	return nil
@@ -728,7 +730,8 @@ func (p *protector) currentBans(ctx context.Context) []nodeproto.GuardEntry {
 	return out
 }
 
-func (p *protector) restoreBans(ctx context.Context, bans []nodeproto.GuardEntry) {
+// banScript puts the bans back for the time they have left.
+func (p *protector) banScript(bans []nodeproto.GuardEntry) string {
 	f, n := p.table()
 	now := time.Now()
 	by := map[string][]string{}
@@ -743,11 +746,7 @@ func (p *protector) restoreBans(ctx context.Context, bans []nodeproto.GuardEntry
 		}
 		by[set] = append(by[set], fmt.Sprintf("%s timeout %ds", e.IP, left))
 	}
-	for set, list := range by {
-		if err := nftScript(ctx, addElements(f, n, set, list)); err != nil {
-			p.a.log.Warn("прежние баны не перенесены в новую таблицу", "err", err)
-		}
-	}
+	return addElements(f, n, "ban4", by["ban4"]) + addElements(f, n, "ban6", by["ban6"])
 }
 
 // ---- open ports ------------------------------------------------------------

@@ -16,6 +16,8 @@ export const fmtNum = (n: number) => num.format(n)
 const num0 = new Intl.NumberFormat('ru', { maximumFractionDigits: 0 })
 const num1 = new Intl.NumberFormat('ru', { maximumFractionDigits: 1 })
 const num2 = new Intl.NumberFormat('ru', { maximumFractionDigits: 2 })
+/** So many digits after the comma, always: "0,40". */
+export const fixed = (n: number, digits: number) => n.toFixed(digits).replace('.', ',')
 export const fmtNum1 = (n: number) => num1.format(n)
 export const fmtNum2 = (n: number) => num2.format(n)
 
@@ -108,15 +110,25 @@ export function fmtBytes(n: number): string {
 
 const rtf = new Intl.RelativeTimeFormat('ru', { numeric: 'auto' })
 
-export function relTime(iso?: string): string {
+/** days: how far it still counts in days; past that it is a date. */
+export function relTime(iso?: string, days = 30): string {
   if (!iso) return 'никогда'
   const diff = (new Date(iso).getTime() - Date.now()) / 1000
   const abs = Math.abs(diff)
   if (abs < 45) return diff < 0 ? 'только что' : 'через несколько секунд'
   if (abs < 3600) return rtf.format(Math.round(diff / 60), 'minute')
   if (abs < 86400) return rtf.format(Math.round(diff / 3600), 'hour')
-  if (abs < 86400 * 30) return rtf.format(Math.round(diff / 86400), 'day')
+  if (abs < 86400 * days) return rtf.format(Math.round(diff / 86400), 'day')
   return new Date(iso).toLocaleDateString('ru', { day: 'numeric', month: 'long', year: 'numeric' })
+}
+
+/** How long is left: "5 минут", "16 часов", "47 дней"; nothing once it is over. */
+export function timeLeft(iso: string): string {
+  const s = (new Date(iso).getTime() - Date.now()) / 1000
+  if (s <= 0) return ''
+  if (s < 3600) return count(Math.ceil(s / 60), ['минута', 'минуты', 'минут'])
+  if (s < 86400) return count(Math.round(s / 3600), ['час', 'часа', 'часов'])
+  return count(Math.round(s / 86400), ['день', 'дня', 'дней'])
 }
 
 export function dateTime(iso?: string): string {
@@ -221,23 +233,25 @@ export function isRuleFile(key: string) {
 export function fmtBits(bytesPerSec: number): string {
   const b = bytesPerSec * 8
   if (b < 1000) return `${Math.round(b)} бит/с`
-  if (b < 1e6) return `${(b / 1e3).toFixed(b < 1e4 ? 1 : 0)} Кбит/с`
-  if (b < 1e9) return `${(b / 1e6).toFixed(b < 1e7 ? 1 : 0)} Мбит/с`
-  return `${(b / 1e9).toFixed(2)} Гбит/с`
+  if (b < 1e6) return `${fixed(b / 1e3, b < 1e4 ? 1 : 0)} Кбит/с`
+  if (b < 1e9) return `${fixed(b / 1e6, b < 1e7 ? 1 : 0)} Мбит/с`
+  return `${fixed(b / 1e9, 2)} Гбит/с`
 }
 
-/** A compact count: 950, 1.2K, 34K, 1.5M. */
+/** A compact count: 950, 1,2K, 34K, 1,5M. */
 export function fmtCompact(n: number): string {
-  if (n < 1000) return n < 10 && n % 1 ? n.toFixed(1) : String(Math.round(n))
-  if (n < 1e6) return `${(n / 1e3).toFixed(n < 1e4 ? 1 : 0)}K`
-  return `${(n / 1e6).toFixed(n < 1e7 ? 1 : 0)}M`
+  if (n < 1000) return n < 10 && n % 1 ? fixed(n, 1) : String(Math.round(n))
+  if (n < 1e6) return `${fixed(n / 1e3, n < 1e4 ? 1 : 0)}K`
+  return `${fixed(n / 1e6, n < 1e7 ? 1 : 0)}M`
 }
 
 export function fmtPercent(part: number, whole: number): string {
   if (!whole) return '—'
-  const p = (part / whole) * 100
-  return `${p < 10 ? p.toFixed(1) : Math.round(p)}%`
+  return fmtShare((part / whole) * 100)
 }
+
+/** Percents: "0%", "4,2%", "37%". */
+export const fmtShare = (p: number) => `${p > 0 && p < 10 ? fixed(p, 1) : Math.round(p)}%`
 
 /** The flag of a country by its ISO code. */
 export function flagOf(iso?: string): string {

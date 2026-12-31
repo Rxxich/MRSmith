@@ -9,9 +9,12 @@ body {
   margin: 0;
 }
 
-/* Pages with and without a scrollbar keep the same width. */
+/* Pages with and without a scrollbar keep the same width. A pull down at the
+   top does not reload the page: on a phone a tap in the menu that slips by a
+   few pixels did, and the panel keeps itself fresh anyway. */
 html {
   scrollbar-gutter: stable;
+  overscroll-behavior-y: contain;
   scrollbar-color: rgb(255 255 255 / 0.2) transparent;
 }
 

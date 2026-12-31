@@ -124,9 +124,9 @@ dialog.modal.sheet {
 dialog.modal.sheet[open] {
   transform: none;
   transition:
-    transform var(--soft),
-    display 0.53s allow-discrete,
-    overlay 0.53s allow-discrete;
+    transform var(--slide),
+    display 0.44s allow-discrete,
+    overlay 0.44s allow-discrete;
 }
 
 @starting-style {
@@ -138,7 +138,23 @@ dialog.modal.sheet[open] {
 
 @media (max-width: 640px) {
   dialog.modal.sheet {
+    max-width: none;
     border-radius: 0;
+  }
+
+  /* The choice of the period under the name, not squeezed beside it. */
+  .sheet .modal-head:has(.modal-head-tools) {
+    flex-wrap: wrap;
+  }
+
+  .sheet .modal-head h2 {
+    flex: 1;
+  }
+
+  .sheet .modal-head-tools {
+    order: 1;
+    width: 100%;
+    margin: 0;
   }
 
   .modal-head {
@@ -166,7 +182,7 @@ dialog.modal.sheet[open] {
   backdrop-filter: var(--behind);
   opacity: 0;
   pointer-events: none;
-  transition: opacity 0.2s;
+  transition: opacity 0.28s;
 }
 
 .drawer {
@@ -181,18 +197,31 @@ dialog.modal.sheet[open] {
   background: var(--bg);
   border-radius: var(--r-xl) 0 0 var(--r-xl);
   box-shadow: var(--pop-edge), -24px 0 64px rgb(0 0 0 / 0.38);
-  transform: translateX(calc(100% + 8px));
+  /* Past its shadow too: what is left of that would go out at the edge of the screen. */
+  transform: translateX(calc(100% + 92px));
   visibility: hidden;
   will-change: transform;
   transition:
-    transform 0.24s cubic-bezier(0.4, 0, 0.9, 0.6),
-    visibility 0s 0.24s;
+    transform 0.3s cubic-bezier(0.45, 0, 0.8, 0.7),
+    visibility 0s 0.3s;
   outline: none;
 }
 
 .drawer.is-wide {
   width: calc(100vw - var(--menu));
   border-radius: 0;
+}
+
+/* Off the screen, but painted: the move begins with a ready picture. */
+.drawer.is-set {
+  visibility: visible;
+  transition: none;
+}
+
+/* The blur is set up while nothing moves yet. */
+.drawer-scrim.is-set {
+  opacity: 0.01;
+  transition: none;
 }
 
 /* It takes the keyboard when it opens; the frame would only be noise. */
@@ -203,7 +232,7 @@ dialog.modal.sheet[open] {
 .drawer.is-in {
   transform: none;
   visibility: visible;
-  transition: transform var(--soft);
+  transition: transform var(--slide);
 }
 
 .drawer-scrim.is-in {

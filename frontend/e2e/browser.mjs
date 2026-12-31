@@ -39,6 +39,8 @@ const EYES = `window.__see = {
     const at = () => { const r = e.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2] }
     const a = at()
     await new Promise((r) => setTimeout(r, 40))
+    // Between frames a thing that slides seems to stand where it was.
+    await new Promise((r) => requestAnimationFrame(r))
     const b = at()
     if (Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) > 0.5) return { why: 'moves' }
     if (e.disabled) return { why: 'is disabled' }

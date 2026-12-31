@@ -19,6 +19,29 @@
 }
 
 .fleet .chart:first-child {
+  border-radius: var(--r-l) 0 0 var(--r-l);
+}
+
+.fleet .chart:last-child {
+  border-radius: 0 var(--r-l) var(--r-l) 0;
+}
+
+.fleet .chart-open {
+  cursor: pointer;
+}
+
+.fleet .chart-open:hover {
+  background: rgb(255 255 255 / 0.04);
+}
+
+.fleet .chart-head h3 {
+  grid-column: 1 / 4;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fleet .chart:first-child {
   border-left: 0;
 }
 
@@ -656,9 +679,10 @@
   position: sticky;
   top: 0;
   z-index: 8;
-  /* As far as the padding of .drawer-scroll goes: further, and it scrolls sideways. */
-  margin: 0 -14px 0 -26px;
-  padding: 0 14px 0 26px;
+  /* As far as the padding of .drawer-scroll goes: further, and it scrolls sideways.
+     The edge of the panel, one pixel on the left, stays seen. */
+  margin: 0 -14px 0 -25px;
+  padding: 0 14px 0 25px;
   background: var(--bg);
 }
 
@@ -731,8 +755,8 @@
   }
 
   .drawer .node-tabs {
-    margin: 0 -16px;
-    padding: 0 16px;
+    margin: 0 -16px 0 -15px;
+    padding: 0 16px 0 15px;
   }
 
   .node-info {
@@ -1411,6 +1435,83 @@ label.pkg-sec:hover {
   }
 }
 
+/* All agents at once: a line for each, and how far it is. */
+.agents {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.agents-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 52px minmax(0, 1fr);
+  align-items: center;
+  gap: 2px 14px;
+  min-height: 42px;
+  padding: 6px 0;
+  border-top: 1px solid var(--line);
+  font-size: 13.5px;
+}
+
+.agents > :first-child {
+  border-top: 0;
+}
+
+.agents-state {
+  justify-self: end;
+  max-width: 100%;
+  color: var(--ink-3);
+}
+
+.agents-state svg {
+  margin-right: 6px;
+  vertical-align: -3px;
+}
+
+.is-queued .agents-state,
+.is-running .agents-state,
+.is-restart .agents-state {
+  color: var(--ink-2);
+}
+
+.is-done .agents-state,
+.agents-all svg {
+  color: var(--ok);
+}
+
+.is-failed .agents-state {
+  color: var(--bad);
+}
+
+.agents-row small {
+  grid-column: 1 / -1;
+  color: var(--ink-3);
+  overflow-wrap: anywhere;
+}
+
+/* Over the line below, so a row does not grow when its turn comes. */
+.agents-row .progress {
+  position: absolute;
+  right: 0;
+  bottom: -1px;
+  left: 0;
+  height: 2px;
+}
+
+@media (max-width: 560px) {
+  .agents-row {
+    grid-template-columns: minmax(0, 1fr) 42px minmax(0, 1.25fr);
+    gap: 2px 8px;
+  }
+}
+
+.agents-all {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .pkg-foot {
   display: grid;
   gap: 4px;
@@ -1908,6 +2009,65 @@ label.pkg-sec:hover {
 
 .pt-list .switch-text small {
   overflow-wrap: anywhere;
+}
+
+/* The slider of a list that comes in levels, under the name. */
+.pt-level {
+  grid-column: 1 / -1;
+  padding-left: 50px;
+  max-width: 640px;
+}
+
+.pt-level-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+/* A dot under each stop of the slider. */
+.pt-level-track {
+  position: relative;
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: space-between;
+  max-width: 260px;
+  height: 22px;
+  padding: 0 7px;
+}
+
+.pt-level-track i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ink-3);
+}
+
+.pt-level-track input[type='range'] {
+  position: absolute;
+  inset: 0;
+}
+
+.pt-level-texts {
+  display: grid;
+  margin-top: 4px;
+}
+
+.pt-level-texts p {
+  grid-area: 1 / 1;
+  visibility: hidden;
+  opacity: 0;
+  color: var(--ink-2);
+}
+
+.pt-level-texts p.is-on {
+  visibility: visible;
+  opacity: 1;
+  transition: opacity var(--quick);
+}
+
+.pt-level b {
+  color: var(--ink);
 }
 
 .pt-list > .pt-error {

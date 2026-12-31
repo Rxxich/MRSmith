@@ -17,8 +17,8 @@ import {
 } from '@tabler/icons-react'
 import { api, errorText } from '../lib/api'
 import { attackKinds } from '../lib/attacks'
-import { type Attention as Page, type AttentionBan, type AttentionBlock, type AttentionItem, type AttentionNews, attention, putOff } from '../lib/attention'
-import { count, dateTime, fmtBits, fmtClock, fmtCompact, fmtNum, plural, relTime, RULES } from '../lib/format'
+import { type Attention as Page, type AttentionBan, type AttentionBlock, type AttentionItem, type AttentionNews, attention, putOff, waiting } from '../lib/attention'
+import { count, dateTime, fmtBits, fmtClock, fmtCompact, fmtNum, plural, relTime, RULES, timeLeft } from '../lib/format'
 import { guardDraft } from '../lib/guarddraft'
 import { useAsync, useInterval, useNow, useTitle } from '../lib/hooks'
 import { JOB_NAMES, jobTitle } from '../lib/jobs'
@@ -42,6 +42,7 @@ import { JobCard, ProtectCard, RemnanodePanel, useNodeJobs } from './NodeRemnano
 import { SystemPanel } from './NodeSystem'
 import { ICON, RU_CONNS, isNode, words } from './issues'
 import { DiffDialog } from './parts'
+import { Shares } from './Shares'
 
 type Filter = 'all' | 'now' | 'wait'
 const fits = (it: AttentionItem, f: Filter) => f === 'all' || (it.level === 'bad') === (f === 'now')
@@ -252,6 +253,7 @@ function NodeFix({ it, n, page, tools, reload }: { it: AttentionItem; n: NodeVie
     void attention.reload()
   })
   const page_ = `/infra/nodes/${n.id}`
+  const old = page.items.filter((x) => x.kind === 'agent').length
   const failed = it.kind.startsWith('job-') ? jobs.all.find((j) => j.kind === it.kind.slice(4) && j.status === 'failed') : undefined
 
   return (
@@ -307,9 +309,16 @@ function NodeFix({ it, n, page, tools, reload }: { it: AttentionItem; n: NodeVie
         <Card
           it={it}
           actions={
-            <Button variant="primary" icon={<IconRefresh size={16} />} onClick={() => setAgent(true)}>
-              Обновить агента
-            </Button>
+            <>
+              <Button variant="primary" icon={<IconRefresh size={16} />} onClick={() => setAgent(true)}>
+                Обновить агента
+              </Button>
+              {old > 1 && (
+                <Link className="btn btn-secondary" to="/infra/nodes?agents=1">
+                  Обновить на всех нодах
+                </Link>
+              )}
+            </>
           }
         >
           <p>Обновление занимает несколько секунд и не трогает Remnanode и клиентов.</p>
@@ -518,7 +527,7 @@ function ClientBlocks({ it, tools }: { it: AttentionItem; tools: ReactNode }) {
     const ok = await confirm({
       title: one ? `Пропускать ${list[0].ip}?` : `Пропускать ${count(list.length, ['адрес', 'адреса', 'адресов'])}?`,
       body: `${one ? 'Адрес попадёт' : 'Адреса попадут'} в исключения: блок-листы перестанут ${one ? 'его' : 'их'} останавливать на всех нодах.${
-        list.some((b) => b.key) ? ' Среди списков есть госсети или СКИПА, сначала проверьте, чей это адрес.' : ''
+        list.some((b) => b.key) ? ' Среди списков есть российские госсети или сканеры, сначала проверьте, чей это адрес.' : ''
       }`,
       confirm: 'Пропускать',
     })
@@ -637,9 +646,13 @@ function PlainIssue({ it, tools }: { it: AttentionItem; tools: ReactNode }) {
       )
       break
     case 'cert':
-      why = it.until
-        ? `Действует до ${dateTime(it.until)}. Когда срок выйдет, клиенты перестанут подключаться к нодам с этим именем.${it.next ? ` Панель сама попробует снова ${relTime(it.next)}.` : ''}`
-        : 'Сертификата ещё нет, раскладывать на ноды нечего.'
+      why = !it.until
+        ? 'Сертификата ещё нет, раскладывать на ноды нечего.'
+        : `${
+            timeLeft(it.until)
+              ? `Действует до ${dateTime(it.until)}. Когда срок выйдет, клиенты перестанут подключаться к нодам с этим именем.`
+              : `Срок вышел ${dateTime(it.until)}. Клиенты не могут подключиться к нодам с этим именем, пока нет нового сертификата.`
+          }${it.next ? ` Панель сама попробует снова ${relTime(it.next)}.` : ''}`
       actions = (
         <>
           {again(`certs/${it.ref}/renew`, it.until ? 'Перевыпустить сейчас' : 'Выпустить сейчас', 'Выпуск начался, обычно это 1–3 минуты')}
@@ -661,7 +674,7 @@ function PlainIssue({ it, tools }: { it: AttentionItem; tools: ReactNode }) {
       )
       break
     case 'russian':
-      why = 'За последние сутки. Если ноду найдут по таким обращениям, её адрес могут заблокировать. В «Логах Xray» видно, кто и куда ходил, там же настраивается список и кнопка «Больше не показывать».'
+      why = 'За последние сутки. Если ноду найдут по таким обращениям, её адрес могут заблокировать. В «Логах Xray» видно, кто и куда ходил, там же настраивается список, а кнопка «Скрыть до новых» уберёт это предупреждение.'
       actions = link('/infra/xray?ru=1', 'Посмотреть в логах')
       break
     case 'backup':
@@ -701,7 +714,9 @@ function PlainIssue({ it, tools }: { it: AttentionItem; tools: ReactNode }) {
 
 function Summary({ page }: { page: Page }) {
   const { now, items, news } = page
-  const wait = items.filter((x) => !x.later).length
+  const wait = waiting(page).length
+  // What the number in the menu does not count.
+  const small = items.filter((x) => !x.later).length - wait
   const cells: { value: string; label: string; to: string }[] = []
   if (now.nodes) {
     cells.push({ value: now.online === now.nodes ? String(now.nodes) : `${now.online} из ${now.nodes}`, label: now.waiting ? 'нод на связи, остальных ждём' : 'нод на связи', to: '/infra/nodes' })
@@ -709,14 +724,21 @@ function Summary({ page }: { page: Page }) {
     cells.push({ value: fmtNum(now.conns), label: plural(now.conns, RU_CONNS), to: '/infra/nodes' })
   }
   cells.push({ value: fmtNum(now.rules), label: `${plural(now.rules, RULES)} в ${count(now.rulesets, ['наборе', 'наборах', 'наборах'])}${now.failed ? `, с ошибкой ${now.failed}` : ''}`, to: '/rulesets' })
-  if (now.certs) cells.push({ value: now.certEnds ? relTime(now.certEnds).replace(/^через /, '') : '—', label: 'до конца ближайшего сертификата', to: '/infra/certs' })
+  const left = now.certEnds && timeLeft(now.certEnds)
+  if (now.certs) cells.push({ value: left || (now.certEnds ? 'истёк' : '—'), label: left || !now.certEnds ? 'до конца ближайшего сертификата' : 'один из сертификатов', to: '/infra/certs' })
   cells.push({ value: now.backup ? relTime(now.backup) : 'нет', label: 'последняя резервная копия', to: '/settings?tab=backup' })
   return (
     <div className="stack">
       <div className="page-head issue-head">
         <div>
-          <h1>{wait ? 'Сводка' : 'Всё спокойно'}</h1>
-          <p>{wait ? `Внимания ${plural(wait, ['ждёт', 'ждут', 'ждут'])} ${count(wait, ['дело', 'дела', 'дел'])}.` : 'Ничего делать не нужно. Если что-то сломается, оно появится здесь.'}</p>
+          <h1>{wait || small ? 'Сводка' : 'Всё спокойно'}</h1>
+          <p>
+            {wait
+              ? `Внимания ${plural(wait, ['ждёт', 'ждут', 'ждут'])} ${count(wait, ['дело', 'дела', 'дел'])}${small ? ` и ещё ${count(small, ['несрочное', 'несрочных', 'несрочных'])}` : ''}.`
+              : small
+                ? `Срочного ничего нет, есть ${count(small, ['несрочное дело', 'несрочных дела', 'несрочных дел'])}.`
+                : 'Ничего делать не нужно. Если что-то сломается, оно появится здесь.'}
+          </p>
         </div>
       </div>
       <div className="now-grid">
@@ -729,6 +751,7 @@ function Summary({ page }: { page: Page }) {
           </Link>
         ))}
       </div>
+      {now.nodes > 0 && <Shares />}
       <News news={news} title="Что было за неделю" />
     </div>
   )

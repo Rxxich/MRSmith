@@ -158,8 +158,11 @@ func hasTable(ctx context.Context, family, name string) (bool, error) {
 	return false, nil
 }
 
-// nftScript loads nft commands from a temporary file.
-func nftScript(ctx context.Context, script string) error {
+// nftScript loads nft commands from a temporary file, all or none.
+func nftScript(ctx context.Context, script string) error { return nftLoad(ctx, 30*time.Second, script) }
+
+// nftLoad is nftScript for what may take long.
+func nftLoad(ctx context.Context, timeout time.Duration, script string) error {
 	tmp, err := os.CreateTemp("", "mrsmith-*.nft")
 	if err != nil {
 		return err
@@ -172,6 +175,6 @@ func nftScript(ctx context.Context, script string) error {
 	if werr != nil {
 		return werr
 	}
-	_, err = runCmd(ctx, 30*time.Second, "nft", "-f", tmp.Name())
+	_, err = runCmd(ctx, timeout, "nft", "-f", tmp.Name())
 	return err
 }

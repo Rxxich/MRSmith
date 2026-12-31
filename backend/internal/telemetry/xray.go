@@ -601,3 +601,43 @@ func (s *Store) EachClient(from, to time.Time, node string, fn func(ClientSum)) 
 	}
 	return err
 }
+
+// Homes counts the clients of a period by the node each uses most, so every
+// client once. It leaves out where they went, which is most of the logs: a
+// ring on the first page is not worth reading them.
+func (s *Store) Homes(from, to time.Time) ([]Count, error) {
+	if to.Sub(from) > s.keep {
+		from = to.Add(-s.keep) // the same answer, kept under one name
+	}
+	return remember(s, "homes "+to.Sub(from).String(), func() ([]Count, error) {
+		type place struct{ user, node int32 }
+		r := newWinReader()
+		r.noDests = true
+		names, sums := newWords(), map[place]int{}
+		err := s.eachXray(from, to, "", r, func(node string, _, _ time.Time, w *winData) {
+			id := names.id([]byte(node))
+			for _, c := range w.conns {
+				sums[place{c.user, id}] += c.n
+			}
+		})
+		if err != nil {
+			return nil, err
+		}
+		type most struct {
+			node string
+			n    int
+		}
+		best := map[int32]most{}
+		for k, n := range sums {
+			node := names.list[k.node]
+			if b, ok := best[k.user]; !ok || n > b.n || n == b.n && node < b.node {
+				best[k.user] = most{node, n}
+			}
+		}
+		homes := map[string]int{}
+		for _, b := range best {
+			homes[b.node]++
+		}
+		return counts(homes), nil
+	})
+}

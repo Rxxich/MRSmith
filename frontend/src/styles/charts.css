@@ -76,10 +76,12 @@
   white-space: nowrap;
 }
 
+/* Taller than the line it stands in; the charts beside it that have none keep their height. */
 .chart-more {
   grid-column: 3;
   grid-row: 1;
   align-self: center;
+  margin-block: -6px;
   color: var(--ink-3);
 }
 
@@ -167,6 +169,94 @@
 
 .chart-box svg svg {
   overflow: hidden;
+}
+
+/* A chart that is still on its way. The sizes are those of a drawn one
+   (LineChart in ui/chart.tsx). Only its opacity moves: that costs nothing
+   while the panel slides. */
+.ahead-bar,
+.ahead-plot {
+  animation: ahead 0.9s ease-in-out infinite alternate;
+}
+
+.chart-ahead:nth-child(even) :is(.ahead-bar, .ahead-plot) {
+  animation-delay: 0.15s;
+}
+
+@keyframes ahead {
+  from {
+    opacity: 0.45;
+  }
+}
+
+.ahead-bar {
+  display: inline-block;
+  width: 74px;
+  height: 14px;
+  border-radius: 7px;
+  background: rgb(255 255 255 / 0.1);
+  vertical-align: middle;
+}
+
+.ahead-plot {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  height: 172px;
+  margin-top: 6px;
+  padding: 8px 10px 20px 0;
+}
+
+/* The figures of the axis with their lines. */
+.ahead-plot > i {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  height: 8px;
+}
+
+.ahead-plot > i::before {
+  content: '';
+  width: 26px;
+  height: 8px;
+  border-radius: 4px;
+  background: rgb(255 255 255 / 0.07);
+}
+
+.ahead-plot > i::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--line);
+}
+
+.ahead-plot svg {
+  position: absolute;
+  left: 46px;
+  top: 12px;
+  width: calc(100% - 56px);
+  height: 136px;
+}
+
+.ahead-area {
+  fill: rgb(255 255 255 / 0.035);
+}
+
+.ahead-line {
+  fill: none;
+  stroke: rgb(255 255 255 / 0.16);
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
+/* They come in place of the ones ahead: the names stay, the rest comes up. */
+.drawer .tab-pane .chart-grid-2 :is(.chart-box, .chart-value, .chart-legend, .chart-title p) {
+  animation: fade-in 0.3s ease-out backwards;
+}
+
+.drawer .tab-pane .chart-ahead .chart-value {
+  animation: none;
 }
 
 /* the groups that move with the clock */
@@ -477,20 +567,29 @@
 
 /* ---- chart details (side sheet) ------------------------------------------- */
 
+/* Each cell draws its right and bottom line: a row that is not full has no grey hole. */
 .sheet-figures {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
-  gap: 1px;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
   margin: 0;
-  background: var(--line);
+  background: var(--surface);
   border-radius: var(--r-l);
-  overflow: hidden;
+  overflow: clip;
 }
 
 .sheet-figures > div {
-  background: var(--surface);
   padding: 10px 14px;
   min-width: 0;
+  box-shadow: 1px 1px 0 0 var(--line);
+}
+
+.sheet-figures dt i {
+  display: inline-block;
+  width: 12px;
+  height: 3px;
+  margin-right: 6px;
+  border-radius: 2px;
+  vertical-align: middle;
 }
 
 .sheet-figures dt {
@@ -503,6 +602,13 @@
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
+}
+
+.sheet-figures .sheet-note {
+  margin: 0;
+  color: var(--ink-3);
+  font-size: 12px;
+  font-weight: 400;
 }
 
 .sheet-h {
@@ -559,4 +665,121 @@
   text-align: right;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
+}
+
+/* ---- a chart about all servers, large ---- */
+
+.fleet-sheet {
+  transition: opacity 0.2s;
+}
+
+.fleet-sheet.is-waiting {
+  opacity: 0.55;
+}
+
+.fleet-sheet > .chart {
+  padding-inline: 0;
+}
+
+.by-node-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 10px;
+  min-height: 32px;
+  margin-bottom: 4px;
+}
+
+.by-node-head .sheet-h {
+  margin: 0;
+}
+
+.by-node-head .btn {
+  margin-left: auto;
+}
+
+.by-node {
+  margin: 0 -10px;
+  padding: 0;
+  list-style: none;
+}
+
+.by-node button {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr) 96px minmax(0, 1.3fr);
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 36px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--r-s);
+  background: none;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.12s;
+}
+
+.by-node button:hover {
+  background: rgb(255 255 255 / 0.04);
+}
+
+.by-node button[aria-pressed='true'] {
+  background: rgb(255 255 255 / 0.08);
+  color: var(--ink);
+}
+
+.by-node button > i {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--raise);
+  overflow: hidden;
+}
+
+.by-node i i {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+  background: var(--series-1);
+  transition: transform 0.4s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.by-node b {
+  color: var(--ink);
+  font-weight: 600;
+  text-align: right;
+}
+
+.by-node small {
+  overflow: hidden;
+  color: var(--ink-3);
+  font-size: 12.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 640px) {
+  .by-node button {
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    gap: 5px 10px;
+    padding: 9px 10px;
+  }
+
+  .by-node button > i {
+    grid-column: 1 / 4;
+    grid-row: 2;
+  }
+
+  .by-node small {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .by-node b {
+    grid-column: 3;
+  }
 }

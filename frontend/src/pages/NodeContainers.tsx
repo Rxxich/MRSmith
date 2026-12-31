@@ -1,7 +1,7 @@
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { IconArrowDown, IconCopy, IconDownload, IconFileText } from '@tabler/icons-react'
 import { api, errorText } from '../lib/api'
-import { count, dateTime, fmtBytes, fmtNum } from '../lib/format'
+import { count, dateTime, fmtBytes, fmtNum, fmtShare } from '../lib/format'
 import { useAsync, useInterval } from '../lib/hooks'
 import type { ContainerLine, NodeContainer, NodeJob, NodeView } from '../lib/types'
 import { Button, Loading, Notice, SearchBox, Segmented, Select, Switch } from '../ui/core'
@@ -99,7 +99,7 @@ export function Containers({ node, jobs }: { node: NodeView; jobs: NodeJobs }) {
                   {c.state === 'running' && (
                     <>
                       <small title="Процент одного ядра">
-                        CPU <b>{c.cpu < 10 ? c.cpu.toFixed(1) : Math.round(c.cpu)}%</b>
+                        CPU <b>{fmtShare(c.cpu)}</b>
                       </small>
                       <small>
                         RAM <b>{fmtBytes(c.mem)}</b>

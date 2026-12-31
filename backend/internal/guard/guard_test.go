@@ -306,3 +306,153 @@ func TestOtherLinks(t *testing.T) {
 		t.Fatal("nobody asked for the new links")
 	}
 }
+
+func find(t *testing.T, s *Service, id string) List {
+	t.Helper()
+	all, err := s.Lists()
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(all, func(l List) bool { return l.ID == id })
+	if i < 0 {
+		t.Fatalf("no list %q in %+v", id, all)
+	}
+	return all[i]
+}
+
+func TestLevels(t *testing.T) {
+	big := true
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !big {
+			io.WriteString(w, "7.7.7.7\n")
+			return
+		}
+		for i := 1; i <= 100; i++ {
+			io.WriteString(w, r.URL.Path[1:]+".5.5."+itoa(i)+"\n")
+		}
+	}))
+	defer srv.Close()
+	was := levelURLs["firehol"]
+	real := was(2)
+	levelURLs["firehol"] = func(level int) []string {
+		return []string{srv.URL + "/5", srv.URL + "/6", srv.URL + "/7"}[:level]
+	}
+	defer func() { levelURLs["firehol"] = was }()
+	if len(real) != 2 || !strings.HasSuffix(real[0], "level1.netset") || !strings.HasSuffix(real[1], "level2.netset") {
+		t.Fatalf("a level does not take the ones before along: %v", real)
+	}
+	s := newService(t)
+	// Saved by a panel that knew no levels.
+	if _, err := s.saveBody("firehol", []string{"5.5.5.1"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	s.saveLists([]List{{ID: "firehol", Name: "FireHOL Level 1", Group: "reputation", Builtin: true, Enabled: true, Status: "ok", Version: "x", V4: 100, Updated: time.Now()}})
+	if l := find(t, s, "firehol"); l.Level != 1 || l.Got != 1 || !l.Enabled || len(l.URLs) != 1 {
+		t.Fatalf("from before the levels: %+v", l)
+	}
+	in := func(level int) []ListInput {
+		out := []ListInput{{ID: "firehol", Enabled: true, Level: level}}
+		for _, p := range presets {
+			if p.ID != "firehol" {
+				out = append(out, ListInput{ID: p.ID})
+			}
+		}
+		return out
+	}
+	for _, n := range []int{4, -1} {
+		if _, err := s.Save(s.Settings(), in(n)); err == nil {
+			t.Fatalf("level %d accepted", n)
+		}
+	}
+	if _, err := s.Save(s.Settings(), []ListInput{{ID: "gov", Level: 2}}); err == nil {
+		t.Fatal("a list without levels took one")
+	}
+	if _, err := s.Save(s.Settings(), in(3)); err != nil {
+		t.Fatal(err)
+	}
+	// The former addresses serve until the new ones are here.
+	if l := find(t, s, "firehol"); l.Level != 3 || l.Got != 1 || l.V4 != 100 {
+		t.Fatalf("chosen, not downloaded: %+v", l)
+	}
+	if _, err := s.Body("firehol"); err != nil {
+		t.Fatal("the former addresses are gone before the new ones came")
+	}
+	s.UpdateDue(context.Background(), false)
+	if l := find(t, s, "firehol"); l.Status != "ok" || l.Got != 3 || l.V4 != 300 {
+		t.Fatalf("level 3: %+v", l)
+	}
+	// No level said: it stays.
+	if _, err := s.Save(s.Settings(), in(0)); err != nil || find(t, s, "firehol").Level != 3 {
+		t.Fatalf("the level went: %v", err)
+	}
+	// Another level may be many times shorter; the same one may not.
+	big = false
+	s.UpdateDue(context.Background(), true)
+	if l := find(t, s, "firehol"); l.Status != "fail" || l.V4 != 300 {
+		t.Fatalf("shrunk at the same level: %+v", l)
+	}
+	s.Save(s.Settings(), in(1))
+	s.UpdateDue(context.Background(), false)
+	if l := find(t, s, "firehol"); l.Status != "ok" || l.Got != 1 || l.V4 != 1 {
+		t.Fatalf("back to level 1: %+v", l)
+	}
+}
+
+// Own lists of the same links as later presets become them, once.
+func TestAdopt(t *testing.T) {
+	const raw = "https://raw.githubusercontent.com/"
+	db, err := store.Open(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	dir := t.TempDir()
+	open := func() *Service {
+		t.Helper()
+		s, err := New(db, fetch.New(time.Second, 1<<20, true, nil, "test"), dir, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	s := open()
+	own := func(id, ip string, enabled bool, urls ...string) List {
+		ver, err := s.saveBody(id, []string{ip}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return List{ID: id, Name: id, Group: GroupOwn, URLs: urls, Enabled: enabled, Status: "ok", Version: ver, V4: 1, Updated: time.Now()}
+	}
+	s.saveLists([]List{
+		own("mine", "1.1.1.1", true, "https://example.com/x"),
+		own("scan", "2.2.2.2", true, raw+"OpenFilters/internet-scanners/refs/heads/main/scanners.nft"),
+		own("openfilter", "3.3.3.3", true, "https://example.com/y"),
+		own("ipsum", "4.4.4.4", false, raw+"stamparm/ipsum/master/levels/3.txt"),
+		own("other", "5.5.5.5", true, raw+"OpenFilters/internet-scanners/main/other.nft"),
+	})
+	for range 2 { // the second start changes nothing
+		s = open()
+		all, _ := s.Lists()
+		if len(all) != len(presets)+3 {
+			t.Fatalf("lists: %+v", all)
+		}
+		for id, want := range map[string]struct {
+			ip      string
+			enabled bool
+			level   int
+			group   string
+		}{
+			"mine":       {"1.1.1.1", true, 0, GroupOwn},
+			"openfilter": {"2.2.2.2", true, 0, GroupReputation},
+			"openfilte2": {"3.3.3.3", true, 0, GroupOwn},
+			"ipsum":      {"4.4.4.4", false, 3, GroupReputation},
+			"other":      {"5.5.5.5", true, 0, GroupOwn},
+		} {
+			l := find(t, s, id)
+			b, err := s.Body(id)
+			if err != nil || !slices.Equal(b.V4, []string{want.ip}) || l.Enabled != want.enabled || l.Level != want.level || l.Group != want.group || l.Version == "" {
+				t.Fatalf("%s: %+v %+v %v", id, l, b, err)
+			}
+		}
+	}
+}

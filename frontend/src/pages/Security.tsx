@@ -5,7 +5,7 @@ import { api } from '../lib/api'
 import { nameOf } from '../lib/attention'
 import { count, dateTime, fmtClock, fmtCompact, fmtNum, plural, relTime } from '../lib/format'
 import { useAsync, useDebounced, useInterval, useNow, useTitle } from '../lib/hooks'
-import { KEY_LISTS, counterName, decisionText, detailGroups, listName, scenarioText } from '../lib/security'
+import { counterName, decisionText, detailGroups, listName, scenarioText } from '../lib/security'
 import type { AlertsPage, BlockListsPage, Decision, DecisionReport, NodeList, NodeView } from '../lib/types'
 import { BarChart } from '../ui/chart'
 import { Button, Empty, Loading, Notice, SearchBox, Segmented, Select, Tabs } from '../ui/core'
@@ -485,6 +485,7 @@ function BansTab({ nodes, nodeName }: TabProps) {
                         {dateTime(d.seen)}
                       </span>
                       <span role="cell" className="small muted">
+                        {active && <span className="tr-word">до </span>}
                         {active ? `${dateTime(d.until)} (${relTime(d.until)})` : `снят ${dateTime(d.ended || d.until)}`}
                       </span>
                       <span role="cell" className="unban-cell">
@@ -539,7 +540,7 @@ function ListsTab({ nodes, nodeName }: TabProps) {
   const known = new Set((d?.nodes || []).flatMap((n) => n.guard?.lists || []))
   const lists = [...(d?.report.lists || [])]
   for (const id of known) if (!lists.some((l) => l.id === id)) lists.push({ id, ips: 0, nodes: [], last: '' })
-  lists.sort((a, b) => Number(KEY_LISTS.has(b.id)) - Number(KEY_LISTS.has(a.id)) || b.ips - a.ips || a.id.localeCompare(b.id))
+  lists.sort((a, b) => b.ips - a.ips || a.id.localeCompare(b.id))
 
   return (
     <>
@@ -616,10 +617,7 @@ function ListsTab({ nodes, nodeName }: TabProps) {
                   aria-pressed={listId === l.id}
                   onClick={() => set('list', listId === l.id ? '' : l.id)}
                 >
-                  <span className="bl-name">
-                    {listName(l.id)}
-                    {KEY_LISTS.has(l.id) && <span className="sec-tag">важный</span>}
-                  </span>
+                  <span className="bl-name">{listName(l.id)}</span>
                   <b>{fmtNum(l.ips)}</b>
                   <span className="small muted">
                     {l.ips ? `${plural(l.ips, ['адрес', 'адреса', 'адресов'])}, последний ${relTime(l.last)}` : 'попаданий не было'}
@@ -672,6 +670,7 @@ function ListsTab({ nodes, nodeName }: TabProps) {
                       {nodeName(h.node)}
                     </span>
                     <span role="cell" className="small muted">
+                      <span className="tr-word">впервые </span>
                       {dateTime(h.first)}
                     </span>
                     <span role="cell" className="small muted">

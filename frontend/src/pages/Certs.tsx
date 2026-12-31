@@ -229,7 +229,7 @@ function AccountsPanel({ accounts, onAdd, onChanged }: { accounts: DNSAccount[];
           ))}
         </div>
       )}
-      <div className="panel-body small muted">Ключи хранятся в базе панели в зашифрованном виде и в бэкапы не попадают.</div>
+      <div className="panel-body small muted">Ключи хранятся в базе панели в зашифрованном виде. В бэкап они попадают, только если на него задан пароль.</div>
     </section>
   )
 }

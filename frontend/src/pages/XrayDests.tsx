@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useState } from 'react'
 import { IconChevronDown, IconFilter, IconFlagOff, IconWorld, IconNetwork, IconServer2 } from '@tabler/icons-react'
 import { api, errorText } from '../lib/api'
-import { count, dateTime, flagOf, fmtNum, relTime } from '../lib/format'
+import { count, dateTime, flagOf, fmtNum, fmtShare, relTime } from '../lib/format'
 import { useAsync, useDebounced, useInterval, useKept } from '../lib/hooks'
 import { setRussian, useRussianRules } from '../lib/russian'
 import type { AddrInfo, DestDetail, DestPart, DestReport, DestRow } from '../lib/types'
@@ -46,7 +46,7 @@ const isBlock = (out: string) => /block|black|reject|deny/i.test(out)
 
 function share(n: number, of: number) {
   const v = of > 0 ? (n / of) * 100 : 0
-  return v < 0.1 ? '<0,1%' : v < 10 ? `${v.toFixed(1).replace('.', ',')}%` : `${Math.round(v)}%`
+  return v < 0.1 ? '<0,1%' : fmtShare(v)
 }
 
 /** Where the clients went: sites, bare addresses, and whose networks those are. */

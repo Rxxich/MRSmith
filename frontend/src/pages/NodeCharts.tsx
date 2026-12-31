@@ -1,7 +1,7 @@
 import { type ReactNode, useEffect, useMemo, useState } from 'react'
 import { IconChevronLeft, IconChevronRight, IconX, IconZoomOut } from '@tabler/icons-react'
 import { api } from '../lib/api'
-import { count, fmtBits, fmtBytes, fmtCompact, fmtPercent, fmtSince } from '../lib/format'
+import { count, fixed, fmtBits, fmtBytes, fmtCompact, fmtPercent, fmtShare as pct, fmtSince } from '../lib/format'
 import type { NodeAttack, NodeLive, NodeMetrics, NodeView } from '../lib/types'
 import { Button, Notice, Segmented } from '../ui/core'
 import { Modal } from '../ui/overlay'
@@ -28,7 +28,6 @@ export const RANGE_OPTIONS: { value: Range; label: string }[] = [
 ]
 type Sheet = 'cpu' | 'mem' | 'disk' | 'net' | 'conn'
 
-const pct = (v: number) => `${v < 10 && v > 0 ? v.toFixed(1) : Math.round(v)}%`
 export const bitsAxis = (v: number) => fmtBits(v).replace(/ ?(бит|Кбит|Мбит|Гбит)\/с/, (_, u: string) => ({ бит: '', Кбит: 'K', Мбит: 'M', Гбит: 'G' })[u] ?? '')
 const byteRate = (v: number) => `${fmtBytes(Math.round(v))}/с`
 const byteAxis = (v: number) => fmtBytes(Math.round(v)).replace(/ (Б|КБ|МБ|ГБ|ТБ)$/, (_, u: string) => ({ Б: '', КБ: 'K', МБ: 'M', ГБ: 'G', ТБ: 'T' })[u] ?? '')
@@ -212,6 +211,39 @@ export interface Spent {
   parts: Part[]
 }
 
+const WAVES = [
+  'M0 62 C12 50 18 44 28 52 S46 74 58 60 S78 30 100 42',
+  'M0 48 C14 54 22 66 34 58 S54 34 66 44 S86 60 100 50',
+  'M0 70 C10 66 20 40 32 46 S50 66 64 52 S84 40 100 30',
+]
+
+/** The place of the charts until they are here: the same grid and the look of charts, so nothing jumps when they come. */
+export function ChartsAhead() {
+  return (
+    <div className="chart-grid-2" role="status" aria-label="Загрузка…">
+      {['CPU', 'Память', 'Трафик', 'Потрачено трафика', 'Диск', 'Соединения TCP', 'Нагрузка'].map((t, i) => (
+        <div key={t} className="chart chart-ahead" aria-hidden>
+          <div className="chart-head">
+            <h3>{t}</h3>
+            <b className="chart-value">
+              <i className="ahead-bar" />
+            </b>
+          </div>
+          <div className="ahead-plot">
+            {[0, 1, 2, 3, 4].map((k) => (
+              <i key={k} />
+            ))}
+            <svg viewBox="0 0 100 100" preserveAspectRatio="none">
+              <path d={`${WAVES[i % 3]} V100 H0 Z`} className="ahead-area" />
+              <path d={WAVES[i % 3]} className="ahead-line" vectorEffect="non-scaling-stroke" />
+            </svg>
+          </div>
+        </div>
+      ))}
+    </div>
+  )
+}
+
 /** The charts of a node: a grid where each chart opens its details. */
 export function NodeCharts({
   node,
@@ -362,13 +394,13 @@ export function NodeCharts({
         <LineChart
           title="Нагрузка"
           sub="средняя очередь процессов за 1, 5 и 15 минут"
-          value={cur ? cur.load.map((l) => l.toFixed(2)).join(' · ') : undefined}
+          value={cur ? cur.load.map((l) => fixed(l, 2)).join(' · ') : undefined}
           series={[
             { name: '1 мин', values: pick((s) => s.load[0]) },
             { name: '5 мин', values: pick((s) => s.load[1]) },
             { name: '15 мин', values: pick((s) => s.load[2]) },
           ]}
-          format={(v) => v.toFixed(2)}
+          format={(v) => fixed(v, 2)}
           onOpen={() => setOpen('cpu')}
           {...common}
         />
@@ -544,7 +576,7 @@ function CPUSheet({ c }: { c: Ctx }) {
           ['Ядер / потоков', `${i.cpuCores || '—'} / ${i.cpus || '—'}`],
           ['Архитектура', i.arch || '—'],
           ['Сейчас', cur ? pct(cur.cpu) : '—'],
-          ['Нагрузка 1 · 5 · 15 мин', cur ? cur.load.map((l) => l.toFixed(2)).join(' · ') : '—'],
+          ['Нагрузка 1 · 5 · 15 мин', cur ? cur.load.map((l) => fixed(l, 2)).join(' · ') : '—'],
           ['Без перезагрузки', i.bootTime ? fmtSince(i.bootTime) : '—'],
         ]}
       />
@@ -582,7 +614,7 @@ function CPUSheet({ c }: { c: Ctx }) {
           { name: '5 мин', values: pick((s) => s.load[1]) },
           { name: '15 мин', values: pick((s) => s.load[2]) },
         ]}
-        format={(v) => v.toFixed(2)}
+        format={(v) => fixed(v, 2)}
         {...common}
       />
       {cores.length > 0 ? (

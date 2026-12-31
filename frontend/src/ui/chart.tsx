@@ -363,9 +363,17 @@ interface Props {
   hints?: (string | undefined)[]
   /** Clicking the chart opens its details. */
   onOpen?: () => void
+  /** A click anywhere opens it: there is no button for that. */
+  whole?: boolean
   /** The figures of this moment, one per series, where they are fresher than the last point. Their digits roll. */
   now?: number[]
 }
+
+const More = ({ title, onOpen }: { title: string; onOpen: () => void }) => (
+  <button type="button" className="btn btn-ghost btn-sm btn-icon chart-more" title="Подробнее" aria-label={`${title}: подробнее`} onClick={onOpen}>
+    <IconArrowsMaximize size={15} />
+  </button>
+)
 
 /**
  * Lines over time: one measure, one axis. The pointer shows the values of a
@@ -392,6 +400,7 @@ export function LineChart({
   colors = SERIES_COLORS,
   hints,
   onOpen,
+  whole,
   now,
 }: Props) {
   const uid = cleanId(useId())
@@ -557,7 +566,7 @@ export function LineChart({
       if (zoom) zoom(b - a < min ? mid - min / 2 : a, b - a < min ? mid + min / 2 : b)
       return
     }
-    if (p) onOpen?.()
+    if (p && !whole) onOpen?.()
   }
   const onCancel = () => {
     press.current = null
@@ -617,7 +626,7 @@ export function LineChart({
   })
 
   return (
-    <section className={onOpen ? 'chart chart-open' : 'chart'}>
+    <section className={onOpen ? 'chart chart-open' : 'chart'} onClick={whole ? onOpen : undefined}>
       <div className="chart-head">
         <div className="chart-title">
           <h3>{title}</h3>
@@ -635,11 +644,7 @@ export function LineChart({
             ))}
           </div>
         )}
-        {onOpen && (
-          <button type="button" className="btn btn-ghost btn-sm btn-icon chart-more" title="Подробнее" aria-label={`${title}: подробнее`} onClick={onOpen}>
-            <IconArrowsMaximize size={15} />
-          </button>
-        )}
+        {onOpen && !whole && <More title={title} onOpen={onOpen} />}
       </div>
       <div
         ref={box}
@@ -891,13 +896,17 @@ interface SpentProps {
   height?: number
   /** A click looks closer at the hour or day under the pointer. */
   onPick?: (p: Part) => void
+  /** Opens it large. */
+  onOpen?: () => void
+  /** A click anywhere opens it: there is no button for that. */
+  whole?: boolean
 }
 
 /**
  * How much went through since the start of the period, its parts one on
  * another. A total never falls; what each hour or day added is in the hint.
  */
-export function SpentChart({ title, value, sub, names, parts, colors = SERIES_COLORS, height = 172, onPick }: SpentProps) {
+export function SpentChart({ title, value, sub, names, parts, colors = SERIES_COLORS, height = 172, onPick, onOpen, whole }: SpentProps) {
   const uid = cleanId(useId())
   const { box, width } = useWidth()
   const [hover, setHover] = useState<number | null>(null)
@@ -944,13 +953,14 @@ export function SpentChart({ title, value, sub, names, parts, colors = SERIES_CO
   })
 
   return (
-    <section className="chart">
+    <section className={onOpen ? 'chart chart-open' : 'chart'} onClick={whole ? onOpen : undefined}>
       <div className="chart-head">
         <div className="chart-title">
           <h3>{title}</h3>
           {sub && <p className="truncate">{sub}</p>}
         </div>
         {value !== undefined && <span className="chart-value">{value}</span>}
+        {onOpen && !whole && <More title={title} onOpen={onOpen} />}
       </div>
       <div
         ref={box}
@@ -962,6 +972,7 @@ export function SpentChart({ title, value, sub, names, parts, colors = SERIES_CO
           if (e.key === 'ArrowLeft') setHover((h) => Math.max(0, (h ?? n) - 1))
           else if (e.key === 'ArrowRight') setHover((h) => Math.min(n - 1, (h ?? -1) + 1))
           else if (e.key === 'Enter' && at !== null && onPick) onPick(parts[at])
+          else if (e.key === 'Enter' && onOpen) onOpen()
           else if (e.key === 'Escape' && hover !== null) setHover(null)
           else return
           e.preventDefault()
@@ -1006,7 +1017,7 @@ export function SpentChart({ title, value, sub, names, parts, colors = SERIES_CO
             y={PAD.top}
             width={plotW}
             height={plotH + PAD.bottom}
-            className={onPick ? 'chart-hit chart-hit-open' : 'chart-hit'}
+            className={onPick || onOpen ? 'chart-hit chart-hit-open' : 'chart-hit'}
             onPointerMove={(e) => {
               const r = e.currentTarget.getBoundingClientRect()
               const t = from + ((e.clientX - r.left) / Math.max(1, r.width)) * (to - from)
@@ -1014,7 +1025,7 @@ export function SpentChart({ title, value, sub, names, parts, colors = SERIES_CO
               setHover(i < 0 ? n - 1 : i)
             }}
             onPointerLeave={() => setHover(null)}
-            onClick={() => at !== null && onPick?.(parts[at])}
+            onClick={() => (onPick ? at !== null && onPick(parts[at]) : !whole && onOpen?.())}
           />
         </svg>
         {at !== null && (

@@ -79,7 +79,7 @@ type attentionBlock struct {
 	Hit   time.Time `json:"hit"`   // the last try a list stopped
 	Lists []string  `json:"lists"` // names
 	Nodes []string  `json:"nodes"` // names
-	// Key: one of the lists is of state networks, worth a second look.
+	// Key: one of the lists is of Russian state networks or scanners, worth a second look.
 	Key bool `json:"key,omitempty"`
 	// Foreign: the lists there are not the panel's, nor are the exceptions.
 	Foreign bool `json:"foreign,omitempty"`
@@ -440,7 +440,7 @@ func (s *Server) clientBlocks(now time.Time, online map[string]nodes.View, add f
 	}
 	names, key := map[string]string{guard.LocalID: "Свой список"}, map[string]bool{}
 	for _, l := range lists {
-		names[l.ID], key[l.ID] = l.Name, l.Group == guard.GroupKey
+		names[l.ID], key[l.ID] = l.Name, l.Group == guard.GroupRussia
 	}
 	st := s.guard.Settings()
 	it := attentionItem{Kind: "clientlist", Level: levelWarn}

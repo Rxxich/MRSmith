@@ -21,7 +21,7 @@ import {
 } from '@tabler/icons-react'
 import { useMe } from '../app/auth'
 import { api, errorText } from '../lib/api'
-import { FORMAT_INFO, RULES, count, counterText, counterTitle, dateTime, droppedText, fmtBytes, fmtNum, providerSnippet, relTime, rulesetDownloads, rulesetLink } from '../lib/format'
+import { FORMAT_INFO, RULES, count, counterText, counterTitle, dateTime, droppedText, fixed, fmtBytes, fmtNum, providerSnippet, relTime, rulesetDownloads, rulesetLink } from '../lib/format'
 import { useAsync, useDebounced, useInterval } from '../lib/hooks'
 import { rulesetList } from '../lib/lists'
 import type { OutputFormat, Ruleset, RulesetEvent, Source } from '../lib/types'
@@ -225,7 +225,7 @@ export function RulesetView({ id }: { id: string }) {
               {[st.domains && `доменов ${fmtNum(st.domains)}`, st.cidrs && `сетей ${fmtNum(st.cidrs)}`, st.classical && `прочих ${fmtNum(st.classical)}`]
                 .filter(Boolean)
                 .join(', ')}
-              {st.durationMs ? `, сборка ${st.durationMs < 1000 ? `${st.durationMs} мс` : `${(st.durationMs / 1000).toFixed(1)} с`}` : ''}
+              {st.durationMs ? `, сборка ${st.durationMs < 1000 ? `${st.durationMs} мс` : `${fixed(st.durationMs / 1000, 1)} с`}` : ''}
             </p>
           )}
         </div>

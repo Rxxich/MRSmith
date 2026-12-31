@@ -101,6 +101,11 @@ func TestRenderScanCountsPorts(t *testing.T) {
 	}
 }
 
+const (
+	wholeTable = "table inet mrsmith_guard {\n"
+	refill     = "flush set inet mrsmith_guard bl_gov_4"
+)
+
 // fakeNode records the commands of the protector.
 type fakeNode struct {
 	mu      sync.Mutex
@@ -115,11 +120,13 @@ func (f *fakeNode) run(_ context.Context, _ time.Duration, name string, args ...
 	defer f.mu.Unlock()
 	line := name + " " + strings.Join(args, " ")
 	f.cmds = append(f.cmds, line)
-	if name == "nft" && args[0] == "-f" && !strings.HasSuffix(args[1], "guard.nft") {
-		script, _ := os.ReadFile(args[1])
-		f.cmds = append(f.cmds, string(script))
+	script := ""
+	if name == "nft" && args[0] == "-f" {
+		raw, _ := os.ReadFile(args[1])
+		script = string(raw)
+		f.cmds = append(f.cmds, script)
 	}
-	if f.failOn != "" && strings.Contains(line, f.failOn) {
+	if f.failOn != "" && strings.Contains(line+script, f.failOn) {
 		return "", errors.New("boom")
 	}
 	switch {
@@ -132,7 +139,7 @@ func (f *fakeNode) run(_ context.Context, _ time.Duration, name string, args ...
 			out += "table inet mrsmith_guard\n"
 		}
 		return out, nil
-	case name == "nft" && len(args) == 2 && args[0] == "-f" && strings.HasSuffix(args[1], "guard.nft"):
+	case strings.Contains(script, wholeTable):
 		f.table = true
 	case name == "nft" && args[0] == "delete" && args[1] == "table":
 		f.table = false
@@ -205,16 +212,21 @@ func TestProtector(t *testing.T) {
 		if strings.HasPrefix(c, "systemd-run") && idxSafe < 0 {
 			idxSafe = i
 		}
-		if strings.HasPrefix(c, "nft -f") && strings.HasSuffix(c, "guard.nft") {
+		if strings.Contains(c, wholeTable) {
 			idxLoad = i
 		}
 	}
 	if idxSafe < 0 || idxSafe > idxLoad {
 		t.Fatal("table loaded before the safety timer")
 	}
-	// bans carried over the reload, list loaded (bad entries skipped)
-	if f.count("add element inet mrsmith_guard ban4 { 6.6.6.6 timeout") != 1 {
-		t.Fatalf("bans not restored:\n%s", strings.Join(f.cmds, "\n"))
+	// The bans of before and the list (bad entries skipped) come with the
+	// table, in one transaction: not for a moment does it stand without them.
+	if load := f.cmds[idxLoad]; !strings.Contains(load, "add element inet mrsmith_guard ban4 { 6.6.6.6 timeout") ||
+		!strings.Contains(load, "add element inet mrsmith_guard bl_gov_4 { 95.173.0.0/16 }\n") || !strings.Contains(load, "add element inet mrsmith_guard bl_gov_6 { 2a00::/19 }\n") {
+		t.Fatalf("the table came without its bans and lists:\n%s", load)
+	}
+	if f.count(wholeTable) != 1 || f.count(refill) != 0 || p.lists["gov"] != "g1" {
+		t.Fatalf("loaded by parts: %v\n%s", p.lists, strings.Join(f.cmds, "\n"))
 	}
 
 	// the same spec again does nothing; a good sync confirms it
@@ -230,9 +242,9 @@ func TestProtector(t *testing.T) {
 
 	// the agent restarts: it remembers the protection and only refills the lists
 	p2 := newProtector(a)
-	loadsBefore, listsBefore := f.count("guard.nft"), f.count("mrsmith-list-")
+	loadsBefore, listsBefore := f.count("guard.nft"), f.count(refill)
 	p2.handle(ctx, sp)
-	if p2.applied != "v1" || f.count("guard.nft") != loadsBefore || f.count("mrsmith-list-") != listsBefore+1 {
+	if p2.applied != "v1" || f.count("guard.nft") != loadsBefore || f.count(refill) != listsBefore+1 {
 		t.Fatalf("restart: applied %q\n%s", p2.applied, strings.Join(f.cmds, "\n"))
 	}
 
@@ -465,22 +477,25 @@ func TestProtectorTimerAndRestart(t *testing.T) {
 func TestProtectorListRetry(t *testing.T) {
 	a, f := protectorAt(t, map[string]nodeproto.ListBody{"gov": {ID: "gov", Version: "g1", V4: []string{"95.173.0.0/16"}}})
 	p, ctx, sp := a.protect, context.Background(), testSpec()
-	f.failOn = "mrsmith-list-"
+	f.failOn = "add element inet mrsmith_guard bl_gov_4"
 	p.handle(ctx, sp)
+	if !f.table || p.pending != "v1" {
+		t.Fatalf("a bad list cost the whole protection: %+v", p)
+	}
 	p.confirm(ctx)
 	p.handle(ctx, sp)
 	if p.applied != "v1" || !strings.Contains(p.err, "блок-лист gov") {
 		t.Fatalf("a list that failed is not told about: %+v", p)
 	}
 	f.failOn = ""
-	tries := f.count("mrsmith-list-")
+	tries := f.count(refill)
 	p.handle(ctx, sp)
-	if f.count("mrsmith-list-") != tries {
+	if f.count(refill) != tries {
 		t.Fatal("tried again at once")
 	}
 	p.listsAt = time.Time{}
 	p.handle(ctx, sp)
-	if f.count("mrsmith-list-") != tries+1 || p.err != "" || p.lists["gov"] != "g1" {
+	if f.count(refill) != tries+1 || p.err != "" || p.lists["gov"] != "g1" {
 		t.Fatalf("not loaded later: %+v", p)
 	}
 
@@ -494,13 +509,14 @@ func TestProtectorListRetry(t *testing.T) {
 }
 
 func TestRestoreManyBans(t *testing.T) {
-	a, f := protectorAt(t, nil)
+	a, _ := protectorAt(t, nil)
 	var bans []nodeproto.GuardEntry
 	for i := range 2500 {
 		bans = append(bans, nodeproto.GuardEntry{IP: "9.9." + strconv.Itoa(i/250) + "." + strconv.Itoa(i%250), Until: time.Now().Add(time.Hour)})
 	}
-	a.protect.restoreBans(context.Background(), bans)
-	if f.count("nft -f") != 1 || strings.Count(strings.Join(f.cmds, ""), "timeout") != 2500 {
-		t.Fatalf("%d runs of nft", f.count("nft -f"))
+	bans = append(bans, nodeproto.GuardEntry{IP: "2a00::7", Until: time.Now().Add(time.Hour)}, nodeproto.GuardEntry{IP: "9.8.7.6", Until: time.Now().Add(time.Second)})
+	got := a.protect.banScript(bans)
+	if strings.Count(got, "add element inet mrsmith_guard ban4") != 3 || strings.Count(got, "timeout") != 2501 || !strings.Contains(got, "ban6 { 2a00::7 timeout") {
+		t.Fatalf("the script:\n%.300s", got)
 	}
 }

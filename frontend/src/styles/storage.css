@@ -505,6 +505,39 @@
   .mirror-table .mirror-platform {
     display: none;
   }
+
+  /* The name above, what is known of the file under it: the button stays in sight. */
+  .mirror-table tbody {
+    display: block;
+  }
+
+  .mirror-table tr {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 5px 12px;
+    padding: 10px 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .mirror-table tr:last-child {
+    border-bottom: 0;
+  }
+
+  .mirror-table td:nth-child(n) {
+    padding: 0;
+    border: 0;
+  }
+
+  .mirror-table .mirror-name {
+    grid-area: 1 / 1 / auto / span 2;
+    min-width: 0;
+  }
+
+  .mirror-table .actions {
+    grid-area: 1 / 3 / span 2;
+    width: auto;
+  }
 }
 
 .mirror-filelist {

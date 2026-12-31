@@ -843,10 +843,13 @@ func (m *Manager) refresh(ctx context.Context, id string, forceFetch bool, trigg
 	m.cache[id] = cachedLines{hash: hash, lines: lines}
 	m.cacheMu.Unlock()
 
+	changed := hash != rs.State.Hash
+	if !changed {
+		added, removed = nil, nil // the former lines were lost: a restore brings only their hash
+	}
 	ev.Total = len(lines)
 	ev.Added, ev.Removed = len(added), len(removed)
 	ev.SampleAdded, ev.SampleRemoved = first(added, sampleEntries), first(removed, sampleEntries)
-	changed := hash != rs.State.Hash
 	if changed {
 		ev.Kind = "changed"
 	} else {

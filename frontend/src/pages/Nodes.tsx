@@ -1,21 +1,22 @@
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { IconArrowBackUp, IconArrowDown, IconArrowUp, IconChevronDown, IconCircleCheck, IconGripVertical, IconPlus, IconSearchOff, IconServer2, IconTerminal2 } from '@tabler/icons-react'
+import { IconArrowBackUp, IconArrowDown, IconArrowUp, IconChevronDown, IconCircleCheck, IconDownload, IconGripVertical, IconPlus, IconSearchOff, IconServer2, IconTerminal2 } from '@tabler/icons-react'
 import { api, errorText } from '../lib/api'
 import { type AttentionItem, attention, nodeList } from '../lib/attention'
 import { norm } from '../lib/find'
-import { count, dateTime, fmtBits, fmtBytes, fmtCompact, relTime } from '../lib/format'
+import { count, dateTime, fixed, fmtBits, fmtBytes, fmtCompact, fmtShare as pct, relTime } from '../lib/format'
 import { useAsync, useInterval, useNow, useTitle } from '../lib/hooks'
-import type { FleetHistory, FleetNode, KeptNode, NodeCode, NodeList, NodeView } from '../lib/types'
-import { type Days, PRESETS, type Period, type Preset, isPast, midnight, overText, stretch, toParts } from '../lib/period'
-import { ChartGroup, LineChart, SpentChart, Sparkline, levelOf } from '../ui/chart'
+import type { FleetNode, KeptNode, NodeCode, NodeList, NodeView } from '../lib/types'
+import { PRESETS, type Period, type Preset, isPast, overText, stretch } from '../lib/period'
+import { Sparkline, levelOf } from '../ui/chart'
 import { Button, CopyButton, Empty, Field, Loading, Notice, SearchBox, Segmented, Select } from '../ui/core'
 import { Roll } from '../ui/counter'
 import { useListMotionSwitch } from '../ui/motion'
 import { Modal, useOverlay } from '../ui/overlay'
 import { CalendarButton } from '../ui/period'
 import { useReorder } from '../ui/reorder'
-import { bitsAxis } from './NodeCharts'
+import { AgentsUpdate, oldAgents } from './AgentsUpdate'
+import { FleetCharts, askFleet } from './FleetCharts'
 import { NodeDrawer } from './NodeDetail'
 import { words } from './issues'
 
@@ -84,18 +85,17 @@ export function Nodes() {
   useNow()
   const [period, setPeriod] = useState<Period>(() => load<Preset>(RANGE_KEY, ['hour', 'day', 'week', 'month'], 'day'))
   // The figures come with the period they are of: the charts never show one under the other's dates.
-  const fleet = useAsync(async (): Promise<FleetView> => {
-    const at = stretch(period)
-    return { ...(await api.get<FleetHistory>(`nodes/fleet?from=${Math.round(at.from)}&to=${Math.round(at.to)}`)), at, period }
-  }, [period])
+  const fleet = useAsync(async () => ({ ...(await askFleet(stretch(period))), past: isPast(period), over: overText(period), period }), [period])
   // While a server is open, its own charts are what one looks at.
   useInterval(() => fleet.poll(), period === 'hour' ? 20_000 : 60_000, !id && !isPast(period))
-  const over = overText(fleet.data?.period ?? period)
+  const over = fleet.data?.over ?? overText(period)
   // A year in the head of a column would run over the next one.
   const overShort = over.length > 13 ? 'за эти дни' : over
   const [sort, setSort] = useState<Sort>(() => load(SORT_KEY, SORTS, 'own'))
   const [text, setText] = useState('')
   const [adding, setAdding] = useState(params.get('add') === '1')
+  const [agents, setAgents] = useState(params.get('agents') === '1')
+  const old = oldAgents(data)
   const [listRef, motion] = useListMotionSwitch<HTMLDivElement>()
   // Opened from the list: closing goes back to it, and "back" does not open the server again.
   const pushed = useRef(false)
@@ -169,6 +169,26 @@ export function Nodes() {
     if (params.get('add')) setParams({}, { replace: true })
   }
 
+  const endAgents = () => {
+    setAgents(false)
+    if (params.get('agents')) setParams({}, { replace: true })
+  }
+
+  const bar = (
+    <div className="period">
+      <Segmented
+        label="Период"
+        value={typeof period === 'string' ? period : ''}
+        onChange={(r) => {
+          setPeriod(r as Preset)
+          save(RANGE_KEY, r)
+        }}
+        options={PRESETS}
+      />
+      <CalendarButton value={typeof period === 'string' ? null : period} since={fleet.data?.since ? new Date(fleet.data.since).getTime() : undefined} onPick={setPeriod} />
+    </div>
+  )
+
   return (
     <div className="nodes-page">
       <div className="page-head">
@@ -177,20 +197,7 @@ export function Nodes() {
           <p>{nodes.length ? <StateLine nodes={nodes} /> : 'Серверы с агентом MRSmith'}</p>
         </div>
         <div className="row-flex">
-          {nodes.length > 0 && (
-            <div className="period">
-              <Segmented
-                label="Период"
-                value={typeof period === 'string' ? period : ''}
-                onChange={(r) => {
-                  setPeriod(r as Preset)
-                  save(RANGE_KEY, r)
-                }}
-                options={PRESETS}
-              />
-              <CalendarButton value={typeof period === 'string' ? null : period} since={fleet.data?.since ? new Date(fleet.data.since).getTime() : undefined} onPick={setPeriod} />
-            </div>
-          )}
+          {nodes.length > 0 && bar}
           <Button variant="primary" icon={<IconPlus size={17} />} onClick={() => setAdding(true)}>
             Добавить ноду
           </Button>
@@ -223,13 +230,18 @@ export function Nodes() {
         </section>
       ) : (
         <>
-          <FleetCharts nodes={nodes} fleet={fleet.data} waiting={fleet.loading && fleet.data?.period !== period} onPick={setPeriod} />
+          <FleetCharts nodes={nodes} fleet={fleet.data} waiting={fleet.loading && fleet.data?.period !== period} period={period} bar={bar} onPick={setPeriod} />
           {fleet.error && <Notice tone="error">{fleet.error.message}</Notice>}
           <div className="nodes-bar">
             <h2>Серверы</h2>
             {sort !== 'own' && nodes.length > 1 && (
               <Button size="sm" variant="ghost" icon={<IconGripVertical size={16} />} title="Ноды в вашем порядке, их можно перетаскивать" onClick={() => pickSort('own')}>
                 Свой порядок
+              </Button>
+            )}
+            {old > 0 && (
+              <Button size="sm" icon={<IconDownload size={15} />} onClick={() => setAgents(true)}>
+                Обновить агентов: {old}
               </Button>
             )}
             {nodes.length > 5 && <SearchBox value={text} onChange={setText} placeholder="Название, IP или домен" />}
@@ -269,6 +281,7 @@ export function Nodes() {
         </>
       )}
       {!!data?.kept.length && <KeptNodes list={data.kept} />}
+      <AgentsUpdate open={agents} onClose={endAgents} />
       <AddNode open={adding} onClose={endAdding} known={nodes} kept={data?.kept} onJoined={() => void nodeList.reload()} />
       <NodeDrawer id={id} node={cur} ready={!!data} order={order} issues={id ? byNode.get(id) : undefined} onClose={close} onGo={go} />
     </div>
@@ -353,87 +366,6 @@ function StateLine({ nodes }: { nodes: NodeView[] }) {
   )
 }
 
-const pct = (v: number) => `${v < 10 && v > 0 ? v.toFixed(1) : Math.round(v)}%`
-
-type FleetView = FleetHistory & { at: Days; period: Period }
-
-/** What all servers do together: four charts of one period. */
-function FleetCharts({ nodes, fleet, waiting, onPick }: { nodes: NodeView[]; fleet?: FleetView; waiting: boolean; onPick: (d: Days) => void }) {
-  const live = nodes.filter((n) => n.online && n.latest)
-  const sum = (f: (m: NonNullable<NodeView['latest']>) => number) => live.reduce((v, n) => v + f(n.latest!), 0)
-  const rx = sum((m) => m.rxBps)
-  const tx = sum((m) => m.txBps)
-  const cpu = live.length ? sum((m) => m.cpu) / live.length : 0
-  const busy = live.reduce<NodeView | undefined>((a, n) => (!a || n.latest!.cpu > a.latest!.cpu ? n : a), undefined)
-  const dropped = sum((m) => Object.values(m.guard || {}).reduce((x, y) => x + y, 0))
-  const pts = fleet?.points || []
-  const times = useMemo(() => pts.map((p) => new Date(p.at).getTime()), [pts])
-  const at = fleet?.at || stretch('day')
-  const past = !!fleet && isPast(fleet.period)
-  // Up to this moment: the figures are of now, like those of the table.
-  const fresh = !past && live.length > 0
-  const common = { times, ...at, step: fleet?.step || 60, height: 126, peaks: false }
-  // The point at hand has no samples of some servers yet: its sum would seem to fall.
-  const pick = (f: (p: FleetHistory['points'][number]) => number) => pts.map((p) => (p.nodes && !p.open ? f(p) : null))
-  const mean = (f: (p: FleetHistory['points'][number]) => number) => {
-    const on = pts.filter((p) => p.nodes)
-    return on.length ? on.reduce((v, p) => v + f(p), 0) / on.length : 0
-  }
-  const none = !!fleet && !pts.some((p) => p.nodes)
-  const all = Object.values(fleet?.nodes || {})
-  const inSum = all.reduce((v, n) => v + n.rx, 0)
-  const outSum = all.reduce((v, n) => v + n.tx, 0)
-  const parts = useMemo(() => (fleet ? toParts(fleet.points, fleet.step, fleet.at, (p) => [p.rxSum, p.txSum]) : []), [fleet])
-  return (
-    <ChartGroup>
-      <div className={fleet && !waiting ? 'fleet' : 'fleet is-waiting'}>
-        <SpentChart
-          title={`Потрачено трафика ${fleet ? overText(fleet.period) : ''}`}
-          value={fleet && !none ? <Roll text={fmtBytes(inSum + outSum)} /> : '—'}
-          sub={none ? 'за это время данных нет' : `входящий ${fmtBytes(inSum)}, исходящий ${fmtBytes(outSum)}`}
-          names={['Входящий', 'Исходящий']}
-          parts={parts}
-          height={126}
-          onPick={parts.length > 1 && parts[0].to - parts[0].from > 20 * 3600e3 ? (p) => onPick({ from: midnight(p.from), to: midnight(p.to - 1, 1) }) : undefined}
-        />
-        <LineChart
-          title="Скорость"
-          now={fresh ? [rx, tx] : undefined}
-          sub="по всем нодам вместе"
-          series={[
-            { name: 'Входящий', values: pick((p) => p.rx) },
-            { name: 'Исходящий', values: pick((p) => p.tx) },
-          ]}
-          format={fmtBits}
-          axisFormat={bitsAxis}
-          {...common}
-        />
-        <LineChart
-          title="CPU"
-          now={fresh && busy ? [cpu, busy.latest!.cpu] : undefined}
-          sub={busy && !past ? `больше всех занят ${busy.name}: ${pct(busy.latest!.cpu)}` : past ? 'в среднем за эти дни' : '\u00a0'}
-          series={[
-            { name: 'В среднем', values: pick((p) => p.cpu) },
-            { name: 'Самая занятая', values: pick((p) => p.cpuMax) },
-          ]}
-          format={pct}
-          max={100}
-          {...common}
-        />
-        <LineChart
-          title="Отбито защитой"
-          value={past && none ? '—' : <Roll text={`${fmtCompact(past ? mean((p) => p.dropped) : dropped)} пак/с`} />}
-          sub={past ? 'в среднем за эти дни' : 'флуд, сканеры и блок-листы'}
-          series={[{ name: 'Отбито', values: pick((p) => p.dropped) }]}
-          format={(v) => `${fmtCompact(v)} пак/с`}
-          axisFormat={fmtCompact}
-          colors={['var(--series-3)']}
-          {...common}
-        />
-      </div>
-    </ChartGroup>
-  )
-}
 
 function NodeRow({ n, on, issues = [], sum, over, onOpen }: { n: NodeView; on: boolean; issues?: AttentionItem[]; sum?: FleetNode; over: string; onOpen: () => void }) {
   const m = n.online ? n.latest : undefined
@@ -457,7 +389,7 @@ function NodeRow({ n, on, issues = [], sum, over, onOpen }: { n: NodeView; on: b
         <span className={level === 'bad' ? 'text-bad' : level === 'warn' ? 'text-warn' : undefined}>{state}</span>
         {list.length > 1 && <small className="truncate line">и ещё {list.length - 1}</small>}
       </span>
-      <Gauge label="CPU" value={m?.cpu} sub={m && `load ${m.load[0].toFixed(2)}, ${n.info.cpus} vCPU`} hour={n.spark?.cpu} />
+      <Gauge label="CPU" value={m?.cpu} sub={m && `load ${fixed(m.load[0], 2)}, ${n.info.cpus} vCPU`} hour={n.spark?.cpu} />
       <Gauge label="Память" value={share(m?.memUsed, m?.memTotal)} sub={m && ofTotal(m.memUsed, m.memTotal)} warn={80} hour={n.spark?.mem} />
       <Gauge label="Диск" value={share(m?.diskUsed, m?.diskTotal)} sub={m && ofTotal(m.diskUsed, m.diskTotal)} warn={80} />
       <span className="srv-net" role="cell">
@@ -507,7 +439,7 @@ function Gauge({ label, value, sub, warn = 70, hour }: { label: string; value?: 
       </span>
     )
   const level = levelOf(value, warn)
-  const text = `${value < 10 ? value.toFixed(1) : Math.round(value)}%`
+  const text = pct(value)
   return (
     <span className={`gauge gauge-${level}`} role="cell" title={`${label}: ${text}${LEVEL_WORD[level]}`}>
       <span className="srv-label">{label}</span>

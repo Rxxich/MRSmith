@@ -141,7 +141,7 @@ export function CertDetail() {
                     {dateTime(c.issued.notBefore)} — {dateTime(c.issued.notAfter)}
                   </dd>
                   <dt>Продление</dt>
-                  <dd>{c.renewAt ? `${dateTime(c.renewAt)} (${relTime(c.renewAt)})` : '—'}</dd>
+                  <dd>{c.renewAt ? `${dateTime(c.renewAt)} (${relTime(c.renewAt, 400)})` : '—'}</dd>
                   <dt>Отпечаток SHA-256</dt>
                   <dd className="mono cert-fp">{c.issued.fingerprint.slice(0, 32)}…</dd>
                 </>

@@ -2,6 +2,7 @@ package telemetry
 
 import (
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -43,6 +44,13 @@ func TestXrayQuery(t *testing.T) {
 	if all.Conns != 11 || all.Users != 3 || all.Rejected != 9 || len(all.Timeline) != 2 || all.Clients[0].User != "101" || all.Clients[0].Conns != 7 || all.Clients[0].IPs != 2 {
 		t.Fatalf("all: %+v", all)
 	}
+
+	// a client on two nodes counts once, at the one it uses more
+	s.AddXray("nodeB", []nodeproto.XrayWindow{{From: now.Add(-10 * time.Minute), Conns: []nodeproto.XrayConn{{User: "101", IP: "1.1.1.1", N: 6}, {User: "102", IP: "2.2.2.2", N: 4}}}})
+	if h, err := s.Homes(now.Add(-time.Hour), *now); err != nil || !slices.Equal(h, []Count{{"nodeB", 2}, {"nodeA", 1}}) {
+		t.Fatalf("homes: %+v %v", h, err)
+	}
+	s.AddXray("nodeB", []nodeproto.XrayWindow{{From: now.Add(-10 * time.Minute)}})
 
 	// who went to x.com: the name and its subdomains, on both nodes
 	x, _ := s.QueryXray(XrayQuery{From: now.Add(-time.Hour), To: *now, Host: "x.com"})

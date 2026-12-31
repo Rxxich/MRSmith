@@ -57,6 +57,10 @@ func TestFleet(t *testing.T) {
 	if n := f.Nodes[a]; n.Rx != (100+300+500+9000)*10 || n.CPU != 56.3 || n.CPUMax != 99 {
 		t.Errorf("first node: %+v", n)
 	}
+	// Its three points: 200, 500 and 9000 in, twice as much out.
+	if n := f.Nodes[a]; n.Rate != 9700 || n.RateMax != 27000 || n.Conns != 10 || n.ConnsMax != 10 || n.Dropped != 1.5 || n.DroppedMax != 1.5 {
+		t.Errorf("first node, averages: %+v", n)
+	}
 	one, err := svc.Fleet(now.Add(-time.Hour), now, b)
 	if err != nil || len(one.Nodes) != 1 || one.Nodes[b].Rx != 10000 {
 		t.Errorf("one node: %+v %v", one, err)

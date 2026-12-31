@@ -17,15 +17,14 @@ const LIST_NAMES: Record<string, string> = {
   gov: 'Госсети РФ',
   skipa: 'СКИПА',
   cyberok: 'СКИПА',
-  antiscan: 'Сканеры',
+  antiscan: 'Сканеры РФ',
+  openfilter: 'Сканеры мира',
   spamhaus: 'Spamhaus DROP',
-  firehol: 'FireHOL Level 1',
+  firehol: 'FireHOL',
+  ipsum: 'IPsum',
   c24: 'AS blacklist (C24)',
   local: 'Свой список',
 }
-
-/** The lists remnanode-tools treats as the important group. */
-export const KEY_LISTS = new Set(['gov', 'skipa'])
 
 export function listName(id: string) {
   return LIST_NAMES[id] || id

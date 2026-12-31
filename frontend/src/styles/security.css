@@ -741,6 +741,11 @@
   opacity: 0.6;
 }
 
+/* What the head of a column says on a wide screen. */
+.tr-word {
+  display: none;
+}
+
 /* A ban that holds an address of a client. */
 .xray-tr.is-client:not(.cs-ended) {
   background: color-mix(in srgb, var(--warn) 8%, transparent);
@@ -974,8 +979,60 @@
   .xray-table .al-tr:has(> :nth-child(5)) {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   }
-  .al-tr > :nth-child(n + 3) {
+  /* One under another: who and when, for what, where and until when. */
+  .xray-th:is(.al-tr, .cs-tr) {
     display: none;
+  }
+  .xray-table .xray-tr:is(.al-tr, .cs-tr):not(.xray-th) {
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: baseline;
+    gap: 4px 14px;
+    padding: 12px 16px;
+  }
+  .al-tr:not(.xray-th) > :nth-child(1) {
+    grid-area: 1 / 2;
+    text-align: right;
+  }
+  .al-tr:not(.xray-th) > :nth-child(2) {
+    grid-area: 1 / 1;
+  }
+  .xray-tr.al-tr > :is(:nth-child(3), :nth-child(5), :nth-child(6)) {
+    display: block;
+  }
+  .xray-tr.al-tr > .al-what {
+    display: flex;
+  }
+  .al-tr > :nth-child(6),
+  .cs-tr > :nth-child(3) {
+    text-align: right;
+  }
+  .al-tr > :is(:nth-child(3), :nth-child(4)) {
+    grid-column: 1 / -1;
+  }
+  .xray-tr.cs-tr > :is(:nth-child(3), :nth-child(5)) {
+    display: block;
+  }
+  .cs-tr:not(.xray-th) > :nth-child(1):not(:has(~ .unban-cell > *)),
+  .cs-tr > :nth-child(5) {
+    grid-column: 1 / -1;
+  }
+  /* A hit has no button, and of its two dates the first says more. */
+  .xray-tr.cs-tr:not(.has-act) > :nth-child(4) {
+    display: block;
+    grid-column: 1 / -1;
+  }
+  .xray-tr.cs-tr:not(.has-act) > :nth-child(5) {
+    display: none;
+  }
+  .xray-tr.cs-tr > .unban-cell {
+    grid-area: 1 / 2;
+    align-self: start;
+  }
+  .xray-tr.cs-tr > .unban-cell:empty {
+    display: none;
+  }
+  .tr-word {
+    display: inline;
   }
   .xray-tr.gc-tr > :nth-child(3) {
     display: block;
@@ -1023,8 +1080,6 @@
   }
 
   .xray-tr.has-act > .unban-cell {
-    grid-column: 1/-1;
-    justify-content: flex-start;
     display: flex;
   }
 }

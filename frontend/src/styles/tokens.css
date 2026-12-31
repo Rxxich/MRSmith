@@ -83,6 +83,9 @@
   --quick: 330ms var(--quick-ease);
   --soft: 530ms var(--soft-ease);
   --lively: 600ms var(--lively-ease);
+  /* A window from the side. No spring: over so long a way its last pixels are
+     seen one by one. */
+  --slide: 440ms cubic-bezier(0.3, 0.6, 0.2, 1);
 
   --menu: 232px;
 

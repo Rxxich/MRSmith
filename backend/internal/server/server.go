@@ -277,6 +277,7 @@ func (s *Server) routes() {
 	a.HandleFunc("GET /api/overview", s.authed(s.handleOverview))
 	a.HandleFunc("GET /api/events", s.authed(s.handleEvents))
 	a.HandleFunc("GET /api/attention", s.authed(s.handleAttention))
+	a.HandleFunc("GET /api/shares", s.authed(s.handleShares))
 	a.HandleFunc("PUT /api/attention/later", s.authed(s.handleAttentionLater))
 
 	a.HandleFunc("GET /api/rulesets", s.authed(s.handleRulesets))
@@ -333,6 +334,8 @@ func (s *Server) routes() {
 	a.HandleFunc("PATCH /api/nodes/{id}", s.authed(s.handleRenameNode))
 	a.HandleFunc("DELETE /api/nodes/{id}", s.authed(s.handleDeleteNode))
 	a.HandleFunc("GET /api/nodes/fleet", s.authed(s.handleFleet))
+	a.HandleFunc("GET /api/nodes/agents", s.authed(s.handleAgents))
+	a.HandleFunc("POST /api/nodes/agents", s.authed(s.handleUpdateAgents))
 	a.HandleFunc("GET /api/nodes/{id}/metrics", s.authed(s.handleNodeMetrics))
 	a.HandleFunc("GET /api/nodes/{id}/live", s.authed(s.handleNodeLive))
 	a.HandleFunc("GET /api/nodes/{id}/attacks", s.authed(s.handleNodeAttacks))

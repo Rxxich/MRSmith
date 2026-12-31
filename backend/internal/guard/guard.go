@@ -19,6 +19,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -31,8 +32,8 @@ import (
 
 // Groups of block lists.
 const (
-	GroupKey        = "key"        // government networks, SKIPA: the important ones
-	GroupReputation = "reputation" // Spamhaus, FireHOL, scanners
+	GroupRussia     = "russia"     // government networks and scanners of Russia
+	GroupReputation = "reputation" // scanners and attackers from everywhere
 	GroupOwn        = "own"        // added by the owner
 )
 
@@ -44,6 +45,12 @@ type List struct {
 	URLs    []string `json:"urls"`
 	Enabled bool     `json:"enabled"`
 	Builtin bool     `json:"builtin,omitempty"`
+	// Level is the chosen one of Levels, which go from the most careful to the
+	// strictest. Got is the level the stored addresses are of: they stay until
+	// those of another level are here.
+	Level  int   `json:"level,omitempty"`
+	Levels []int `json:"levels,omitempty"`
+	Got    int   `json:"got,omitempty"`
 	// What the last download gave.
 	Updated time.Time `json:"updated,omitzero"`
 	V4      int       `json:"v4"`
@@ -55,20 +62,42 @@ type List struct {
 	Proxied bool `json:"proxied,omitempty"`
 }
 
-// presets are the lists of remnanode-tools, with its defaults.
+// presets are the lists of remnanode-tools with its defaults, and two more
+// that are off: big ones may hold addresses of clients or bridges.
 var presets = []List{
-	{ID: "gov", Name: "Госсети РФ (shadow-netlab)", Group: GroupKey, Enabled: true,
+	{ID: "gov", Name: "Госсети РФ (shadow-netlab)", Group: GroupRussia, Enabled: true,
 		URLs: []string{"https://raw.githubusercontent.com/shadow-netlab/traffic-guard-lists/refs/heads/main/public/government_networks.list"}},
-	{ID: "skipa", Name: "СКИПА (shadow-netlab)", Group: GroupKey, Enabled: true,
+	{ID: "skipa", Name: "СКИПА (shadow-netlab)", Group: GroupRussia, Enabled: true,
 		URLs: []string{"https://raw.githubusercontent.com/shadow-netlab/traffic-guard-lists/refs/heads/main/public/skipa.list"}},
-	{ID: "antiscan", Name: "Сканеры (shadow-netlab)", Group: GroupReputation, Enabled: true,
+	{ID: "antiscan", Name: "Сканеры РФ (shadow-netlab)", Group: GroupRussia, Enabled: true,
 		URLs: []string{"https://raw.githubusercontent.com/shadow-netlab/traffic-guard-lists/refs/heads/main/public/antiscanner.list"}},
+	{ID: "c24", Name: "AS blacklist (C24Be)", Group: GroupRussia, Enabled: true,
+		URLs: []string{"https://raw.githubusercontent.com/C24Be/AS_Network_List/main/blacklists/blacklist.txt"}},
+	{ID: "openfilter", Name: "Сканеры мира (OpenFilters)", Group: GroupReputation, Enabled: false,
+		URLs: []string{openFilters}},
 	{ID: "spamhaus", Name: "Spamhaus DROP", Group: GroupReputation, Enabled: true,
 		URLs: []string{"https://www.spamhaus.org/drop/drop_v4.json", "https://www.spamhaus.org/drop/drop_v6.json"}},
-	{ID: "c24", Name: "AS blacklist (C24Be)", Group: GroupReputation, Enabled: true,
-		URLs: []string{"https://raw.githubusercontent.com/C24Be/AS_Network_List/main/blacklists/blacklist.txt"}},
-	{ID: "firehol", Name: "FireHOL Level 1", Group: GroupReputation, Enabled: false,
-		URLs: []string{"https://iplists.firehol.org/files/firehol_level1.netset"}},
+	{ID: "firehol", Name: "FireHOL", Group: GroupReputation, Enabled: false, Level: 1, Levels: []int{1, 2, 3}},
+	{ID: "ipsum", Name: "IPsum", Group: GroupReputation, Enabled: false, Level: 5, Levels: []int{7, 6, 5, 4, 3}},
+}
+
+const (
+	openFilters = "https://raw.githubusercontent.com/OpenFilters/internet-scanners/main/scanners.nft"
+	ipsumLevels = "https://raw.githubusercontent.com/stamparm/ipsum/master/levels/"
+)
+
+// levelURLs are the links of a preset that comes in levels.
+var levelURLs = map[string]func(level int) []string{
+	// Each file is made of other sources: a level takes the ones before along.
+	"firehol": func(level int) []string {
+		var out []string
+		for i := 1; i <= level; i++ {
+			out = append(out, fmt.Sprintf("https://iplists.firehol.org/files/firehol_level%d.netset", i))
+		}
+		return out
+	},
+	// Addresses that stand in as many lists or more.
+	"ipsum": func(level int) []string { return []string{fmt.Sprintf("%s%d.txt", ipsumLevels, level)} },
 }
 
 // retired were presets once; "cyberok" had the same addresses as "skipa".
@@ -130,7 +159,83 @@ func New(db *store.DB, f *fetch.Client, dir string, log *slog.Logger) (*Service,
 	for _, id := range retired {
 		_ = os.Remove(s.file(id))
 	}
-	return s, nil
+	return s, s.adopt()
+}
+
+// adopt settles own lists with presets that came later: an own list of the
+// same links becomes the preset, on or off as it was, and one that only has
+// the preset's code gets another. A preset already saved is left alone.
+func (s *Service) adopt() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	saved, err := s.saved()
+	if err != nil {
+		return err
+	}
+	has := func(id string, own bool) bool {
+		return slices.ContainsFunc(saved, func(l List) bool { return l.ID == id && (l.Group == GroupOwn) == own })
+	}
+	changed := false
+	move := func(l *List, id string) {
+		if l.ID != id {
+			_ = os.Rename(s.file(l.ID), s.file(id))
+		}
+		s.log.Info("block list has another code", "was", l.ID, "is", id)
+		l.ID, changed = id, true
+	}
+	for i := range saved {
+		l := &saved[i]
+		if l.Group != GroupOwn || !slices.ContainsFunc(presets, func(p List) bool { return p.ID == l.ID }) {
+			continue
+		}
+		if id, _ := presetOf(l.URLs); id == l.ID && !has(id, false) {
+			continue // taken over below
+		}
+		for n := 2; ; n++ {
+			tail := strconv.Itoa(n)
+			id := l.ID[:min(len(l.ID), 10-len(tail))] + tail
+			if !has(id, true) && !has(id, false) {
+				move(l, id)
+				break
+			}
+		}
+	}
+	// The one that has the code already goes first: it holds the file of that name.
+	for _, sameID := range []bool{true, false} {
+		for i := range saved {
+			l := &saved[i]
+			if l.Group != GroupOwn {
+				continue
+			}
+			if id, level := presetOf(l.URLs); id != "" && !has(id, false) && (l.ID == id || !sameID) {
+				move(l, id)
+				l.Builtin, l.Group, l.Level, l.Got = true, GroupReputation, level, level
+			}
+		}
+	}
+	if !changed {
+		return nil
+	}
+	return s.saveLists(saved)
+}
+
+// presetOf tells which of the later presets has these links, and at what level.
+func presetOf(urls []string) (id string, level int) {
+	if len(urls) != 1 {
+		return "", 0
+	}
+	u := strings.Replace(urls[0], "/refs/heads/", "/", 1)
+	if u == openFilters {
+		return "openfilter", 0
+	}
+	for _, p := range presets {
+		for _, n := range p.Levels {
+			if p.ID == "ipsum" && levelURLs[p.ID](n)[0] == u {
+				return p.ID, n
+			}
+		}
+	}
+	return "", 0
 }
 
 func (s *Service) Settings() Settings {
@@ -288,8 +393,8 @@ func cleanSettings(in Settings) (Settings, error) {
 
 // Lists returns the block lists, presets first.
 func (s *Service) Lists() ([]List, error) {
-	var saved []List
-	if err := s.db.Get(store.Meta, listsKey, &saved); err != nil && !errors.Is(err, store.ErrNotFound) {
+	saved, err := s.saved()
+	if err != nil {
 		return nil, err
 	}
 	out := []List{}
@@ -297,29 +402,49 @@ func (s *Service) Lists() ([]List, error) {
 		l := p
 		l.Builtin = true
 		for _, sv := range saved {
-			if sv.ID == p.ID {
-				l.Enabled, l.Updated, l.V4, l.V6, l.Version, l.Status, l.Error, l.Proxied = sv.Enabled, sv.Updated, sv.V4, sv.V6, sv.Version, sv.Status, sv.Error, sv.Proxied
+			if sv.ID != p.ID || sv.Group == GroupOwn {
+				continue
 			}
+			l.Enabled, l.Updated, l.V4, l.V6, l.Version, l.Status, l.Error, l.Proxied = sv.Enabled, sv.Updated, sv.V4, sv.V6, sv.Version, sv.Status, sv.Error, sv.Proxied
+			if slices.Contains(p.Levels, sv.Level) {
+				l.Level = sv.Level
+			}
+			// Saved before there were levels: what it has is of the first choice.
+			if l.Got = sv.Got; l.Got == 0 && l.Version != "" {
+				l.Got = p.Level
+			}
+		}
+		if links := levelURLs[p.ID]; links != nil {
+			l.URLs = links(l.Level)
 		}
 		out = append(out, l)
 	}
 	for _, sv := range saved {
-		if sv.Builtin || slices.ContainsFunc(presets, func(p List) bool { return p.ID == sv.ID }) {
-			continue
+		if sv.Group == GroupOwn {
+			out = append(out, sv)
 		}
-		out = append(out, sv)
+	}
+	return out, nil
+}
+
+func (s *Service) saved() ([]List, error) {
+	var out []List
+	if err := s.db.Get(store.Meta, listsKey, &out); err != nil && !errors.Is(err, store.ErrNotFound) {
+		return nil, err
 	}
 	return out, nil
 }
 
 func (s *Service) saveLists(list []List) error { return s.db.Put(store.Meta, listsKey, list) }
 
-// ListInput is a list as the owner wants it; presets only switch on and off.
+// ListInput is a list as the owner wants it; presets only switch on and off
+// and change their level, 0 leaves that as it is.
 type ListInput struct {
 	ID      string   `json:"id"`
 	Name    string   `json:"name"`
 	URLs    []string `json:"urls"`
 	Enabled bool     `json:"enabled"`
+	Level   int      `json:"level"`
 }
 
 func cleanURLs(in []string) ([]string, error) {
@@ -361,7 +486,15 @@ func applyLists(all []List, in []ListInput) ([]List, error) {
 		}
 		seen[id] = true
 		if i := slices.IndexFunc(out, func(l List) bool { return l.Builtin && l.ID == id }); i >= 0 {
-			out[i].Enabled = x.Enabled
+			l := &out[i]
+			l.Enabled = x.Enabled
+			if x.Level != 0 && x.Level != l.Level {
+				if !slices.Contains(l.Levels, x.Level) {
+					return nil, apperr.Bad("у списка «%s» нет уровня %d", l.Name, x.Level)
+				}
+				l.Level, l.URLs = x.Level, levelURLs[id](x.Level)
+				l.Status, l.Error = "", "" // to be downloaded at once
+			}
 			continue
 		}
 		name := strings.TrimSpace(x.Name)
@@ -516,6 +649,9 @@ func (s *Service) UpdateDue(ctx context.Context, force bool) {
 		s.mu.Unlock()
 	}()
 	every := time.Duration(s.Settings().EveryHours) * time.Hour
+	if err := s.adopt(); err != nil { // a backup of an older panel may have been put back
+		s.log.Warn("block lists", "err", err)
+	}
 	lists, err := s.Lists()
 	if err != nil {
 		return
@@ -541,13 +677,14 @@ func (s *Service) UpdateDue(ctx context.Context, force bool) {
 					cur.Status, cur.Error = "fail", err.Error()
 				case len(v4)+len(v6) == 0:
 					cur.Status, cur.Error = "fail", "в ответе нет ни одного адреса — оставлен прежний"
-				case cur.V4+cur.V6 >= 50 && (len(v4)+len(v6))*10 < cur.V4+cur.V6:
+				case cur.Got == cur.Level && cur.V4+cur.V6 >= 50 && (len(v4)+len(v6))*10 < cur.V4+cur.V6:
 					cur.Status, cur.Error = "fail", fmt.Sprintf("список сократился с %d до %d — оставлен прежний", cur.V4+cur.V6, len(v4)+len(v6))
 				default:
 					if ver, serr := s.saveBody(l.ID, v4, v6); serr != nil {
 						cur.Status, cur.Error = "fail", serr.Error()
 					} else {
 						cur.Status, cur.Error, cur.V4, cur.V6, cur.Version, cur.Proxied = "ok", "", len(v4), len(v6), ver, proxied
+						cur.Got = cur.Level
 					}
 				}
 				if cur.Status == "fail" {

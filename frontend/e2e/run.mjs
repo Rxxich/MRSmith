@@ -23,6 +23,9 @@ if (!bin) {
   execFileSync('go', ['build', '-o', bin, './cmd/mrsmith'], { cwd: path.join(here, '../../backend'), stdio: 'inherit' })
 }
 fs.mkdirSync(path.join(tmp, 'backup')) // the panel makes none itself: it may be a folder of the host
+// Nobody runs it here: the panel only has to have one to give.
+fs.mkdirSync(path.join(tmp, 'agent'))
+fs.writeFileSync(path.join(tmp, 'agent', 'mrsmith-agent-linux-amd64'), 'an agent')
 const port = await new Promise((r) => {
   const s = net.createServer().listen(0, '127.0.0.1', () => {
     const { port: free } = s.address()
@@ -39,6 +42,7 @@ const panel = spawn(bin, [], {
     MRSMITH_LISTEN: `127.0.0.1:${port}`,
     MRSMITH_DATA_DIR: path.join(tmp, 'data'),
     MRSMITH_BACKUP_DIR: path.join(tmp, 'backup'),
+    MRSMITH_AGENT_DIR: path.join(tmp, 'agent'),
     MRSMITH_PUBLIC_URL: base,
     MRSMITH_COOKIE_SECURE: 'false',
     // The steps must not depend on what is outside: nobody listens there.
@@ -215,10 +219,10 @@ async function run() {
   await step('The server slides out, its tabs open, Esc closes it', async () => {
     await page.click('row', 'test-1')
     await page.until('the panel', `document.querySelector('.drawer')?.getBoundingClientRect().right <= innerWidth + 1`)
-    await page.until('charts', `document.querySelectorAll('.drawer .chart').length >= 4`)
+    await page.until('charts', `document.querySelectorAll('.drawer .chart-box').length >= 4`)
     for (const t of ['Docker', 'Защита', 'Сервер', 'Обновления', 'Проверка', 'Сертификаты', 'Мониторинг']) {
       await page.click('.drawer [role=tab]', t)
-      await page.until(`tab «${t}»`, `[...document.querySelectorAll('.drawer [role=tab][aria-selected=true]')].some((x) => x.innerText.includes('${t}')) && !document.querySelector('.drawer .loading')`)
+      await page.until(`tab «${t}»`, `[...document.querySelectorAll('.drawer [role=tab][aria-selected=true]')].some((x) => x.innerText.includes('${t}')) && !document.querySelector('.drawer :is(.loading, .chart-ahead)')`)
     }
     // The window of a chart stays while its period changes.
     await page.click('.drawer .chart button', 'CPU')
@@ -235,7 +239,52 @@ async function run() {
     await page.until('the panel to close', `!document.querySelector('.drawer') && location.pathname === '/infra/nodes'`)
   }, usual)
 
+  await step('A server closed from «Docker» leaves with it: «Мониторинг» does not come up', async () => {
+    await page.click('row', 'test-1')
+    await page.click('.drawer [role=tab]', 'Docker')
+    await page.until('the tab', `location.search === '?tab=docker' && !document.querySelector('.drawer .loading')`)
+    // Every frame until it is gone: the tab that is open and whether there are charts.
+    await page.get(`(() => {
+      const w = (window.__leaves = { frames: 0, tabs: {} })
+      const look = () => {
+        const d = document.querySelector('.drawer')
+        if (!d) return (w.gone = true)
+        const t = d.querySelector('[role=tab][aria-selected=true]')?.textContent.trim() + (d.querySelector('.chart') ? ' with charts' : '')
+        w.tabs[t] = (w.tabs[t] || 0) + 1
+        if (location.pathname === '/infra/nodes') w.frames++
+        requestAnimationFrame(look)
+      }
+      look()
+    })()`)
+    await page.click('.drawer button', 'Закрыть')
+    await page.until('the panel to close', `window.__leaves.gone`)
+    const { frames, tabs } = await page.get('window.__leaves')
+    if (Object.keys(tabs).join() !== 'Docker') throw new Error(`While it left, it showed: ${JSON.stringify(tabs)}`)
+    if (frames < 3) throw new Error(`It left in ${frames} frames: nothing was checked`)
+  }, usual)
+
+  await step('The page under the window of a server stays in its place, with a scrollbar and without', async () => {
+    const right = `document.querySelector('.fleet').getBoundingClientRect().right`
+    try {
+      for (const h of [1300, 420]) {
+        await page.size(1366, h)
+        await page.go(`${base}/infra/nodes`)
+        await page.until('the charts', `document.querySelector('.fleet .chart')`)
+        const before = await page.get(right)
+        await page.click('row', 'test-1')
+        await page.until('the panel', `document.querySelector('.drawer')?.getBoundingClientRect().right <= innerWidth + 1`)
+        const under = await page.get(right)
+        await page.click('.drawer button', 'Закрыть')
+        await page.until('the panel to close', `!document.querySelector('.drawer')`)
+        if (Math.abs(under - before) > 0.5) throw new Error(`In a window ${h} px high the page moved by ${under - before} px`)
+      }
+    } finally {
+      await page.size(1366, 860)
+    }
+  }, usual)
+
   await step('A server gets another name', async () => {
+    await side('Ноды')
     await page.click('row', 'test-1')
     await page.click('.drawer button', 'Ещё')
     await page.click('item', 'Переименовать')
@@ -250,7 +299,7 @@ async function run() {
     node.disk = 0.97
     await node.sync()
     await side('Внимание')
-    await page.click('row', 'Испытание')
+    await page.click('row', 'Испытание', 20_000) // it is asked for every 15 s
     await page.text('97')
     await page.click('button', 'Отложить на день')
     await page.text('Отложено: 1')
@@ -295,6 +344,22 @@ async function run() {
     await page.until('the bar to go', `!document.querySelector('.save-bar.is-in')`)
     const kept = (await api('guard')).settings.whitelist
     if (kept.join() !== '198.51.100.7') throw new Error(`Kept: ${kept}`)
+  })
+
+  await step('The level of a block list waits for «Сохранить» and is kept', async () => {
+    const firehol = async () => (await api('guard')).lists.find((l) => l.id === 'firehol')
+    if ((await firehol()).level !== 1) throw new Error('Not level 1 at first')
+    await page.click('tab', 'Блок-листы')
+    await page.until('the slider', `document.querySelector('.pt-level input[aria-label^="FireHOL"]')`)
+    await page.get(`document.querySelector('.pt-level input[aria-label^="FireHOL"]').focus()`)
+    await page.key('End', 35)
+    await page.text('Уровень 3.')
+    await page.until('the bar', `document.querySelector('.save-bar.is-in')`)
+    if ((await firehol()).level !== 1) throw new Error('Sent before «Сохранить»')
+    await page.click('.save-bar.is-in button', 'Сохранить')
+    await page.until('the bar to go', `!document.querySelector('.save-bar.is-in')`)
+    const kept = await firehol()
+    if (kept.level !== 3 || kept.urls.length !== 3 || kept.enabled) throw new Error(`Kept: ${JSON.stringify(kept)}`)
   })
 
   await step('A backup is made with the servers in it, under a password', async () => {
@@ -464,6 +529,98 @@ async function run() {
     if (own.includes('202')) throw new Error(`Others are there too: ${own}`)
   })
 
+  await step('The summary tells how clients split by servers, a line of it opens the server', async () => {
+    await page.go(`${base}/?at=summary`)
+    const [sum, ...rows] = await page.until('the clients', `(() => {
+      const d = [...document.querySelectorAll('.donut:not(.is-ahead)')].find((x) => x.querySelector('h3').innerText.includes('Клиенты'))
+      return d && [d.querySelector('.donut-ring b').textContent, ...[...d.querySelectorAll('li')].map((x) => [...x.querySelectorAll('span.truncate, b, small')].map((y) => y.textContent).join(' '))]
+    })()`)
+    // How many there are may be as old as a minute: the panel remembers its answers.
+    if (!Number(sum) || rows.length !== 1 || rows[0] !== `Испытание ${sum} 100%`) throw new Error(`Not all clients at the only server: ${sum}: ${rows.join(', ')}`)
+    await page.click('.donut li a', 'Испытание')
+    await page.until('the server', `location.pathname === '/infra/nodes/${node.id}' && document.querySelector('.drawer')`)
+  }, usual)
+
+  await step('The rings of the summary are of the chosen period, also after a reload', async () => {
+    const at = (title) => page.until(title, `document.querySelector('.shares-head h2')?.innerText === '${title}' && document.querySelector('.donuts:not(.is-waiting) .donut:not(.is-ahead)')`)
+    await page.go(`${base}/?at=summary`)
+    await at('За 24 часа')
+    await page.click('.shares-head button', '7 дней')
+    await at('За 7 дней')
+    await page.go(`${base}/?at=summary`)
+    await at('За 7 дней')
+    await page.click('.shares-head button', '24 часа')
+    await at('За 24 часа')
+    // Beside the clients: how much went through each server. No block list has met anybody here.
+    const names = await page.get(`[...document.querySelectorAll('.donut h3')].map((x) => x.innerText.trim())`)
+    if (names.filter((n) => n !== 'Блок-листы').join() !== 'Клиенты,Трафик') throw new Error(`Rings: ${names}`)
+  })
+
+  await step('The parts of a ring slide to their new places when the period changes', async () => {
+    await page.go(`${base}/?at=summary`)
+    await page.until('the rings', `document.querySelector('.donuts .donut:not(.is-ahead) .donut-ring path')`)
+    // The server under test is young, every period knows the same of it: a week gets figures of its own.
+    const [seen, frames] = await page.get(`(async () => {
+      const real = window.fetch
+      window.fetch = async (...a) => {
+        const r = await real(...a)
+        if (!String(a[0].url || a[0]).includes('shares?range=week')) return r
+        const v = await r.json()
+        return Response.json({ ...v, clients: [...v.clients, { name: 'another', count: 40 }] })
+      }
+      const ring = () => [...document.querySelectorAll('.donut')].find((d) => d.querySelector('h3').innerText.includes('Клиенты'))
+      const seen = new Set()
+      let frames = 0
+      ;[...document.querySelectorAll('.shares-head button')].find((b) => b.innerText === '7 дней').click()
+      const end = performance.now() + 1500
+      await new Promise((done) => {
+        const look = () => {
+          frames++
+          seen.add([...ring().querySelectorAll('path')].map((x) => x.getAttribute('d')).join('|'))
+          if (performance.now() < end) requestAnimationFrame(look)
+          else done()
+        }
+        look()
+      })
+      window.fetch = real
+      return [seen.size, frames]
+    })()`)
+    if (seen < 8) throw new Error(`The ring had ${seen} shapes in ${frames} frames: it jumped`)
+    await page.click('.shares-head button', '24 часа')
+  })
+
+  await step(
+    'The first page opens also when the figures of the rings do not come',
+    async () => {
+      await page.cmd('Fetch.enable', { patterns: [{ urlPattern: '*/api/shares*' }] })
+      page.onPaused((requestId) => page.cmd('Fetch.fulfillRequest', { requestId, responseCode: 500, responseHeaders: [{ name: 'Content-Type', value: 'application/json' }], body: Buffer.from('{"error":"нет"}').toString('base64') }))
+      await page.go(`${base}/?at=summary`)
+      await page.until('the summary without the rings', `document.querySelector('main h1') && !document.querySelector('.donuts')`)
+      await wait(300)
+      await page.noText('Страница не открылась', 1000)
+      await page.cmd('Fetch.disable')
+      await page.go(`${base}/?at=summary`)
+      await page.until('the rings', `document.querySelector('.donuts .donut:not(.is-ahead)')`)
+    },
+    /500 \/api\/shares/,
+  )
+
+  await step('A chart over the servers opens large, shows one of them alone and another period', async () => {
+    await page.go(`${base}/infra/nodes`)
+    await page.click('.fleet .chart', 'Соединения')
+    const title = (t) => page.until(t, `document.querySelector('dialog[open] .fleet-sheet:not(.is-waiting) .chart h3')?.innerText === '${t}'`)
+    await title('Все ноды вместе')
+    await page.click('dialog[open] .by-node button', 'Испытание')
+    await title('Испытание')
+    await page.click('dialog[open] .by-node-head button', 'Все ноды')
+    await title('Все ноды вместе')
+    await page.click('dialog[open] .period button', '7 дней')
+    await page.until('the same period on the page', `document.querySelector('.page-head .period [aria-pressed="true"]')?.innerText === '7 дней'`)
+    await page.click('dialog[open] .period button', '24 часа')
+    await page.click('dialog[open] .modal-head button', 'Закрыть')
+    await page.until('the page again', `!document.querySelector('dialog[open]')`)
+  })
+
   await step('Torrents are counted and cut off on a server and told of, the report names nobody', async () => {
     await page.go(`${base}/infra/nodes`)
     const own = await addNode({ hostname: 'Раздающий', torrent: { mode: 'watch' }, xray: { accessLog: '/var/log/remnanode/access.log' } })
@@ -571,7 +728,8 @@ async function run() {
   })
 
   await step('«Россия» passes over a server ticked in its settings', async () => {
-    const from = Math.floor(Date.now() / 300_000) * 300_000 - 900_000
+    // Well before the visits of the journal above: sent for the same five minutes, these would take their place.
+    const from = Math.floor(Date.now() / 300_000) * 300_000 - 1_800_000
     await node.sync({ xray: [{ from: new Date(from).toISOString(), conns: [{ u: '101', ip: '198.51.100.9', n: 7 }], dests: [{ u: '101', ip: '198.51.100.9', h: 'shop.ozon.ru', p: 443, n: 7, s: 10 }] }] })
     const settings = async () => {
       await page.click('.ru-filter .btn-ghost')
@@ -649,7 +807,7 @@ async function run() {
     const asked = () => page.get(`performance.getEntriesByType('resource').filter((e) => e.name.includes('/metrics')).length`)
     const pieces = `[...document.querySelectorAll('.drawer .chart path[stroke-linecap]')].map((x) => x.getAttribute('d').split('M').length - 1)`
     const whole = async (when) => {
-      await page.until(`samples of a second ${when}`, `document.querySelectorAll('.drawer .chart').length >= 4`)
+      await page.until(`samples of a second ${when}`, `document.querySelectorAll('.drawer .chart-box').length >= 4`)
       await wait(2500)
       await own.report() // later than the first of them, as it happens
       await page.until(`lines without holes ${when}`, `(() => { const n = ${pieces}; return n.length >= 6 && n.every((x) => x === 1) })()`, 5000).catch(async (e) => {
@@ -659,7 +817,7 @@ async function run() {
     const show = (yes) => page.get(`(() => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => ${!yes} }); document.dispatchEvent(new Event('visibilitychange')) })()`)
     try {
       await page.go(`${base}/infra/nodes/${own.id}`)
-      await page.until('the hour', `document.querySelectorAll('.drawer .chart').length >= 4`)
+      await page.until('the hour', `document.querySelectorAll('.drawer .chart-box').length >= 4`)
       own.everySecond()
       own.pass(40)
       await page.click('.drawer .segmented button', '1 мин')
@@ -743,6 +901,50 @@ async function run() {
     await page.until('the row', `__see.find('row', 'Испытание')`)
   })
 
+  await step('Old agents are all updated with one button', async () => {
+    await page.go(`${base}/infra/nodes`)
+    const one = await addNode({ hostname: 'old-1', agent: '1.0.0' })
+    await page.go(`${base}/infra/nodes`)
+    const two = await addNode({ hostname: 'old-2', agent: '1.0.0' })
+    const row = (n, text) => page.until(`«${text}» at ${n.info.hostname}`, `[...document.querySelectorAll('dialog[open] .agents-row')].some((x) => x.innerText.includes('${n.info.hostname}') && x.innerText.includes('${text}'))`)
+    const says = async (n, status, more = {}) => {
+      const { job } = await n.sync()
+      n.job = job || n.job
+      if (n.job?.kind !== 'agent') throw new Error(`${n.info.hostname} got the job ${JSON.stringify(n.job)}`)
+      await n.sync({ job: { id: n.job.id, kind: 'agent', status, ...more } })
+    }
+    try {
+      await page.go(`${base}/infra/nodes`)
+      await page.click('.nodes-bar button', 'Обновить агентов: 2')
+      await page.click('dialog[open] .modal-foot button', 'Обновить: 2 ноды')
+      await row(one, 'Ждёт агента')
+      await row(two, 'Ждёт агента')
+      await says(one, 'running', { steps: [{ name: 'download', title: 'Скачивание агента', status: 'run' }] })
+      await says(two, 'failed', { error: 'места нет' })
+      await row(one, 'Скачивание агента')
+      await row(two, 'места нет')
+      await says(one, 'done')
+      await row(one, 'Перезапускается')
+      one.info.agent = (await api('auth/me')).version
+      await one.sync()
+      await row(one, 'Обновлён')
+      // The one that failed can be tried again.
+      await page.click('dialog[open] .modal-foot button', 'Обновить: 1 нода')
+      await row(two, 'Ждёт агента')
+      two.info.agent = one.info.agent
+      await says(two, 'done')
+      await row(two, 'Обновлён')
+      await page.until('nothing left to update', `!document.querySelector('dialog[open] .modal-foot .btn-primary')`)
+      await page.click('dialog[open] .modal-foot button', 'Закрыть')
+      await page.until('no button any more', `!document.querySelector('.nodes-bar').innerText.includes('Обновить агентов')`)
+    } finally {
+      for (const n of [one, two]) {
+        n.stop()
+        await send('DELETE', `nodes/${n.id}`)
+      }
+    }
+  })
+
   await step('«Обновления» shows new Docker images and updates the chosen containers', async () => {
     const at = new Date().toISOString()
     const items = [
@@ -806,7 +1008,7 @@ async function run() {
         const wrong = []
         for (const p of pages) {
           await page.go(base + p)
-          await page.until(`${p}: something on it`, `(document.querySelector('.drawer') || document.querySelector('main'))?.innerText.trim().length > 20 && !document.querySelector('main .loading, .drawer .loading')`)
+          await page.until(`${p}: something on it`, `(document.querySelector('.drawer') || document.querySelector('main'))?.innerText.trim().length > 20 && !document.querySelector(':is(main, .drawer) :is(.loading, .chart-ahead, .donut.is-ahead)')`)
           await wait(120)
           const bad = await page.get(`(() => {
             const text = document.body.innerText, out = []
@@ -823,6 +1025,17 @@ async function run() {
       },
     )
   }
+  await step('A ban on a phone says for what, where and until when', async () => {
+    await node.sync({ crowdsec: [{ id: 7, value: '203.0.113.50', scope: 'Ip', type: 'ban', origin: 'crowdsec', scenario: 'crowdsecurity/ssh-bf', until: new Date(Date.now() + 3 * 3600_000).toISOString() }] })
+    await page.go(`${base}/infra/security?tab=bans`)
+    const row = await page.until('the ban', `[...document.querySelectorAll('.cs-tr')].find((x) => x.innerText.includes('203.0.113.50'))?.innerText.replace(/\\s+/g, ' ')`)
+    for (const want of ['ssh-bf', 'Испытание', 'до ', 'Разбанить']) if (!row.includes(want)) throw new Error(`No «${want}» in it: ${row}`)
+  }, usual)
+  await step('Taps on a phone do not reload the page: it is not pulled down', async () => {
+    await page.go(`${base}/infra/nodes`)
+    const how = await page.get('getComputedStyle(document.documentElement).overscrollBehaviorY')
+    if (how !== 'contain') throw new Error(`The browser may pull the page down: ${how}`)
+  }, usual)
   await step('The list of servers on the map fits on a phone', async () => {
     await page.go(`${base}/infra/map`)
     await page.click('button', 'Ноды на карте')

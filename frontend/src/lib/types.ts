@@ -1116,10 +1116,15 @@ export interface GuardSettings {
 export interface BlockList {
   id: string
   name: string
-  group: 'key' | 'reputation' | 'own'
+  group: 'russia' | 'reputation' | 'own'
   urls: string[]
   enabled: boolean
   builtin?: boolean
+  /** The chosen one of `levels`, which go from the most careful to the strictest. */
+  level?: number
+  levels?: number[]
+  /** The level its addresses are of: they stay until the chosen one is downloaded. */
+  got?: number
   updated?: string
   v4: number
   v6: number
@@ -1298,6 +1303,26 @@ export interface NodeList {
   nodes: NodeView[]
   kept: KeptNode[]
   agent: { builds: string[]; version: string }
+}
+
+/** What may become of an agent when all are updated. */
+export type AgentState = 'ready' | 'failed' | 'queued' | 'running' | 'restart' | 'done' | 'busy' | 'waiting' | 'offline' | 'observe' | 'nobuild'
+
+export interface AgentRow {
+  node: string
+  name: string
+  /** The version on the node. */
+  agent: string
+  state: AgentState
+  step?: string
+  done: number
+  total: number
+  error?: string
+}
+
+export interface AgentRows {
+  version: string
+  nodes: AgentRow[]
 }
 
 export interface NodeCode {
@@ -1894,10 +1919,18 @@ export interface FleetHistory {
   since?: string
 }
 
-/** What one node did over the period: bytes and percents. */
+/** What one node did over the period: bytes of all of it, averages and the highest points. */
 export interface FleetNode {
   rx: number
   tx: number
   cpu: number
   cpuMax: number
+  /** Both ways, bytes a second. */
+  rate: number
+  rateMax: number
+  conns: number
+  connsMax: number
+  /** What the protection threw away, packets a second. */
+  dropped: number
+  droppedMax: number
 }

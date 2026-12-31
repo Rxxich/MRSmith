@@ -120,7 +120,7 @@ export function PackagesPanel({ node, jobs }: { node: NodeView; jobs: NodeJobs }
         !st.error &&
         st.lists && (
           <div className="panel-body pkg-ok">
-            <IconCircleCheck size={18} aria-hidden /> {st.failed || st.gone?.length ? 'По последним данным обновлений нет' : 'Всё обновлено'}
+            <IconCircleCheck size={18} aria-hidden /> {stale || st.failed || st.gone?.length ? 'По последним данным обновлений нет' : 'Всё обновлено'}
           </div>
         )
       ) : res.error ? (

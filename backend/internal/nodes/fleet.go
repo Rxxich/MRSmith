@@ -45,12 +45,40 @@ type FleetPoint struct {
 	Open bool `json:"open,omitempty"`
 }
 
-// FleetNode is one node over the period.
+// FleetNode is one node over the period: bytes of all of it, and averages
+// with the highest points behind them.
 type FleetNode struct {
-	Rx     float64 `json:"rx"` // bytes, the whole period
+	Rx     float64 `json:"rx"`
 	Tx     float64 `json:"tx"`
 	CPU    float64 `json:"cpu"`
 	CPUMax float64 `json:"cpuMax"`
+	// Rate is both ways, bytes a second.
+	Rate       float64 `json:"rate"`
+	RateMax    float64 `json:"rateMax"`
+	Conns      float64 `json:"conns"`
+	ConnsMax   float64 `json:"connsMax"`
+	Dropped    float64 `json:"dropped"`
+	DroppedMax float64 `json:"droppedMax"`
+}
+
+// add takes the averages of one point.
+func (n *FleetNode) add(b *brief) {
+	rate := b.rx + b.tx
+	n.CPU, n.CPUMax = n.CPU+b.cpu, max(n.CPUMax, b.cpu)
+	n.Rate, n.RateMax = n.Rate+rate, max(n.RateMax, rate)
+	n.Conns, n.ConnsMax = n.Conns+b.conns, max(n.ConnsMax, b.conns)
+	n.Dropped, n.DroppedMax = n.Dropped+b.dropped, max(n.DroppedMax, b.dropped)
+}
+
+// over ends the sums of n points.
+func (n *FleetNode) over(points int) {
+	of := float64(points)
+	n.CPU, n.CPUMax = round1(n.CPU/of), round1(n.CPUMax)
+	n.Dropped, n.DroppedMax = round1(n.Dropped/of), round1(n.DroppedMax)
+	n.Rate, n.Conns = n.Rate/of, n.Conns/of
+	for _, v := range []*float64{&n.Rx, &n.Tx, &n.Rate, &n.RateMax, &n.Conns, &n.ConnsMax} {
+		*v = math.Round(*v)
+	}
 }
 
 var fleetSteps = []time.Duration{time.Minute, 5 * time.Minute, 30 * time.Minute, time.Hour, 2 * time.Hour, 6 * time.Hour, 24 * time.Hour}
@@ -180,13 +208,14 @@ func (s *Service) Fleet(from, to time.Time, only string) (*Fleet, error) {
 			}
 			p := &out.Points[i]
 			p.Nodes++
-			cpu, of := 0.0, float64(len(part))
+			var own brief // the averages of the node here
+			of := float64(len(part))
 			for _, x := range part {
-				cpu += x.cpu / of
-				p.Rx += x.rx / of
-				p.Tx += x.tx / of
-				p.Conns += x.conns / of
-				p.Dropped += x.dropped / of
+				own.cpu += x.cpu / of
+				own.rx += x.rx / of
+				own.tx += x.tx / of
+				own.conns += x.conns / of
+				own.dropped += x.dropped / of
 				sec := float64(x.secs)
 				if x.secs == 0 {
 					sec = each.Seconds()
@@ -196,16 +225,17 @@ func (s *Service) Fleet(from, to time.Time, only string) (*Fleet, error) {
 				sum.Rx += x.rx * sec
 				sum.Tx += x.tx * sec
 			}
-			p.CPU += cpu
-			p.CPUMax = max(p.CPUMax, cpu)
+			p.Rx += own.rx
+			p.Tx += own.tx
+			p.Conns += own.conns
+			p.Dropped += own.dropped
+			p.CPU += own.cpu
+			p.CPUMax = max(p.CPUMax, own.cpu)
 			seen++
-			sum.CPU += cpu
-			sum.CPUMax = max(sum.CPUMax, cpu)
+			sum.add(&own)
 		}
 		if seen > 0 {
-			sum.CPU = round1(sum.CPU / float64(seen))
-			sum.CPUMax = round1(sum.CPUMax)
-			sum.Rx, sum.Tx = math.Round(sum.Rx), math.Round(sum.Tx)
+			sum.over(seen)
 			out.Nodes[node.ID] = sum
 		}
 	}

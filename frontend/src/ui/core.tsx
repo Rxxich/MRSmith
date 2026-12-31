@@ -223,8 +223,20 @@ export function Tabs<T extends string>({ value, items, onChange, label, classNam
   useLayoutEffect(() => {
     const el = box.current
     const b = el?.querySelector<HTMLElement>('button[aria-selected="true"]')
-    if (!el || !b || el.scrollWidth <= el.clientWidth) return
-    el.scrollTo({ left: b.offsetLeft - (el.clientWidth - b.offsetWidth) / 2, behavior: 'smooth' })
+    if (!el || !b) return
+    const show = () => {
+      if (el.scrollWidth > el.clientWidth) el.scrollTo({ left: b.offsetLeft - (el.clientWidth - b.offsetWidth) / 2, behavior: 'smooth' })
+    }
+    show()
+    // The counts come later and push it aside; once a finger moves the tabs, they stay where it left them.
+    const ro = new ResizeObserver(show)
+    el.querySelectorAll('button').forEach((x) => ro.observe(x))
+    const stop = () => ro.disconnect()
+    for (const n of ['pointerdown', 'wheel'] as const) el.addEventListener(n, stop, { passive: true })
+    return () => {
+      stop()
+      for (const n of ['pointerdown', 'wheel'] as const) el.removeEventListener(n, stop)
+    }
   }, [box, value])
   return (
     <div

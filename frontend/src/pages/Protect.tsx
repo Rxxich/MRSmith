@@ -30,10 +30,23 @@ const FEATURES: { id: string; title: string; hint: (s: GuardSettings) => string 
 ]
 
 const GROUPS: { id: BlockList['group']; title: string; note: string }[] = [
-  { id: 'key', title: 'Важные', note: 'госсети и СКИПА' },
-  { id: 'reputation', title: 'Репутация', note: 'сканеры и известные плохие сети' },
+  { id: 'russia', title: 'Россия', note: 'госсети и сканеры' },
+  { id: 'reputation', title: 'Репутация', note: 'сканеры всего мира и известные плохие сети' },
   { id: 'own', title: 'Свои', note: 'списки по ссылке' },
 ]
+
+/** What each level of a list means: they count in opposite ways. */
+const LEVELS: Record<string, (level: number) => string> = {
+  firehol: (n) =>
+    [
+      'Самые опасные сети. Клиентов почти не задевает.',
+      'Ещё и адреса, с которых атаковали за последние двое суток. Бывают домашние: кто-то из клиентов может не подключиться.',
+      'Ещё и замеченные за последние 30 дней. Риск отрезать клиентов самый большой.',
+    ][n - 1],
+  ipsum: (n) =>
+    `Адреса, которые есть минимум в ${n} чёрных списках, примерно ${{ 7: '400', 6: '1 500', 5: '4 000', 4: '10 000', 3: '21 000' }[n]}. ` +
+    (n > 5 ? 'Клиентов почти не задевает.' : n === 5 ? 'Риск задеть клиента небольшой.' : 'Кто-то из клиентов может не подключиться.'),
+}
 
 const lines = (s: string) =>
   s
@@ -56,7 +69,7 @@ function nodeState(n: GuardPage['nodes'][number], version: string): { tone: 'ok'
 }
 
 type Tab = 'nodes' | 'profile' | 'lists'
-type ListDraft = Pick<BlockList, 'id' | 'name' | 'urls' | 'enabled'>
+type ListDraft = Pick<BlockList, 'id' | 'name' | 'urls' | 'enabled' | 'level'>
 /** Everything on the page that waits for «Сохранить». */
 type Form = GuardSettings & { whitelistText: string; localText: string; excludeText: string; lists: ListDraft[]; /** Only those switched here. */ nodes: Record<string, boolean> }
 
@@ -65,7 +78,7 @@ const toForm = (d: GuardPage): Form => ({
   whitelistText: d.settings.whitelist.join('\n'),
   localText: d.settings.local.join('\n'),
   excludeText: d.settings.exclude.join('\n'),
-  lists: d.lists.map(({ id, name, urls, enabled }) => ({ id, name, urls, enabled })),
+  lists: d.lists.map(({ id, name, urls, enabled, level }) => ({ id, name, urls, enabled, level })),
   nodes: {},
 })
 
@@ -140,7 +153,7 @@ export function Protect() {
   }
 
   const protect = (id: string, on: boolean) => form && set('nodes', { ...form.nodes, [id]: on })
-  const setList = (id: string, enabled: boolean) => form && set('lists', form.lists.map((l) => (l.id === id ? { ...l, enabled } : l)))
+  const setList = (id: string, to: Partial<ListDraft>) => form && set('lists', form.lists.map((l) => (l.id === id ? { ...l, ...to } : l)))
   const removeList = (id: string) => form && set('lists', form.lists.filter((l) => l.id !== id))
 
   const updateNow = async () => {
@@ -347,13 +360,18 @@ export function Protect() {
               </div>
               {items.map((l) => (
                 <div key={l.id} className="pt-list">
-                  <Switch checked={l.enabled} onChange={(v) => setList(l.id, v)} label={l.name} hint={l.urls.join(', ')} />
+                  <Switch
+                    checked={l.enabled}
+                    onChange={(enabled) => setList(l.id, { enabled })}
+                    label={l.name}
+                    hint={l.levels ? l.urls[0].replace(/[^/]*$/, '') : l.urls.join(', ')}
+                  />
                   <span className="small pt-list-stat">
                     {l.version ? (
                       <>
                         {fmtNum(l.v4 + l.v6)} {l.v6 ? `(IPv6: ${fmtNum(l.v6)})` : ''}
                         <span className="muted line">
-                          {relTime(l.updated)}
+                          {l.levels && l.got !== l.level ? `это уровень ${l.got}` : relTime(l.updated)}
                           {l.proxied && l.status === 'ok' && ', через прокси'}
                         </span>
                       </>
@@ -372,6 +390,7 @@ export function Protect() {
                       onClick={() => removeList(l.id)}
                     />
                   )}
+                  {l.levels && l.level && <LevelPicker list={l} onChange={(level) => setList(l.id, { level })} />}
                   {l.status === 'fail' && <span className="pt-error small">{l.error}</span>}
                 </div>
               ))}
@@ -392,6 +411,43 @@ export function Protect() {
       <SaveBar show={dirty} busy={saving} onSave={save} onReset={() => setDraft(null)} />
 
       <AddList open={adding} onClose={() => setAdding(false)} taken={form.lists} onAdd={(l) => set('lists', [...form.lists, l])} />
+    </div>
+  )
+}
+
+/** How strict a list is: to the right it cuts more addresses. */
+function LevelPicker({ list, onChange }: { list: BlockList; onChange: (level: number) => void }) {
+  const levels = list.levels || []
+  const at = levels.indexOf(list.level || 0)
+  const text = (n: number) => LEVELS[list.id]?.(n) || ''
+  return (
+    <div className="pt-level">
+      <div className="pt-level-bar">
+        <span className="small muted">Осторожнее</span>
+        <span className="pt-level-track">
+          {levels.map((n) => (
+            <i key={n} aria-hidden />
+          ))}
+          <input
+            type="range"
+            min={0}
+            max={levels.length - 1}
+            value={at}
+            onChange={(e) => onChange(levels[Number(e.target.value)])}
+            aria-label={`${list.name}: уровень`}
+            aria-valuetext={`Уровень ${levels[at]}. ${text(levels[at])}`}
+          />
+        </span>
+        <span className="small muted">Строже</span>
+      </div>
+      {/* All in one place: the longest sets the height, and nothing below jumps. */}
+      <div className="pt-level-texts">
+        {levels.map((n, i) => (
+          <p key={n} className={`small ${i === at ? 'is-on' : ''}`}>
+            <b>Уровень {n}.</b> {text(n)}
+          </p>
+        ))}
+      </div>
     </div>
   )
 }

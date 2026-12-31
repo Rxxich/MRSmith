@@ -32,13 +32,13 @@ import {
 import { useMe } from '../app/auth'
 import { api, errorText } from '../lib/api'
 import { type AttentionItem, attention, nodeList } from '../lib/attention'
-import { dateTime, fmtBytes, fmtCompact, fmtSince, relTime } from '../lib/format'
+import { dateTime, fixed, fmtBytes, fmtCompact, fmtSince, relTime } from '../lib/format'
 import { useAsync, useInterval } from '../lib/hooks'
 import { JOB_NAMES, type NodeTab, jobTitle } from '../lib/jobs'
 import { useKeys } from '../lib/live'
 import type { CertsPage, FleetHistory, NodeHistory, NodeView } from '../lib/types'
 import { Button, CopyButton, Field, Input, Loading, Notice, Segmented, Select, type TabItem, Tabs } from '../ui/core'
-import { Drawer } from '../ui/drawer'
+import { Drawer, useArrived } from '../ui/drawer'
 import { Menu } from '../ui/menu'
 import { Modal, useOverlay } from '../ui/overlay'
 import { AgentUpdate, MODE_LABEL } from './NodeAgent'
@@ -53,7 +53,7 @@ import { PackagesPanel } from './NodePackages'
 import { SystemPanel } from './NodeSystem'
 import { stretch, toParts } from '../lib/period'
 import { CalendarButton } from '../ui/period'
-import { NodeCharts, RANGE_OPTIONS, RANGE_SPAN, type Range, type Spent, type Zoom, ZoomBar, cpuLine, useLive } from './NodeCharts'
+import { ChartsAhead, NodeCharts, RANGE_OPTIONS, RANGE_SPAN, type Range, type Spent, type Zoom, ZoomBar, cpuLine, useLive } from './NodeCharts'
 import { issueTab, words } from './issues'
 
 const TABS: { id: NodeTab; label: string; icon: ReactNode }[] = [
@@ -96,6 +96,12 @@ export function NodeDrawer({
   onGo: (id: string) => void
 }) {
   const { toast } = useOverlay()
+  // Read here, not inside: the drawer keeps what it held while it leaves, and
+  // with it the tab. The address has lost it by then.
+  const [params, setParams] = useSearchParams()
+  const asked = params.get('tab') === 'remnanode' ? 'docker' : params.get('tab') // links made before 1.2.0
+  const tab: NodeTab = TABS.some((t) => t.id === asked) ? (asked as NodeTab) : 'charts'
+  const setTab = (t: NodeTab) => setParams(t === 'charts' ? {} : { tab: t }, { replace: true })
   const [wide, setWide] = useState(readWide)
   const [renaming, setRenaming] = useState(false)
   const [deleting, setDeleting] = useState(false)
@@ -195,6 +201,8 @@ export function NodeDrawer({
         <NodePage
           key={node.id}
           node={node}
+          tab={tab}
+          setTab={setTab}
           issues={issues}
           history={history}
           onHistory={setHistory}
@@ -216,12 +224,16 @@ export function NodeDrawer({
 
 function NodePage({
   node: n,
+  tab,
+  setTab,
   issues,
   history,
   onHistory,
   dialogs,
 }: {
   node: NodeView
+  tab: NodeTab
+  setTab: (t: NodeTab) => void
   issues?: AttentionItem[]
   history: boolean
   onHistory: (v: boolean) => void
@@ -229,10 +241,10 @@ function NodePage({
 }) {
   const me = useMe()
   const navigate = useNavigate()
-  const [params, setParams] = useSearchParams()
-  const asked = params.get('tab') === 'remnanode' ? 'docker' : params.get('tab') // links made before 1.2.0
-  const tab: NodeTab = TABS.some((t) => t.id === asked) ? (asked as NodeTab) : 'charts'
-  const setTab = (t: NodeTab) => setParams(t === 'charts' ? {} : { tab: t }, { replace: true })
+  const arrived = useArrived()
+  // What slides in with the drawer does not fade in on the way: one movement at a time.
+  const came = useRef(arrived ? undefined : tab)
+  if (came.current !== tab) came.current = undefined
   const [range, setRangeOnly] = useState<Range>('hour')
   const [zoom, setZoom] = useState<Zoom | null>(null)
   const setRange = (r: Range) => {
@@ -364,7 +376,7 @@ function NodePage({
         </button>
       )}
 
-      <div className="tab-pane" key={tab}>
+      <div className={came.current ? 'tab-pane is-still' : 'tab-pane'} key={tab}>
         {tab === 'charts' && (
           <>
             <div className="node-period">
@@ -388,6 +400,8 @@ function NodePage({
             {hist.error && hist.data && range !== 'minute' && <Notice tone="error">{hist.error.message}</Notice>}
             {range === 'minute' && !n.online ? (
               <Notice>Нода не на связи: смотреть по секундам нечего. Прошлое — в «Час» и дальше.</Notice>
+            ) : !arrived ? (
+              <ChartsAhead />
             ) : range === 'minute' ? (
               <NodeCharts
                 node={n}
@@ -406,7 +420,7 @@ function NodePage({
             ) : hist.error ? (
               <Notice tone="error">{hist.error.message}</Notice>
             ) : (
-              <Loading />
+              <ChartsAhead />
             )}
             {attacks.length > 0 && (
               <div className="atk-list">
@@ -574,7 +588,7 @@ function ServerFacts({ node: n, outdated, onAgent }: { node: NodeView; outdated:
             <dt>Процессор</dt>
             <dd>{cpuLine(n) || '—'}</dd>
             <dt>Загрузка</dt>
-            <dd className="mono">{m ? m.load.map((l) => l.toFixed(2)).join(' · ') : '—'}</dd>
+            <dd className="mono">{m ? m.load.map((l) => fixed(l, 2)).join(' · ') : '—'}</dd>
             <dt>Swap</dt>
             <dd>{m && m.swapTotal ? `${fmtBytes(m.swapUsed)} из ${fmtBytes(m.swapTotal)}` : 'нет'}</dd>
           </dl>

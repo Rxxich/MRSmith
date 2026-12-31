@@ -53,7 +53,7 @@ export function EventList({ events, showName }: { events: RulesetEvent[]; showNa
                   {ev.kind !== 'error' && `, всего ${fmtNum(ev.total)}`}
                 </div>
                 {ev.message && <div className={ev.kind === 'error' ? 'small text-error' : 'small muted'}>{ev.message}</div>}
-                {(ev.sampleAdded?.length || ev.sampleRemoved?.length) && ev.trigger !== 'create' ? (
+                {(ev.sampleAdded?.length || ev.sampleRemoved?.length) && ev.kind === 'changed' && ev.trigger !== 'create' ? (
                   <div className="sample">
                     {ev.sampleAdded?.slice(0, SHOWN).map((r) => (
                       <span key={'+' + r} className="plus">
@@ -68,7 +68,7 @@ export function EventList({ events, showName }: { events: RulesetEvent[]; showNa
                   </div>
                 ) : null}
               </div>
-              {ev.kind !== 'error' && (
+              {ev.kind === 'changed' && (
                 <div className="event-side">
                   <div className="delta">
                     <span className="plus">+{fmtNum(ev.added)}</span>
