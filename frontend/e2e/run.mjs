@@ -242,7 +242,8 @@ async function run() {
   await step('A server closed from «Docker» leaves with it: «Мониторинг» does not come up', async () => {
     await page.click('row', 'test-1')
     await page.click('.drawer [role=tab]', 'Docker')
-    await page.until('the tab', `location.search === '?tab=docker' && !document.querySelector('.drawer .loading')`)
+    // The address changes some frames before the tab does.
+    await page.until('the tab', `document.querySelector('.drawer [role=tab][aria-selected=true]')?.textContent.includes('Docker') && !document.querySelector('.drawer .loading')`)
     // Every frame until it is gone: the tab that is open and whether there are charts.
     await page.get(`(() => {
       const w = (window.__leaves = { frames: 0, tabs: {} })
