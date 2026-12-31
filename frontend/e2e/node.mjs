@@ -11,8 +11,9 @@ export async function startNode(base, code, version, other = {}) {
   const { nodeId, token } = await post('/agent/v1/enroll', { code, info })
   let ahead = 0 // of our clock
   const held = []
+  let told = 0 // samples: each has another CPU than the one before, or no digit would turn
   const sampleAt = (n) => ({
-    at: new Date(n).toISOString(), cpu: 20 + (n % 7), load: [0.4, 0.3, 0.2], memUsed: 3 * GB, memTotal: 8 * GB, swapUsed: 0, swapTotal: 0,
+    at: new Date(n).toISOString(), cpu: 20 + (told++ % 7), load: [0.4, 0.3, 0.2], memUsed: 3 * GB, memTotal: 8 * GB, swapUsed: 0, swapTotal: 0,
     diskUsed: Math.round(40 * GB * node.disk), diskTotal: 40 * GB, rxBps: 2e6, txBps: 3e6, rxPps: 900, txPps: 800, conntrack: 300, conntrackMax: 262144, tcpEstab: 40, synCookies: 0, listenDrops: 0,
   })
   const node = {
