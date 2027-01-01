@@ -1,12 +1,15 @@
 // A dark Earth on WebGL2: pieces of a sphere raised by real heights, lit by one lamp with real shadows of the mountains, cities as lights.
-// Day and night follow the real Sun. Clouds and storms are in weather.js, the northern lights in aurora.js, roads in roads.js, volcanoes in volcano.js, the Moon and the station in space.js, depth, plankton and ice in sea.js, sprites and meteors in rare.js.
+// Day and night follow the real Sun. Clouds and storms are in weather.js, the northern lights in aurora.js, roads in roads.js, volcanoes in volcano.js, the Moon and the station in space.js, depth, plankton and ice in sea.js, sprites and meteors in rare.js, woods, fields and dunes in life.js.
 // The camera hangs over a place and leans as it comes nearer, so mountains are seen from the side.
 import { Weather, SKY } from './weather.js'
 import { Aurora } from './aurora.js'
+import { Borders } from './borders.js'
 import { Roads } from './roads.js'
 import { Volcanoes, CALM } from './volcano.js'
 import { Space, MOON } from './space.js'
 import { Sea, SEA } from './sea.js'
+import { Life, LIFE } from './life.js'
+import { Sheet, VERGE, BANK } from './sheet.js'
 import { Rare } from './rare.js'
 import { Heat, HEAT } from './heat.js'
 const STEPS = [[0, 1], [1, 1], [1, 0.84], [1, 0.71], [1, 0.6], [1, 0.5]] // light or full, and how sharp
@@ -31,7 +34,7 @@ void main(){
 const FS = LIB + `
 in vec2 vS; in vec3 vP, vW; out vec4 o;
 uniform vec4 uA, uB; uniform float uMix, uEx, uExM, uCity, uZoom, uDist, uAO, uGlow, uShade, uFm; uniform vec3 uEye, uL, uSun, uBack; uniform vec4 uF, uG; uniform float uGm;
-uniform sampler2D rA, rB, hA, hB, fA, fB, mA, mB, lA, lB;
+precision highp sampler2DArray; uniform sampler2D rA, rB, hA, hB, fA, fB, lA, lB; uniform sampler2DArray mA;
 ${SKY}${SEA}
 vec2 slope(vec2 v){v=(v*255.-127.5)/127.5;v=clamp(v,-.98,.98);return .12*v/(1.-abs(v));}
 vec3 rise(vec3 v){v=min(v,.985);return .10*v/(1.-v);}
@@ -42,14 +45,20 @@ vec4 soft(sampler2D t, vec2 u, vec2 n){
   return (textureLod(t,a,0.)*g0.x+textureLod(t,vec2(b.x,a.y),0.)*g1.x)*g0.y+(textureLod(t,vec2(a.x,b.y),0.)*g0.x+textureLod(t,b,0.)*g1.x)*g1.y;
 }
 vec4 take(sampler2D t, vec2 u, float n, float k){vec4 c=texture(t,u);return k>0.?mix(c,soft(t,u,vec2(n)),k):c;}
+#ifdef WEAK
+#define rest(t,u,n,k) texture(t,u)
+#else
+#define rest take
+#endif
 float h1(vec3 p){p=fract(p*.1031);p+=dot(p,p.zyx+31.32);return fract((p.x+p.y)*p.z);}
 float h2(vec2 p){vec3 q=fract(vec3(p.xyx)*.1031);q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}
 vec3 rough(vec3 x){   // the slope of a random surface
-  vec3 i=floor(x),w=fract(x),u=w*w*w*(w*(w*6.-15.)+10.),du=30.*w*w*(w*(w-2.)+1.);
-  float a=h1(i),b=h1(i+vec3(1,0,0)),c=h1(i+vec3(0,1,0)),d=h1(i+vec3(1,1,0)),e=h1(i+vec3(0,0,1)),f=h1(i+vec3(1,0,1)),g=h1(i+vec3(0,1,1)),h=h1(i+vec3(1));
+  vec3 i=floor(x),w=x-i,u=w*w*w*(w*(w*6.-15.)+10.),du=30.*w*w*(w*(w-2.)+1.);
+  vec2 X=fract(vec2(i.x,i.x+1.)*.1031),Y=fract(vec2(i.y,i.y+1.)*.1031),Z=fract(vec2(i.z,i.z+1.)*.1031); vec4 A=2.*X.xyxy*Z.xxyy+31.32*(X.xyxy+Z.xxyy), S1=X.xyxy+Y.xxyy; vec2 B=Y*(Y+31.32); vec4 D0=A.xyxy+B.xxyy, D1=A.zwzw+B.xxyy, H0=fract((S1+2.*D0)*(Z.x+D0)), H1=fract((S1+2.*D1)*(Z.y+D1)); float a=H0.x,b=H0.y,c=H0.z,d=H0.w,e=H1.x,f=H1.y,g=H1.z,h=H1.w;
   float k1=b-a,k2=c-a,k3=e-a,k4=a-b-c+d,k5=a-c-e+g,k6=a-b-e+f,k7=-a+b+c-d+e-f-g+h;
   return du*vec3(k1+k4*u.y+k6*u.z+k7*u.y*u.z,k2+k5*u.z+k4*u.x+k7*u.z*u.x,k3+k6*u.x+k5*u.y+k7*u.x*u.y);
 }
+${LIFE}uniform vec4 uTown; uniform sampler2DArray uPaper;   // the sheet of sheet.js: how much of it is believed, and of its look close up
 vec3 gully(vec3 x, vec3 d){vec3 i=floor(x),f=x-i,g=vec3(0);float t=0.;for(int k=0;k<8;k++){vec3 c=vec3(k&1,(k>>1)&1,k>>2),q=f-c;float w=exp(-dot(q,q)*2.6),h=h1(i+c);g+=w*sin(6.2832*(dot(q,d)*(.8+.5*h)+h*7.))*d;t+=w;}return g/t;}
 // One lamp: how much of it a slope gets, and whether a mountain stands in the way
 float lamp(vec3 L, vec3 n, vec3 n0, vec3 E, vec3 N, vec3 hz){
@@ -59,72 +68,143 @@ float lamp(vec3 L, vec3 n, vec3 n0, vec3 E, vec3 N, vec3 hz){
   return max(dot(n,L),0.)*mix(sh,1.,.10)*smoothstep(-.10,.10,se);
 }
 ${HEAT}
-// Streets: districts some 8 km wide, each with its own straight streets turned its own way, avenues between them. pk: kilometres in a point of the screen
-float town(vec2 l, float pk){
-  const float W=8.; float k=6371./W,y=l.y*k,i=floor(y),a=9.,b=9.;vec2 q=vec2(0.),id=vec2(0.);
-  for(int j=-1;j<2;j++){float r=i+float(j),x=l.x*cos(r/k)*k,c=floor(x);for(int m=-1;m<2;m++){vec2 n=vec2(c+float(m),r),d=vec2(x,y)-n-.12-.76*vec2(h2(n+13.),h2(n+29.));float e=dot(d,d);if(e<a){b=a;a=e;q=d;id=n;}else if(e<b)b=e;}}
-  float t=h2(id+5.)*1.57,s=mix(.95,1.5,h2(id+41.)),w=max(.055,pk*.7),v=max(.10,pk*.8),e=(sqrt(b)-sqrt(a))*.5*W; q=mat2(cos(t),sin(t),-sin(t),cos(t))*q*W; q+=.16*sin(q.yx*.9+id);
-  vec2 n=floor(q/s+.5),d=abs(q-n*s),z=smoothstep(vec2(w+pk*.6),vec2(w-pk*.6),d)*vec2(.35+.65*h2(vec2(n.x,id.x+id.y*7.)),.35+.65*h2(vec2(n.y+91.,id.y+id.x*5.)));
-  return max(max(z.x,z.y)*min(1.,.055/w*1.5)*smoothstep(.42,.20,pk),smoothstep(v+pk*.6,v-pk*.6,e)*min(1.,.10/v*1.4));
-}
 void main(){
   vec2 ua=uA.xy+vS*uA.zw, ub=uB.xy+vS*uB.zw; float mag=1./max(max(length(dFdx(ua)),length(dFdy(ua)))*1354.,1e-6), k=smoothstep(1.1,1.9,mag);
-  vec4 r=take(rA,ua,1354.,k), f=take(fA,ua,677.,k), h=take(hA,ua,1354.,k);
-  if(uMix<1.){float q=smoothstep(1.1,1.9,mag*uA.z/uB.z);r=mix(take(rB,ub,1354.,q),r,uMix);f=mix(take(fB,ub,677.,q),f,uMix);h=mix(take(hB,ub,1354.,q),h,uMix);}
+  vec4 r=take(rA,ua,1354.,k), f=rest(fA,ua,677.,k), h=rest(hA,ua,1354.,k);   // rest: what shows less, a weak card takes it as it is
+  if(uMix<1.){float q=smoothstep(1.1,1.9,mag*uA.z/uB.z);r=mix(take(rB,ub,1354.,q),r,uMix);f=mix(rest(fB,ub,677.,q),f,uMix);h=mix(rest(hB,ub,1354.,q),h,uMix);}
   vec3 n0=normalize(vP), E=normalize(vec3(-n0.y,n0.x,1e-6)), N=cross(n0,E);
   vec2 ll=vec2(atan(n0.y,n0.x),asin(clamp(n0.z,-1.,1.))), um=vec2(ll.x/(2.*PI)+.5,.5-ll.y/PI);
   float px=length(fwidth(n0));   // radians in a point of the screen; taken here, since inside a branch it is not defined
-  float lm=max(0.,log2(px*3600./(2.*PI))); vec4 ma=textureLod(mA,um,lm), mb=textureLod(mB,um,lm);
-  float water=h.g, hh=h.r*h.r, tone=f.a, land=1.-water, berg=0.; plume=vec3(0.); shelf=abyss=near=0.; if(water>.01&&uSe.z>.001)berg=ocean(n0,um,px,px*6371.)*water;
+  float lm=max(0.,log2(px*3600./(2.*PI))); vec4 ma=textureLod(mA,vec3(um,0.),lm), mb=textureLod(mA,vec3(um,1.),lm), mc=vec4(0.), mk=vec4(.5,.8,0.,.3); gX=dFdx(n0); gY=dFdy(n0);
+
+  float fresh=max(smoothstep(.012,.035,h.r),max(smoothstep(.9942,.9949,dot(n0,vec3(.0733,-.6971,.7133))),max(smoothstep(.9974,.9978,dot(n0,vec3(-.1789,.5673,.8039))),smoothstep(.99977,.99982,dot(n0,vec3(.4142,.2548,.8738))))));   // water that is not the ocean: above its level, or one of the lakes whose bed lies below it (the Great Lakes, Baikal, Ladoga)
+  vec4 pa=vec4(0.), pb=vec4(0.); float bed=0., dr=${VERGE.toFixed(2)}, db=${BANK.toFixed(2)}, hedge=0., hid=0., woods=0., fw=0., fl=1., fs=0., pk0=px*6371.; vec3 fg=vec3(0.); vec2 glim=vec2(0.); vec3 dip=vec3(0.);   // dr, db: kilometres to the next road and to the next river
+#ifdef FULL
+  // What lies on the ground: streets, water, how deep it is pressed in; then its slope from the points around
+  if(uTown.x>.001){ivec2 at=ivec2(gl_FragCoord.xy), e=ivec2(2,0); pa=texelFetch(uPaper,ivec3(at,0),0)*uTown.x; pb=texelFetch(uPaper,ivec3(at,1),0); fw=max(0.,pa.g*2.-uTown.x)*uTown.y; pa.g=min(uTown.x,pa.g*2.)*uTown.y; h.g*=1.-pa.g*fresh; pa.b*=1.-h.g;   // a lake of the relief gives way to the same lake with its true shore
+     vec4 pc=texelFetch(uPaper,ivec3(at,2),0); glim=pc.ba*pc.ba*smoothstep(0.,.6,uTown.x); pc*=uTown.x; dr*=1.-pc.x; db*=1.-pc.y;
+    if(pa.a>.004)dip=(texelFetch(uPaper,ivec3(at+e,0),0).a-texelFetch(uPaper,ivec3(at-e,0),0).a)*gX/dot(gX,gX)+(texelFetch(uPaper,ivec3(at+e.yx,0),0).a-texelFetch(uPaper,ivec3(at-e.yx,0),0).a)*gY/dot(gY,gY); bed=pa.a*(1.-pa.b);
+    if(fw>.003){fl=pow(max(pb.r*2.,.02),1.667); fs=smoothstep(.30,.66,fl); pa.r*=1.-.22*fw;
+      float a=texelFetch(uPaper,ivec3(at+e.xy/2,1),0).r-texelFetch(uPaper,ivec3(at-e.xy/2,1),0).r, b=texelFetch(uPaper,ivec3(at+e.yx/2,1),0).r-texelFetch(uPaper,ivec3(at-e.yx/2,1),0).r; fg=(a*gX/dot(gX,gX)+b*gY/dot(gY,gY))*pk0*.7/6371.;}}   // a city as it really looks: fl its light against an ordinary quarter of it, fs where there are houses and not a park
+#endif
+  float riv=pa.b, lake=h.g, water=max(lake,riv), hh=h.r*h.r, tone=f.a, land=1.-water, berg=0.; plume=vec3(0.); shelf=abyss=near=0.; if(lake>.01&&uSe.z>.001){berg=ocean(n0,um,px,px*6371.)*lake; float k=smoothstep(.03,.45,lake); shelf*=k; abyss*=k; near*=k; plume*=k;}   // a trace of the sea that comes from the packing must not make a shallow of a river
+  float inl=max(riv,lake*fresh), sea=water*(1.-smoothstep(.06,.34,berg));   // inl: a lake or a river, which is calmer and darker than the sea
+  gE=normalize(uEye-vW); if(uLife.w>.001)unfold(n0);
   float lq=r.a; vec2 uf=uF.xy+vS*uF.zw, ug=uG.xy+vS*uG.zw; float mf=1./max(max(length(dFdx(uf)),length(dFdy(uf)))*1354.,1e-6), mg=1./max(max(length(dFdx(ug)),length(dFdy(ug)))*1354.,1e-6);
   if(uGm>0.)lq=take(lB,ug,1354.,smoothstep(1.1,1.9,mg)).r; if(uFm>0.){lq=mix(lq,take(lA,uf,1354.,smoothstep(1.1,1.9,mf)).r,uFm);}
   float li=lq*lq*4., pk=px*6371.;   // light of the cities, and how many kilometres a point of the screen is wide
-  float w1=smoothstep(.55,.24,pk), st=li>.02&&w1>.01?town(ll,pk)*w1:0.;
-  vec2 s0=slope(r.rg), s=s0*uEx; s+=slope(ma.rg)*.5*uExM; float flat_=water*(1.-.15*min(berg,1.)); s*=1.-flat_;   // water is level: the floor of the sea catches no light and casts no shadow
-  if(mag>1.4){   // finer than the data: made up, only where the ground is rough already
-    float am=smoothstep(1.4,3.5,mag)*min(length(s),2.2)*land; vec3 up=s0.x*E+s0.y*N, d=normalize(cross(n0,up)+1e-7), g=rough(n0*3100.)*.22;
+  float w1=smoothstep(1.15,.34,pk)*uLife.w, st=0., hot1=0.; li*=mix(1.,smoothstep(.01,.16,li),smoothstep(4.,14.,uZoom));   // the thin haze of light over villages is not blown up close by
+  li*=1.-.78*(1.-uLife.w)*smoothstep(2.2,.5,pk);   // no streets yet: the light from above is only a blur so close, and it waits for them nearly out
+  float built=0., grow=0., house=.5, core=1.; vec4 look=vec4(1.);
+#ifdef FULL
+  // Built-up ground: by the streets where they are known (the sheet of roads.js), elsewhere by the light
+  if(uLife.w>.001&&pk<9.&&land>.3){built=smoothstep(.30,1.05,li)*smoothstep(9.,3.,pk); if(uTown.x>.001)built=mix(built,smoothstep(.04,.66,pb.a),pa.g); built=clamp(built+(nd(n0*1900.).w-.5)*.55*smoothstep(0.,.25,built)*smoothstep(1.,.75,built),0.,1.)*uLife.w*land; built=mix(built,fs*.9,fw*land);}
+  // Lamps of yards and of small towns: the more light there is from above, the more of them are lit. The streets themselves are lines (roads.js)
+  if(li>.004&&w1>.01){Mat q=lay(14.,150.); st=max(q.b-.10,0.)*1.1*smoothstep(-.14,.14,q.a-1.+(1.-exp(-li*1.5))*1.35)*w1*.62*smoothstep(.45,.95,land)*(1.-smoothstep(.05,.4,pa.b)); hot1=q.b;}
+#endif
+  vec2 s0=slope(r.rg)*smoothstep(.99996,.9996,abs(n0.z)), s=s0*uEx;   /* at the very poles the lines of the map run together */ s+=slope(ma.rg)*.5*uExM; float flat_=water*(1.-.15*min(berg,1.)); s*=1.-flat_; vec2 ds=vec2(dot(dip,E),dot(dip,N))*-.25*max(pk*2.4,.35)/6371.; s+=ds*min(.55,.20/max(length(ds),1e-4))*(1.-riv);   // water is level: the floor of the sea catches no light and casts no shadow
+  float am=smoothstep(1.4,3.5,mag)*min(length(s),2.2)*land; am*=smoothstep(.03,.09,am);
+  if(am>.001){   // finer than the data: made up, only where the ground is rough already; on a plain it would cost much and show nothing
+    vec3 up=s0.x*E+s0.y*N, d=normalize(cross(n0,up)+1e-7), g;
+#ifdef WEAK
+    g=gully(n0*1500.,d)*.80;
+#else
+    g=rough(n0*3100.)*.22;
     g+=gully(n0*1500.,d)*.62+gully(n0*3300.+4.,d)*.50*smoothstep(1.8,4.,mag)+gully(n0*7100.+8.,d)*.40*smoothstep(3.5,8.,mag)+rough(n0*15000.+5.)*.16*smoothstep(4.,9.,mag);
+#endif
     s+=vec2(dot(g,E),dot(g,N))*am*.62;
   }
-  s/=1.+.17*length(s); vec3 n=normalize(n0-s.x*E-s.y*N), V=normalize(uEye-vW);
+  float bank=length(vec2(dFdx(lake),dFdy(lake)));   // how steep the shore is on the screen: a line of foam is a point or two wide
+  vec2 sr=s; vec3 wave=vec3(0.); float streak=0., foam=0.;
+#ifdef FULL
+  if(inl>.5&&uLife.w>.001)streak=(nd(n0*330.).w*.6+nd(n0*1100.).w*.4-.5)*.30*uLife.w; else if(sea>.01&&uLife.w>.001){float k=uLife.w*(1.-inl); wave=swell(n0,pk,k*sea*(1.-.85*near),streak,foam); streak*=k*(1.-.7*near); foam*=k*sea*(1.-near);
+    // Surf: two lines of foam come to the shore one after another, broken here and there
+    if(pk<1.1&&lake<.985&&bank>.004){float t=uLife.y*.22+nd(n0*150.).w*2.2, q=nd(n0*1300.).w, a=fract(t), b=fract(t+.5); foam=max(foam,(smoothstep(1.7,.5,abs(lake-.96+.62*a)/bank)*sin(a*3.14)+smoothstep(1.7,.5,abs(lake-.96+.62*b)/bank)*sin(b*3.14))*smoothstep(.30,.62,q)*smoothstep(1.1,.45,pk)*smoothstep(.004,.014,bank)*(1.-near)*.75);}
+    plume*=clamp(1.+3.4*streak,.12,2.6); s+=vec2(dot(wave,E),dot(wave,N))*1.05;}
+#endif
+
+  float crust=1.; if(berg>.03&&uLife.w>.001&&pk<5.){vec2 q=n0.xy*6371.; float k=uLife.w*smoothstep(5.,2.2,pk); crust=1.+k*(.30*ridge+.34*(vn(q/23.)-.5)+.30*(vn(q/8.3+7.)-.5)*smoothstep(2.4,1.,pk)+.24*(vn(q/2.7+3.)-.5)*smoothstep(.8,.3,pk));}   // old and young ice, and the seams between the floes
+  vec3 skin=vec3(1.); float shade=1., veg=0., ice=0., self=1., cap=0., wall=0.;
+  if(land>.02){
+    mc=textureLod(mA,vec3(um,2.),lm); mk=textureLod(mA,vec3(um,3.),lm); ice=smoothstep(.10,.60,mk.b)*smoothstep(.36,.74,tone)*max(smoothstep(.45,.58,abs(n0.z)),smoothstep(.62,.72,h.r)); mc.r=clamp(mix(mc.r,smoothstep(.235,.150,tone),.30*smoothstep(.02,.30,mc.r)),0.,1.)*(1.-ice); mc.r=mix(mc.r,pb.g,pa.g); mc.g=mix(mc.g,pb.b,pa.g); mc.r=mix(mc.r,max(mc.r*.4,(1.-fs)*smoothstep(.95,.60,mk.a)),fw); mc.g*=1.-fw;   // the parks of a city are where they are
+    if(uTown.x>.001){   // the wood opens for a road and for a river, a field ends at the roadside; along both grow bushes and single rows of trees, not everywhere
+      float nb=nd(n0*1500.).w, rd=smoothstep(.07,.30,dr), bk=smoothstep(.01,.20,db), w=mc.r, in_=smoothstep(.06,.15,dr)*smoothstep(.0,.05,db);
+      woods=w; hedge=max(smoothstep(.66,.34,dr)*max(smoothstep(.50,.60,nb)*.80,smoothstep(.15,.45,w)*.86),smoothstep(.62,.18,db)*max(smoothstep(.40,.54,nb)*.92,smoothstep(.15,.45,w)*.9))*in_*(1.-ice)*smoothstep(.02,.25,mc.r+mc.g+mc.a*.5)*(1.-smoothstep(.25,.7,built));
+      hid=smoothstep(.10,.5,w)*(.42+.50*smoothstep(.40,.62,nd(n0*4200.).w))+hedge*.35;   // in a wood a road lies in the shade, and here and there the crowns close over it
+      mc.r*=min(rd,bk); mc.g*=smoothstep(.05,.20,dr)*smoothstep(.0,.16,db);}
+    {float tl=sqrt(clamp(3900.-5500.*(abs(n0.z)-.35),150.,3900.)/9000.); mc.r*=1.-smoothstep(tl-.030,tl+.030,h.r+(nd(n0*310.).w-.5)*.05);}   // above the tree line there is no wood: 3900 m by the equator, 2500 in Japan, 1800 in the Alps
+    self=mix(1.,clamp((tone+.05)/(mk.a+.05),.45,1.9),1.-.6*ice); veg=mc.r*.45;   // what stands out from its surroundings: dune seas, old river beds, lava, clearings
+    float z=abs(n0.z), line=sqrt(clamp(5000.-8600.*(z-.42)+2300.*uSun.z*sign(n0.z)*smoothstep(.35,.62,z)+2300.*smoothstep(.20,.46,tone)*smoothstep(.72,.55,z),250.,8000.)/9000.); cap=h.r>line-.12?smoothstep(-.035,.050,h.r-line+(nd(n0*96.).w-.5)*.085+(nd(n0*310.).w-.5)*.05*smoothstep(6.,2.,pk))*smoothstep(.20,.34,h.r):0.;
+    float rug=smoothstep(.22,.80,length(s0)*uEx)*smoothstep(.10,.34,h.r), al=smoothstep(.20,.32,h.r)*max(smoothstep(.87,.83,z),rug); cap=max(cap*mix(1.-ice,1.,al),ice*al); ice*=1.-al;
+
+#ifdef FULL
+    if(uLife.w>.001){float v; vec3 g=life(n0,mc,mk,tone,ice,h.r,built,pk,cap,rug,hedge*(1.-cap),uL,skin,shade,v,wall); float k=uLife.w*land; s+=vec2(dot(g,E),dot(g,N))*k; shade=mix(1.,shade,k); skin=mix(vec3(1.),hue(skin,.70),k); veg=mix(veg,v*.75,k);}
+    // Quarters, yards and sheds: at the edge of the city the houses stand alone, its middle is full of them
+    built*=1.-smoothstep(.30,.95,bed*step(.36,bed)); if(fw>.01)s+=vec2(dot(fg,E),dot(fg,N))*fw; if(built>.01){Mat q=city(n0,look); if(uTown.x>.001&&pk<1.){ivec2 at=ivec2(gl_FragCoord.xy), e=ivec2(1,0); float near=smoothstep(1.,.4,pk), a=texelFetch(uPaper,ivec3(at+e,2),0).r-texelFetch(uPaper,ivec3(at-e,2),0).r, b=texelFetch(uPaper,ivec3(at+e.yx,2),0).r-texelFetch(uPaper,ivec3(at-e.yx,2),0).r; vec3 w=-(a*gX/dot(gX,gX)+b*gY/dot(gY,gY))*${(VERGE / 6371).toFixed(8)}; float side=smoothstep(.05,.12,dr)*smoothstep(.34,.16,dr)*near; q.g=q.g*(1.-.4*side)+w*side*.9; q.b*=mix(1.,mix(.74,1.04,smoothstep(.03,.12,dr)),near);} float fa=smoothstep(.55,1.5,pk); grow=smoothstep(.20-.20*fa,.74+.45*fa,built*1.12-.04+(q.a-.5)*.62*(1.-.6*built)*(1.-fa))*mix(.72,1.,built); house=q.b; core=smoothstep(.35,2.7,li); grow*=mix(mix(.62,1.,core),1.,fw); grow=mix(grow,fs*mix(.72,1.,grow),fw); q.g*=1.-.35*fw; s+=vec2(dot(q.g,E),dot(q.g,N))*.30*grow; shade=mix(shade,mix(1.,shade,.6),grow); skin=mix(skin,vec3(1.),grow); veg*=1.-grow;}
+#endif
+    skin*=mix(vec3(1.),mix(soil(mk,tone,max(ice,cap)),mix(vec3(1.),mix(vec3(1.05,1.03,.90),vec3(1.01,1.02,.95),house)*look.rgb,min(1.,uPal*2.)),grow*(1.-max(ice,cap))),land);
+  }
+  skin=mix(skin,vec3(1.,1.,1.02),pa.r*.85*(1.-riv)*(1.-.7*veg));   // a road has no colour of its own
+  float steep=length(s); s/=1.+.17*steep; vec3 n=normalize(n0-s.x*E-s.y*N), V=gE;
   vec3 hz=max(rise(f.rgb)*uEx*.85,rise(mb.rgb)*uExM*.9)*(1.-flat_);
   float sky=mix(1.,pow(r.b,1.5)*pow(ma.b,mix(1.5,.6,smoothstep(1.,6.,uZoom))),uAO*(1.-flat_));
   float sl=dot(n0,uSun), day=smoothstep(-.10,.18,sl);
   // The studio lamp keeps the mountains deep on both sides; the Sun decides how much of it there is, and draws the long shadows of dawn
   float key=pow(lamp(uL,n,n0,E,N,hz),1.55)*1.3*mix(.20,.72,day)+(sl>-.12?pow(lamp(uSun,n,n0,E,N,hz),1.4)*.42*day*(1.-.8*water):0.); key*=1.-.30*water*day;
-  if(uShade>.01){vec3 q=normalize(n0+(uL-n0*dot(uL,n0))*.017);key*=1.-.32*smoothstep(.12,1.,cloud(q,vec2(atan(q.y,q.x),asin(clamp(q.z,-1.,1.))),max(0.,log2(px*4096./(2.*PI)))))*uShade;}
+  // The shadows of the clouds: from the Sun and only by day, longer as it goes down
+  if(uShade>.01&&sl>.0){vec3 q=normalize(n0+(uSun-n0*sl)*.0095/max(sl,.18)); vec2 lq2=vec2(atan(q.y,q.x),asin(clamp(q.z,-1.,1.))); float lc=max(0.,log2(px*4096./(2.*PI))); key*=1.-.40*max(smoothstep(.12,1.,cloud(q,lq2,lc))*uShade,cell(q,lq2,lc)*.9)*smoothstep(.0,.16,sl);}
   // Graphite: plains nearly black, everything that rises like brushed metal; the sea darker still
-  float ice=smoothstep(.60,.88,tone), high=smoothstep(.16,.74,h.r), rock=smoothstep(.10,1.1,length(s));
-  float alb=.0088+.0080*smoothstep(.10,.62,tone)+high*high*(.045+.150*rock)+.066*rock+.055*ice; alb=mix(alb,.0026+.0040*rock,water); alb=mix(alb,.058,berg);
+  float high=smoothstep(.16,.74,h.r), rock=smoothstep(.10,1.1,length(sr)/(1.+.17*length(sr)))*(1.-veg);
+  float real=smoothstep(.5,1.,uPal), pal=min(1.,uPal*2.), plain=mix(mix(.0034,.0098,smoothstep(.08,.70,tone)),mix(.0054,.0190,smoothstep(.07,.66,tone)),pal)*mix(1.,pow(self,mix(1.7,1.25,pal)),land);
+  float alb=plain+high*high*(.032+.095*rock)*mix(.72,1.,pal)+.058*rock+mix(.0075,.034,pal)*ice;
+  // Snow stays where it is not too steep, the walls are bare rock
+  wall=max(wall*uLife.w,smoothstep(.95,1.9,steep)); float white=max(ice*.75,cap); alb=mix(alb,mix(mix(.050,.115,pal)*(1.+.25*real)*(.80+.20*high),.0125+.018*pal,wall*.86),white*land*smoothstep(.0,.25,max(cap,high*.8)));
+  alb*=1.+real*mix(1.25,.9,white); alb=mix(alb,.0026+.0040*rock,water); alb=mix(alb,mix(.058,.150,real)*crust,berg);
+  {vec3 lh=uL-n0*dot(uL,n0); float lean=-dot(s0.x*E+s0.y*N,lh)/max(length(lh),.2)*uEx, k=veg*(1.-white)*smoothstep(.05,.40,length(s0)*uEx); alb*=1.+k*clamp(lean*1.5,-.58,1.25);}   // a wood lies on the mountain and does not hide it: the slopes towards the lamp are lighter
+  alb*=pow(max(shade,0.),mix(1.3,1.1,white)); float roof=pow(max(house*2.,.02),1.75)*look.a; roof=mix(roof*mix(.66,1.12,built*built)*mix(.60,1.14,core),pow(mix(fl,max(fl,.80),smoothstep(.45,.85,pb.a)),1.95)*.80*mix(1.,clamp(roof,.30,1.75),.45),fw);   /* the heart of a city gives the most light by night: it is the densest and the lightest by day too, and the suburbs lie among trees */ roof/=1.+.42*max(roof-.8,0.); /* sheds as light as snow would hurt the eye beside a dark panel */ alb=mix(alb,(mix(.0165,.026,real)+plain*mix(1.0,1.1,real))*roof,grow*(1.-.8*white)); alb*=1.-.38*bed;
+  // A road: hardly lighter than the country round it, darker than the roofs of a town; the crowns beside it hang over it
+  alb=mix(alb,mix(max(alb*1.12,mix(.0178,.052,real)),mix(.0125,.034,real),smoothstep(.15,.6,grow)),pa.r*.92*(1.-.9*veg)*(1.-min(hid,.9)));
   float fill=.5+.5*dot(n,normalize(uL*-.55+n0*.9)), form=smoothstep(-.35,.9,dot(n0,uL));
-  float hw=mix(uHue.w,uHue.y,water); vec3 cool=hue(vec3(.74,.88,1.14),hw), warm=mix(hue(vec3(1.04,1.,.955),hw),cool,water*.8);
+  float hw=mix(uHue.w*pal,uHue.y,water); vec3 cool=hue(vec3(.74,.88,1.14),hw), warm=mix(hue(vec3(1.04,1.,.955),hw),cool,water*.8);
   vec3 col=alb*(warm*key*3.3+cool*(.30*fill+.14*form)*sky*mix(.46,1.,day)); col*=mix(1.,sky,.55)*mix(vec3(1.),hue(vec3(.80,.94,1.16),uHue.y),water);
-  if(water>.01){float open=water*(1.-min(berg,1.)), li2=mix(.34,1.,day)*mix(.75,1.15,form); col*=1.-.42*abyss*open; col+=(hue(vec3(.0024,.0046,.0070),uHue.y)*shelf+hue(plume,uHue.z)*mix(.011,.027,uHue.z))*open*li2;}
+  if(water>.01){col*=1.+clamp(streak*2.1,-.66,1.5)*sea; float open=sea*(1.-inl), li2=mix(.34,1.,day)*mix(.75,1.15,form); col*=1.-.42*abyss*open; col+=(hue(mix(vec3(.0042,.0080,.0118),mix(vec3(.006,.022,.036),vec3(.006,.062,.066),smoothstep(.80,.42,abs(n0.z))),real),uHue.y)*shelf*(1.+streak*.9)+vec3(.0015,.0105,.036)*real*(1.-.45*abyss)+hue(plume,uHue.z)*mix(.011,.027,uHue.z))*open*li2; col+=mix(vec3(.055,.060,.066),vec3(.17,.19,.20),real)*foam*sea*li2;}
+  col*=skin*mix(vec3(1.),vec3(.80,1.,1.42),ice*land*(1.-.75*day)*pal);   // snow under the Moon is blue
   // A soft shine: the edges of ridges, and a wide one on the water
-  vec3 Hv=normalize(uL+V); float nh=max(dot(n,Hv),0.), n0h=max(dot(n0,Hv),0.);
-  col+=mix(warm,cool,.35)*(pow(nh,26.)*.060*(.12+high+rock*.6+ice)*land*sky+(pow(n0h,8.)*.0030+pow(n0h,70.)*.010)*water*(1.-min(berg,1.)))*mix(min(key,1.3)*1.1,1.,.10)*mix(.35,1.,day);
-  // Coast: a thin bright edge, the land stands above the sea
-  float co=1.-abs(water*2.-1.); col+=hue(vec3(.62,.74,.90),uHue.w)*co*co*.026*(.30+form)*(1.-smoothstep(5.,14.,uZoom)*.6);
+  vec3 Hv=normalize(uL+V); float nh=max(dot(n,Hv),0.), n0h=max(dot(normalize(n0-wave*.22),Hv),0.);
+  col+=mix(warm,cool,.35)*(pow(nh,26.)*.060*(.12+high*(1.-.6*white)+rock*.6+ice*.6)*(1.-veg)*(1.-.7*wall*white)*land*sky+(pow(n0h,8.)*.0046*clamp(1.+streak*3.2,.15,3.)+pow(n0h,70.)*.012)*sea)*mix(min(key,1.3)*1.1,1.,.10)*mix(.35,1.,day);
+  // Coast: a thin bright edge, the land stands above the sea. Lakes have none: a small one would be nothing but edge and flicker
+  float co=(1.-abs(lake*2.-1.))*(1.-fresh)*smoothstep(.62,.26,bank); col+=hue(vec3(.62,.74,.90),uHue.w)*co*co*.026*(.30+form)*(1.-smoothstep(5.,14.,uZoom)*.6);
   // Day against night: the lit side brighter towards the Sun, the dark one nearly black; a soft glint of the Sun on the water, a thin warm line where it sets
-  float noon=max(sl,0.), dusk=exp(-pow((sl-.012)/.042,2.)), wet=water*(1.-min(berg,1.))*(1.-near), gn=max(dot(n0,normalize(uSun+V)),0.);
+  float noon=max(sl,0.), dusk=exp(-pow((sl-.012)/.042,2.)), wet=sea*(1.-near), gn=max(dot(normalize(n0-wave*.16),normalize(uSun+V)),0.);
   col*=mix(mix(.30,.62,water),mix(mix(1.42,1.75,noon),1.04,max(max(wet*.55,near*water),max(.92*smoothstep(.10,.60,high),ice)*land)),smoothstep(-.07,.13,sl));
   col+=hue(vec3(.30,.50,.90),uHue.y)*wet*.0075*smoothstep(-.02,.45,sl)+hue(vec3(.72,.86,1.),uHue.y)*(pow(gn,26.)*.016+pow(gn,150.)*.030)*wet*smoothstep(-.02,.20,sl);
-  col+=vec3(1.,.58,.32)*dusk*(.0010*land+.15*min(dot(col,vec3(.33)),.06));
-  // Cities by day: built-up ground, darker than the land, with a net of streets
-  if(uZoom>4.&&land>.5&&day>.01){float ur=smoothstep(.10,.85,li)*smoothstep(4.,12.,uZoom)*day*uCity; col*=1.-ur*.24; col+=vec3(.70,.78,.90)*st*ur*.022;}
+  col+=hue(vec3(.38,.60,1.),uHue.y)*inl*mix(.0062,.0135,real)*mix(vec3(1.),vec3(.95,1.02,.66),real)*smoothstep(-.06,.30,sl);   // a river and a lake hold the sky
+  col+=vec3(1.,.58,.32)*dusk*(.0010*land*(1.-.7*ice)+.15*min(dot(col,vec3(.33)),.06));
+  // Cities by day until the patterns are there: only a little lighter than the land
+  if(uZoom>4.&&land>.5&&day>.01){float ur=smoothstep(.10,.85,li)*smoothstep(4.,12.,uZoom)*day*uCity*(1.-uLife.w); col*=1.-ur*.12; col+=vec3(.70,.76,.86)*ur*.0045;}
   // Cities: only where it is night now
   if(uCity>.001&&sl<.03){
-    float gl=mb.a*mb.a, far=1.-smoothstep(2.,10.,uZoom), near=smoothstep(12.,50.,uZoom), dim=uCity*(1.-smoothstep(-.17,.03,sl))*1.25;
+    float gl=mb.a*mb.a, far=1.-smoothstep(2.,10.,uZoom), near=smoothstep(12.,50.,uZoom), dim=uCity*(1.-smoothstep(-.17,.03,sl))*1.25*(1.-.86*riv);
     li*=mix(1.,1.9,far); float full=mix(1.-exp(-li*1.25),.46*pow(li/(li+1.7),1.55),near); vec3 hot=mix(mix(vec3(1.,.48,.16),vec3(1.,.40,.095),near),mix(vec3(1.,.74,.42),vec3(1.,.60,.25),near),smoothstep(.15,mix(1.6,3.2,near),li));
-    full*=1.+w1*(st*2.1-.42);   // close up more of the light is in the streets
-    col+=(hot*full*.95+vec3(1.,.50,.19)*gl*mix(.022,.060,far)*mix(1.,.20,near))*dim;
+    float mid=smoothstep(4.5,11.,uZoom)*(1.-near); full/=1.+mix(1.5,2.2,smoothstep(1.2,3.,li))*mid*full; hot=mix(hot,vec3(1.,.53,.17),.9*mid*smoothstep(.2,1.2,li));   // a huge city is not one pale slab: its streets have to stand out of it
+    full*=1.-smoothstep(2.1,.62,pk)*uLife.w*mix(.45,.965,smoothstep(.10,.9,li)); full*=1.-.8*near*water;   // close up the light is in the lamps and the streets, only a glow is left between them
+    vec3 led=mix(mix(vec3(1.,.47,.15),vec3(1.,.72,.40),smoothstep(.10,.85,hot1)),vec3(.95,.93,.90),.75*smoothstep(.56,.70,nd(n0*520.).w)*smoothstep(.2,.9,hot1));
+    col+=(hot*full*.95+led*st*mix(.55,1.5,smoothstep(.05,1.4,li))*(1.-.55*grow)+mix(vec3(1.,.50,.19),vec3(1.,.66,.36),house)*roof*grow*.0125*smoothstep(.1,.9,li)+vec3(1.,.50,.19)*gl*mix(.022,.060,far)*mix(1.,.12,near))*dim;
+    // The light of a street falls on what stands beside it: the verge, the next crowns, the walls. In a wood the crowns hang over the road, and the light comes through between them
+    if(glim.x+glim.y>.0005){
+      float town=smoothstep(.04,.34,built), gap=mix(smoothstep(.40,.57,nd(n0*8200.).w),.5,smoothstep(.10,.30,pk)), over=smoothstep(.08,.45,woods)*uTown.y*(1.-town);
+      glim.x*=1.-over*(1.-gap*.9); glim.x*=1.-.5*hedge*(1.-gap)*(1.-town)*uTown.y;
+      col+=vec3(1.,.60,.28)*glim.y*max(mix(shade,house*2.,grow)-.12,0.)*(.35+.65*max(dot(n,normalize(uL*.8+n0*.5)),0.))*mix(.19,.034,town)*uLife.w*uTown.y*land; glim.y*=.13*mix(1.,mix(.42,1.,town),uTown.y);
+    }
+    // the crowns and fields round a town catch its light
+    if(uLife.x>.001){float by=min(gl*.9+.9*smoothstep(.02,1.2,li),1.); col+=vec3(1.,.60,.28)*by*uLife.x*land*max(mix(shade,house*2.,grow)-.18,0.)*(.35+.65*max(dot(n,normalize(uL*.8+n0*.5)),0.))*.021*.38*dim;}
   }
   if(uHeat.x>.001){vec2 two=soft(uHeatT,um,vec2(1024.,512.)).rg; float q=mix(two.x,two.y,uHeat.z); col=heat(col,q,min(fwidth(q),.2),.55+.75*smoothstep(-.2,1.1,dot(n,uL)),land);}
   // Air: distance and the edge of the globe
   float z=max(dot(n0,V),0.), rim=pow(1.-z,4.8), side=smoothstep(-.45,.75,sl);
   float fog=1.-exp(-max(length(uEye-vW)/uDist-1.25,0.)*.55*smoothstep(3.,9.,uZoom)); vec3 back=pow(uBack,vec3(2.2));
   col=mix(col,back+hue(vec3(.0030,.0045,.0068),uHue.x)*side,fog*.88); col+=(hue(vec3(.34,.58,1.),uHue.x)*rim*(.030+.30*side*side)+hue(vec3(.30,.50,.90),uHue.x)*pow(1.-z,2.1)*(.0045+.026*side)*(1.-.75*smoothstep(3.,9.,uZoom)))*uGlow*(1.-fog*.6);
-  col=vec3(1.)-exp(-col*2.3); col=pow(col,vec3(1./2.2));
+  col=vec3(1.)-exp(-col*2.3); col=pow(col,vec3(1./2.2)); col=max(col,pow(vec3(1.)-exp(-vec3(1.,.60,.25)*(glim.x+glim.y)*2.3),vec3(1./2.2)));
   o=vec4(col+(h2(gl_FragCoord.xy)-.5)/255.,1.);
 }`
 const BG_VS = `#version 300 es
@@ -150,15 +230,15 @@ const ball = (lon, lat) => {
 }
 export class Globe {
   /** dir: the full address of the folder with the pictures. onLost: the video card has given up, or the pictures everything starts from did not open; it has to be built anew. */
-  constructor(canvas, { dir, pad = canvas, onFrame, onLost, still = false, back = [0.0627, 0.0627, 0.0667] } = {}) {
+  constructor(canvas, { dir, pad = canvas, onFrame, onLost, still = false, back = [0.0627, 0.0627, 0.0667], light = false } = {}) {
     const g = (this.g = canvas.getContext('webgl2', { antialias: false, alpha: false, powerPreference: 'high-performance' }))
     if (!g)
       throw new Error('no webgl2')
     const look = {
-      relief: 0.4, city: 1, road: 1, fire: 1, weather: 1, aurora: 1, moon: 1, iss: 1, ice: 1, glow: 100 / 70, hueAir: 1, hueSea: 0.7, huePlankton: 0.3, hueRest: 0.35, lean: 1
+      relief: 0.4, city: 1, road: 1, fire: 1, weather: 1, aurora: 1, moon: 1, iss: 1, ice: 1, glow: 100 / 70, hueAir: 1, hueSea: 0.7, huePlankton: 0.3, hueRest: 0.35, lean: 1, life: 1, ground: 0, borders: 0
     }
     Object.assign(this, {
-      cv: canvas, pad, dir, onFrame, onLost, still, back, lon: 28, lat: 34, zoom: 1, rise: 0, lift: 0, paces: [], tier: 0, level: 0, rest: 20000, most: 120, due: 0, to: { zoom: 1 }, v: [0, 0], look, now: { ...look }, tiles: new Map(), fines: new Map(), shown: new Map(), over: new Set(), need: [], touched: -1e9, flight: null, spin: true, dirty: true, frames: [], scale: 1, slow: 0
+      cv: canvas, pad, dir, onFrame, onLost, still, back, lon: 28, lat: 34, zoom: 1, rise: 0, lift: 0, paces: [], tier: +light, level: +light, rest: 20000, most: light ? 60 : 120, light, side: light ? 677 : T, small: light ? 339 : T / 2, tops: light ? 1.5 : 2, due: 0, to: { zoom: 1 }, v: [0, 0], look, now: { ...look }, tiles: new Map(), fines: new Map(), shown: new Map(), over: new Set(), need: [], touched: -1e9, flight: null, spin: true, dirty: true, frames: [], scale: 1, slow: 0
     })
     this.clockX = g.getExtension('EXT_disjoint_timer_query_webgl2')
     try {
@@ -172,8 +252,12 @@ export class Globe {
     this.an = g.getExtension('EXT_texture_filter_anisotropic')
     this.maxA = this.an ? Math.min(8, g.getParameter(this.an.MAX_TEXTURE_MAX_ANISOTROPY_EXT)) : 1
     this.par = g.getExtension('KHR_parallel_shader_compile')
-    this.p = this.prog(VS, FS)
+    this.p = this.prog(VS, FS) // the Earth as it is from afar: ready in a second or two
+    this.other = null // the same for the other kind of card, when the quality goes over from one to the other
+    this.full = null // with the living ground, the sea and the cities: takes longer and is built behind the first one's back
     this.bg = this.prog(BG_VS, BG_FS)
+    if (this.par)
+      this.full = this.land() // side by side with the first one
     this.grids = [GRID, GRID / 2].map((G) => {
       const pts = [], ix = [], n = G + 3
       for (let j = -1; j < n - 1; j++)
@@ -201,17 +285,22 @@ export class Globe {
       return w
     })
     this.workers[0].busy++
-    this.workers[0].postMessage({ key: 'whole', dir })
+    this.workers[0].postMessage({ key: 'whole', dir, light })
     this.weather = new Weather(this, LIB, dir)
     this.sea = new Sea(this, dir)
+    this.life = new Life(this)
     this.rare = new Rare(this, LIB)
     this.heat = new Heat(this)
     this.aurora = new Aurora(this, LIB)
-    this.roads = new Roads(this, LIB, dir + 'roads.bin')
+    this.roads = new Roads(this, LIB)
+    this.sheet = new Sheet(this, LIB, VS)
+    this.borders = new Borders(this, LIB)
     this.fire = new Volcanoes(this, LIB)
     this.space = new Space(this, LIB, dir)
     fetch(dir + 'l.json').then((r) => r.json()).then((j) => {
       this.lit = { 4: new Set(j[4]), 5: new Set(j[5]) }
+      this.sheet.towns = new Set(j.towns)
+      this.sheet.faces = (j.faces || []).map(([w, s, dx, dy]) => ({ w, s, dx, dy, mid: ball(w + dx / 2, s + dy / 2), r: dy * 0.0175, layer: -1, k: 0, used: 0 }))
       this.dirty = true
     }).catch((e) => console.error('lights', e))
     this.input()
@@ -233,6 +322,8 @@ export class Globe {
   /** Starts building a program and does not wait for it: ok() says when it can be used. The page does not stand still meanwhile. */
   prog(vs, fs) {
     const g = this.g, p = g.createProgram()
+    if (this.light) // its pictures are half as large, and the programs reckon with their points
+      [vs, fs] = [vs, fs].map((s) => s.replace(/\b677\./g, '339.').replace(/\b1354\./g, '677.').replace(/\b3600\.\/\(2/g, '1800./(2').replace(/\*1024\.\/T\b/g, '*512./T'))
     p.sh = [[g.VERTEX_SHADER, vs], [g.FRAGMENT_SHADER, fs]].map(([t, s]) => {
       const x = g.createShader(t)
       g.shaderSource(x, s)
@@ -242,6 +333,12 @@ export class Globe {
     })
     g.bindAttribLocation(p, 0, 'a')
     g.linkProgram(p)
+    return p
+  }
+  /** The ground with everything on it, as full as the card can carry. */
+  land() {
+    const p = this.prog(VS, FS.replace('#version 300 es', '#version 300 es\n#define FULL' + (this.tier ? '\n#define WEAK' : '')))
+    p.weak = this.tier
     return p
   }
   ok(p) {
@@ -272,7 +369,7 @@ export class Globe {
     return v
   }
   size() {
-    const b = this.cv.getBoundingClientRect(), d = Math.min(2, devicePixelRatio || 1) * this.scale
+    const b = this.cv.getBoundingClientRect(), d = Math.min(this.tops, devicePixelRatio || 1) * this.scale
     this.w = b.width
     this.ch = b.height
     this.dpr = d
@@ -404,7 +501,7 @@ export class Globe {
       w.busy++
       t = { key, z, x, y, state: 0 }
       this.tiles.set(key, t)
-      w.postMessage({ key, z, x, y, dir: this.dir })
+      w.postMessage({ key, z, x, y, dir: this.dir, light: this.light })
     }
     t.used = this.last
     return t.state === 1 ? t : null
@@ -428,7 +525,7 @@ export class Globe {
   got(m) {
     if (m.heat)
       return this.heat.got(m)
-    const g = this.g, t = this.tiles.get(m.key) || this.fines.get(m.key)
+    const g = this.g, t = this.tiles.get(m.key) || this.fines.get(m.key), T = this.side, H = this.small
     if (m.error) {
       console.error(m.error)
       if (m.key === 'whole' || m.key[0] === '0') return this.onLost?.()
@@ -447,22 +544,35 @@ export class Globe {
         })
       return
     }
+    if (m.key === 'land' || m.key === 'face' || m.id?.startsWith?.('rv/'))
+      return this.sheet.got(m)
+    if (m.key === 'ways')
+      return this.roads.got(m)
+    if (m.key === 'grain')
+      return m.patches ? this.life.cover(m.patches) : this.life.got(m.grain, m.from)
     if (m.key === 'whole') {
       this.high = m.high
       ;(this.inbox ||= []).unshift(() => {
-        this.whole = [this.tex(g.RGBA, g.RGBA8, 3600, 1800, m.a, true), this.tex(g.RGBA, g.RGBA8, 3600, 1800, m.b, true)]
+        const t = (this.whole = g.createTexture())
+        g.bindTexture(g.TEXTURE_2D_ARRAY, t)
+        g.pixelStorei(g.UNPACK_ALIGNMENT, 1)
+        g.texStorage3D(g.TEXTURE_2D_ARRAY, 11, g.RGBA8, m.w, m.h, m.all.length)
+        m.all.forEach((a, i) => g.texSubImage3D(g.TEXTURE_2D_ARRAY, 0, 0, 0, i, m.w, m.h, 1, g.RGBA, g.UNSIGNED_BYTE, a))
+        for (const [k, v] of [[g.TEXTURE_WRAP_S, g.REPEAT], [g.TEXTURE_WRAP_T, g.CLAMP_TO_EDGE], [g.TEXTURE_MIN_FILTER, g.LINEAR_MIPMAP_LINEAR]])
+          g.texParameteri(g.TEXTURE_2D_ARRAY, k, v)
+        g.generateMipmap(g.TEXTURE_2D_ARRAY)
         this.dirty = true
       })
       return
     }
     if (t)
       for (const f of [
-        () => { t.r = this.tex(g.RGBA, g.RGBA8, T, T, m.rel, false, 6, g.UNSIGNED_BYTE, T / 2) }, () => {
+        () => { t.r = this.tex(g.RGBA, g.RGBA8, T, T, m.rel, false, 6, g.UNSIGNED_BYTE, H) }, () => {
           g.bindTexture(g.TEXTURE_2D, t.r)
           g.pixelStorei(g.UNPACK_ALIGNMENT, 1)
-          g.texSubImage2D(g.TEXTURE_2D, 0, 0, T / 2, T, T / 2, g.RGBA, g.UNSIGNED_BYTE, m.rel, T * T * 2)
+          g.texSubImage2D(g.TEXTURE_2D, 0, 0, H, T, T - H, g.RGBA, g.UNSIGNED_BYTE, m.rel, T * H * 4)
           g.generateMipmap(g.TEXTURE_2D)
-        }, () => { t.f = this.tex(g.RGBA, g.RGBA8, T / 2, T / 2, m.far) }, () => {
+        }, () => { t.f = this.tex(g.RGBA, g.RGBA8, H, H, m.far) }, () => {
           t.h = this.tex(g.RG, g.RG8, T, T, m.hgt)
           t.state = 1
           this.dirty = true
@@ -489,7 +599,7 @@ export class Globe {
           w.busy++
           q = { key, z: f, x: fx, y: fy, state: 0 }
           this.fines.set(key, q)
-          w.postMessage({ key, z: f, x: fx, y: fy, dir: this.dir })
+          w.postMessage({ key, z: f, x: fx, y: fy, dir: this.dir, light: this.light })
         }
       }
       if (q) {
@@ -535,7 +645,7 @@ export class Globe {
     const ny = Math.hypot(1, hy)
     const eyeL = len(c.eye)
     const edge = Math.acos(1 / eyeL) + Math.acos(1 / (1 + 0.0015 * this.up))
-    const most = (CORE * 1.25) / Math.min(1.5, this.dpr)
+    const most = (CORE * (this.light ? 0.8 : 1.25)) / Math.min(1.5, this.dpr)
     const go = (z, x, y) => {
       const d = 180 / 2 ** z
       const lat = 90 - (y + 0.5) * d
@@ -567,13 +677,14 @@ export class Globe {
   }
   sweep() {
     const old = [...this.fines.values()].filter((t) => t.state === 1).sort((a, b) => a.used - b.used)
-    for (const t of old.slice(0, Math.max(0, old.length - 28)))
+    for (const t of old.slice(0, Math.max(0, old.length - (this.light ? 12 : 28))))
       if (t.used < this.last - 500) {
         this.g.deleteTexture(t.l)
         this.fines.delete(t.key)
       }
     const all = [...this.tiles.values()].filter((t) => t.state === 1 && t.z > 1)
-    if (all.length <= MAXT)
+    const keep = this.light ? 12 : MAXT
+    if (all.length <= keep)
       return
     const inUse = new Set()
     for (const s of this.shown.values()) {
@@ -581,7 +692,7 @@ export class Globe {
       inUse.add(s.prev)
     }
     all.sort((a, b) => a.used - b.used)
-    for (const t of all.slice(0, all.length - MAXT)) {
+    for (const t of all.slice(0, all.length - keep)) {
       if (inUse.has(t) || t.used === this.last)
         continue
       for (const x of [t.r, t.f, t.h])
@@ -683,7 +794,7 @@ export class Globe {
     })
   }
   zoomTo(z) {
-    this.to.zoom = clamp(z, FAR * 0.8, NEAR)
+    this.to.zoom = clamp(z, FAR * 0.8, this.roads.limit(NEAR))
     this.dirty = true
   }
   fly(lon, lat, zoom, ms) {
@@ -698,10 +809,10 @@ export class Globe {
   step(t, dt) {
     if (this.flight) {
       const f = this.flight, k = clamp((t - f.t0) / f.ms, 0, 1), e = k < 0.5 ? 8 * k ** 4 : 1 - (-2 * k + 2) ** 4 / 2
-      const a = Math.log(f.from[2]), b = Math.log(f.to[2]), low = Math.min(a, b, Math.log(1.4))
+      const a = Math.log(f.from[2]), b = Math.log(f.to[2]), low = Math.min(a, b, Math.log(1.4)) // the way leads over a height that lets one see where it goes, and no higher
       this.lon = f.from[0] + (f.to[0] - f.from[0]) * e
       this.lat = f.from[1] + (f.to[1] - f.from[1]) * e
-      this.zoom = Math.exp(a + (b - a) * e - (Math.max(a, b) - low) * f.hop * Math.sin(Math.PI * e) * 0.75)
+      this.zoom = Math.exp(Math.max(low, a + (b - a) * e - ((a + b) / 2 - low) * f.hop * Math.sin(Math.PI * e) * 0.75))
       this.to.zoom = f.to[2]
       if (k >= 1)
         this.flight = null
@@ -774,7 +885,7 @@ export class Globe {
       job()
     if (worked && !job && gap < 400) {
       this.paced = (this.paced || 0) + gap
-      if (this.paces.push(gap) >= 60 || (this.paces.length >= 20 && this.paced > 900))
+      if (this.paces.push(gap) >= 60 || (this.paces.length >= 8 && this.paced > 900))
         this.fit(t)
     } // only the gaps after a picture of the Earth count
     // When only the weather moves, sixty pictures a second are enough, thirty when load is to be saved
@@ -804,7 +915,7 @@ export class Globe {
         this.was ??= mid
         if (this.level > 1 && mid > this.was * 0.9) {
           this.fixed = true
-          return this.rank(0)
+          return this.rank(+this.light)
         }
       }
       this.calm = t
@@ -812,15 +923,18 @@ export class Globe {
         this.rest *= 3
       const est = (i) => (ms ?? mid) / (this.level ? 1 : 1.5) * (STEPS[i][1] / this.scale) ** 2
       let to = this.level + 1
-      if (to < STEPS.length - 1 && est(to) > 14)
-        to++
+      while (to < STEPS.length - 1 && est(to) > 14)
+        to++ // a very slow card goes down at once, not step by step
       this.rank(to)
     } // no clock on the card: two steps without any gain mean it is not the card
     else if (late)
       this.calm = t
-    else if (this.level && ms !== undefined && ms * (STEPS[this.level - 1][1] / this.scale) ** 2 * (this.level === 1 ? 1.7 : 1.1) < 8.5 && t - (this.calm || 0) > this.rest) {
+    else if (this.level > +this.light && ms !== undefined && ms * (STEPS[this.level - 1][1] / this.scale) ** 2 * (this.level === 1 ? 1.7 : 1.1) < 8.5 && t - (this.calm || 0) > (ms * (STEPS[this.level - 1][1] / this.scale) ** 2 < 4.5 ? this.rest / 4 : this.rest)) {
+      let to = this.level - 1 // with plenty of time to spare several steps at once
+      while (to > 1 && ms * (STEPS[to - 1][1] / this.scale) ** 2 * 1.1 < 6)
+        to--
       this.calm = this.rose = t
-      this.rank(this.level - 1)
+      this.rank(to)
     }
   }
   rank(n) {
@@ -856,7 +970,7 @@ export class Globe {
   /** The picture, with smooth edges where the card can afford them: drawn on a sheet with four samples to a point and then laid on the canvas. */
   paint(t) {
     const g = this.g, w = this.cv.width, h = this.cv.height
-    if (this.tier || this.plain || !w || !h) {
+    if ((this.tier && !(this.light && this.level === 1)) || this.plain || !w || !h) { // a phone smooths edges almost for nothing
       this.fb = null
       g.bindFramebuffer(g.FRAMEBUFFER, null)
       return this.draw(t)
@@ -914,12 +1028,34 @@ export class Globe {
       this.dirty = true
       return
     }
+    if (!this.full)
+      this.full = this.land()
+    else if (this.p !== this.full && this.ok(this.full)) {
+      this.g.deleteProgram(this.p)
+      this.p = this.full
+    }
+    else if (this.p !== this.full && !this.full.bad)
+      this.dirty = true // or a map that stands still would not ask again
+    else if (this.p === this.full && this.full.weak !== this.tier) { // the quality has changed: the other program comes when it is ready
+      if (this.other?.weak !== this.tier) {
+        this.g.deleteProgram(this.other)
+        this.other = this.land()
+      }
+      if (this.ok(this.other)) {
+        this.g.deleteProgram(this.p)
+        this.p = this.full = this.other
+        this.other = null
+      }
+      else if (this.other.bad)
+        this.full.weak = this.tier
+      this.dirty = true
+    }
     const g = this.g
     const c = (this.eye = this.cam(this.lon, this.lat, this.zoom))
     const sun = this.sun()
     const l = add(add(c.E, -0.62, c.N, 0.56), 1, c.P, 0.50)
     const L = l.map((x) => x / len(l))
-    const near = Math.min(1, Math.log(this.zoom) / Math.log(26))
+    const near = clamp(Math.log(this.zoom) / Math.log(26), -0.07, 1) // never less than from the farthest place: the air would fill the whole sky
     const w = this.weather
     const dt = this.still ? 0 : Math.min(0.1, (t - (this.drew ?? t)) / 1000)
     w.live(dt, sun)
@@ -941,7 +1077,8 @@ export class Globe {
       g.uniform3fv(u.uD, c.Z)
       g.uniform3fv(u.uBack, this.back)
       const n = this.now
-      g.uniform4f(u.uHue, n.hueAir, n.hueSea, n.huePlankton, n.hueRest)
+      const full = Math.max(0, n.ground * 2 - 1), to = (a, b) => a + (b - a) * full // the whole Earth in colour, not the land alone
+      g.uniform4f(u.uHue, n.hueAir, to(n.hueSea, 1), to(n.huePlankton, 0.85), to(n.hueRest, 1))
     }
     const air = () => {
       g.useProgram(this.bg)
@@ -956,6 +1093,7 @@ export class Globe {
       this.space.moon(u, c, sun)
       g.drawArrays(g.TRIANGLES, 0, 3)
     }
+    this.roads.step(dt, NEAR)
     this.want(0, 0, 0)
     this.want(0, 1, 0)
     this.need = []
@@ -976,7 +1114,7 @@ export class Globe {
           this.dirty = true
       } // the coarser pieces round the view, for the way back
     this.stat = {
-      z: list.reduce((a, q) => Math.max(a, q.z), 0), drawn: 0, waiting: 1, tiles: this.tiles.size, mb: Math.round([...this.tiles.values()].filter((q) => q.state === 1).length * 17.1 + [...this.fines.values()].filter((q) => q.state === 1).length * 2.4 + 100), pieces: list.length
+      z: list.reduce((a, q) => Math.max(a, q.z), 0), drawn: 0, waiting: 1, tiles: this.tiles.size, mb: Math.round([...this.tiles.values()].filter((q) => q.state === 1).length * 17.1 + [...this.fines.values()].filter((q) => q.state === 1).length * 2.4 + 156), pieces: list.length
     }
     if (!this.whole) {
       air()
@@ -984,41 +1122,8 @@ export class Globe {
       return
     }
     const net = this.grids[this.tier ? 1 : 0]
-    g.enable(g.DEPTH_TEST)
-    g.useProgram(this.p)
-    g.bindVertexArray(net.v)
-    let u = this.p.u
-    g.uniform1f(u.uGrid, net.k)
-    lookOut(u)
-    const n = this.now, up = this.up
-    g.uniform4f(u.uK, c.F / (this.w / 2), c.F / (this.h / 2), c.D * 0.25, c.D + 2.6)
-    g.uniform3fv(u.uL, L)
-    g.uniform3fv(u.uSun, sun)
-    g.uniform1f(u.uUp, up)
-    this.fire.calm(u)
-    g.uniform1f(u.uEx, n.relief * (16 - 7 * near))
-    g.uniform1f(u.uExM, n.relief * 62 * (1 - near) ** 1.7)
-    g.uniform1f(u.uGlow, n.glow)
-    w.ground(u, sun, this.tier ? 0 : w.show)
-    this.sea.bind(u, dt)
-    this.heat.bind(u, dt, t)
-    g.uniform1f(u.uCity, n.city)
-    g.uniform1f(u.uAO, Math.min(1, n.relief * 1.9))
-    g.uniform1f(u.uZoom, this.zoom)
-    g.uniform1f(u.uDist, c.D)
-    ;['rA', 'fA', 'hA', 'rB', 'fB', 'hB', 'mA', 'mB'].forEach((k, i) => g.uniform1i(u[k], i))
-    const bind = (i, x) => {
-      g.activeTexture(g.TEXTURE0 + i)
-      g.bindTexture(g.TEXTURE_2D, x)
-    }
-    bind(6, this.whole[0])
-    bind(7, this.whole[1])
-    g.uniform1i(u.lA, 9)
-    bind(9, w.blank)
-    const keep = new Set()
+    const keep = new Set(), jobs = [] // the pieces of ground in sight
     let drawn = 0, waiting = this.need.length
-    g.uniform1i(u.lB, 13)
-    bind(13, w.blank)
     for (const { z, x, y } of list) {
       const key = `${z}/${x}/${y}`, b = this.best(z, x, y)
       if (!b) {
@@ -1061,10 +1166,49 @@ export class Globe {
         this.dirty = true
       else
         s.prev = s.cur
-      g.uniform4f(u.uBox, (-180 + x * d) * RAD, (90 - y * d) * RAD, d * RAD, -d * RAD)
-      g.uniform4fv(u.uA, this.uv(s.cur, z, x, y))
-      g.uniform4fv(u.uB, this.uv(s.prev, z, x, y))
-      g.uniform1f(u.uMix, ease(k))
+      jobs.push({ key, s, t, f, z, x, y, box: [(-180 + x * d) * RAD, (90 - y * d) * RAD, d * RAD, -d * RAD], a: this.uv(s.cur, z, x, y), b: this.uv(s.prev, z, x, y), mix: ease(k), hA: s.cur.h, hB: s.prev.h })
+    }
+    this.sheet.draw(lookOut2, sun, c, dt, jobs, net)
+    g.enable(g.DEPTH_TEST)
+    g.useProgram(this.p)
+    g.bindVertexArray(net.v)
+    let u = this.p.u
+    g.uniform1f(u.uGrid, net.k)
+    lookOut(u)
+    const n = this.now, up = this.up
+    g.uniform4f(u.uK, c.F / (this.w / 2), c.F / (this.h / 2), c.D * 0.25, c.D + 2.6)
+    g.uniform3fv(u.uL, L)
+    g.uniform3fv(u.uSun, sun)
+    g.uniform1f(u.uUp, up)
+    this.fire.calm(u)
+    g.uniform1f(u.uEx, n.relief * (16 - 7 * near))
+    g.uniform1f(u.uExM, n.relief * 62 * (1 - near) ** 1.7)
+    g.uniform1f(u.uGlow, n.glow)
+    w.ground(u, sun, this.tier ? 0 : w.show)
+    this.sea.bind(u, dt)
+    this.heat.bind(u, dt, t)
+    this.life.bind(u, dt)
+    this.sheet.bind(u)
+    g.uniform1f(u.uCity, n.city)
+    g.uniform1f(u.uAO, Math.min(1, n.relief * 1.9))
+    g.uniform1f(u.uZoom, this.zoom)
+    g.uniform1f(u.uDist, c.D)
+    ;['rA', 'fA', 'hA', 'rB', 'fB', 'hB', 'mA'].forEach((k, i) => g.uniform1i(u[k], i))
+    const bind = (i, x) => {
+      g.activeTexture(g.TEXTURE0 + i)
+      g.bindTexture(g.TEXTURE_2D, x)
+    }
+    g.activeTexture(g.TEXTURE6)
+    g.bindTexture(g.TEXTURE_2D_ARRAY, this.whole)
+    g.uniform1i(u.lA, 9)
+    bind(9, w.blank)
+    g.uniform1i(u.lB, 13)
+    bind(13, w.blank)
+    for (const { s, f, z, x, y, box: at, a, b, mix } of jobs) {
+      g.uniform4fv(u.uBox, at)
+      g.uniform4fv(u.uA, a)
+      g.uniform4fv(u.uB, b)
+      g.uniform1f(u.uMix, mix)
       const fk = clamp((t - s.ft) / 350, 0, 1)
       const fp = fk < 1 && s.fp?.state === 1 && this.fines.has(s.fp.key) ? s.fp : null
       const box = (q) => {
@@ -1113,6 +1257,7 @@ export class Globe {
     if (!this.hot)
       this.heatUp()
     if (drawn) {
+      this.borders.draw(lookOut2, c, dt)
       this.fire.ground(lookOut2, L, sun, c)
       this.roads.draw(lookOut2, sun, c, dt)
       w.draw(lookOut2, L, sun)
@@ -1123,7 +1268,7 @@ export class Globe {
     }
     Object.assign(this.stat, { drawn, waiting })
   }
-  /** The first use of a program costs a card two or three pictures. So each one is used once behind the curtain, one in a picture: roads, lightning, tornadoes, volcanoes and meteors then appear without a stumble. */
+  /** The first use of a program costs a card two or three pictures. So each one is used once behind the curtain, one in a picture: roads, lightning, volcanoes and meteors then appear without a stumble. */
   heatUp() {
     const g = this.g
     const w = this.weather
@@ -1132,7 +1277,8 @@ export class Globe {
     const strip = (n, many) => () => (many ? g.drawArraysInstanced(g.TRIANGLE_STRIP, 0, n, many) : g.drawArrays(g.TRIANGLE_STRIP, 0, n))
     const net = (n) => () => g.drawElements(g.TRIANGLES, n, g.UNSIGNED_SHORT, 0)
     this.cold ||= [
-      [this.roads.p, this.roads.dummy(), strip(4, 1), g.ONE, g.MAX], [w.pb, w.quad, strip(4), g.ONE], [w.pt, w.tube.v, net(w.tube.n), g.ONE_MINUS_SRC_ALPHA], [r.ps, r.quad, strip(4), g.ONE], [r.pf, r.way, strip(98), g.ONE], [f.pc, f.cone, net(f.n), g.ONE_MINUS_SRC_ALPHA], [f.ps, f.quad, strip(4, 64), g.ONE_MINUS_SRC_ALPHA], [f.pe, f.quad, strip(4), g.ONE], [f.pf, f.drops, () => g.drawArrays(g.POINTS, 0, 420), g.ONE]
+      [this.roads.p, this.roads.dummy(), strip(4, 1), g.ONE, g.MAX], [w.pb, w.quad, strip(4), g.ONE], [r.ps, r.quad, strip(4), g.ONE], [r.pf, r.way, strip(98), g.ONE], [f.pc, f.cone, net(f.n), g.ONE_MINUS_SRC_ALPHA], [f.ps, f.quad, strip(4, 64), g.ONE_MINUS_SRC_ALPHA], [f.pe, f.quad, strip(4), g.ONE], [f.pf, f.drops, () => g.drawArrays(g.POINTS, 0, 420), g.ONE],
+      ...this.sheet.cold(),
     ]
     this.dirty = true
     const i = this.cold.findIndex((q) => q[0].bad || this.ok(q[0]))

@@ -98,6 +98,10 @@ export function EarthSettings({ ref, cfg, visual, save, notes, onNotes, onView, 
             />
           </Line>
         )}
+        <Switch checked={!!visual.landColor} onChange={(landColor) => set({ landColor })} label="Цветной режим Земли" hint="суша, океан и льды в настоящих цветах" />
+        <Switch checked={!!visual.borders} onChange={(borders) => set({ borders })} label="Границы стран" hint="пунктиром те, о которых спорят" />
+        <Switch checked={!!visual.countries} onChange={(countries) => set({ countries })} label="Названия стран" />
+        <Switch checked={!!visual.cities} onChange={(cities) => set({ cities })} label="Названия городов" hint="чем ближе, тем их больше" />
         <Switch checked={visual.economy} onChange={(economy) => set({ economy })} label="Режим экономии" hint="без погоды, сияния, Луны и МКС" />
       </div>
       <details>
@@ -114,7 +118,8 @@ export function EarthSettings({ ref, cfg, visual, save, notes, onNotes, onView, 
       <details>
         <summary>Откуда данные</summary>
         <p>
-          Высоты: NOAA ETOPO 2022. Берега, озёра и дороги: Natural Earth. Светлота суши: NASA Earth Observatory. Планктон: NASA MODIS. Морской лёд: NSIDC.
+          Высоты: NOAA ETOPO 2022. Берега, озёра, границы и названия: Natural Earth. Светлота суши: NASA Earth Observatory. Планктон: NASA MODIS. Морской лёд: NSIDC.
+          Рисунок песков, полей, льдов, гор и городов: обработанные снимки Copernicus Sentinel-2 (2022–2026) и Landsat. Дороги, улицы и реки: © участники OpenStreetMap (ODbL), Overture Maps. Леса, поля, озёра и города: © ESA WorldCover 2021.
           Луна: NASA SVS. Орбита МКС: CelesTrak. Огни городов: VIIRS 2024, EOG, T. Hengl,{' '}
           <a href="https://doi.org/10.5281/zenodo.17294744" target="_blank" rel="noopener noreferrer">
             CC BY 4.0

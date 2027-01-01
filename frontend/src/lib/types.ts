@@ -1798,6 +1798,12 @@ export interface MapVisual {
   colors?: Partial<Record<MapKind, string>>
   /** Rare sights: a rocket launch, meteors, storms, a comet. */
   events?: boolean
+  /** The living Earth: the land in its own colours; missing: graphite. */
+  landColor?: boolean
+  /** Borders of countries, their names, the names of cities. */
+  borders?: boolean
+  countries?: boolean
+  cities?: boolean
 }
 
 export type Tracer = 'comet' | 'pulse' | 'dash' | 'beam' | 'flow' | 'wave'

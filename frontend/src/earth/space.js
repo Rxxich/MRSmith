@@ -124,7 +124,7 @@ export class Space {
       globe.dirty = true
     })
     img.onerror = () => console.error('moon')
-    img.src = dir + 'moon.webp'
+    img.src = dir + 'moon.avif'
   }
   /** Where the station is: on axes that turn with the Earth, in radii of the Earth. */
   station(ms) {

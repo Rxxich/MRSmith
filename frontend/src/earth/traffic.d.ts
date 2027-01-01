@@ -50,6 +50,8 @@ export class Traffic {
   tracer: Record<MapKind, number>
   lights: boolean
   bright: number
+  /** Names of countries and of cities: 1 where they are shown. */
+  places: { on: [number, number] }
   /** From clear to seen, 0 to 1. */
   ready: number
   set(globe: Globe, arcs: Arc[], dots: Dot[], rules: Rules): void

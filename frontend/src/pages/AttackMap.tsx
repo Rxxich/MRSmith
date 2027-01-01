@@ -7,7 +7,8 @@ import { count, fmtClock, fmtNum } from '../lib/format'
 import { useAsync, useInterval, useNow, useTitle } from '../lib/hooks'
 import { MAP_KINDS, kindCount, layerColors } from '../lib/security'
 import type { HeatCell, MapData, MapEvent, MapKind, MapPoint, MapSettings, MapVisual, NodeList } from '../lib/types'
-import { Button, CopyChip, Loading, Notice, Segmented } from '../ui/core'
+import { Button, CopyChip, Notice, Segmented } from '../ui/core'
+import { EarthGhostPage } from '../ui/earthghost'
 import { Pager, usePages } from '../ui/pager'
 import { useOverlay } from '../ui/overlay'
 import { OwnerLine, useIPInfo } from '../ui/ipinfo'
@@ -443,7 +444,7 @@ export default function AttackMap() {
   if (onEarth)
     return (
       <LayerColors.Provider value={layerColors(visual)}>
-        <Suspense fallback={<Loading>Карта загружается…</Loading>}>
+        <Suspense fallback={<EarthGhostPage />}>
           <EarthMap
             all={allNodes.data?.nodes || EMPTY_NODES}
             node={node}

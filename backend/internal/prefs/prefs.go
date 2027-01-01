@@ -85,6 +85,14 @@ type MapVisual struct {
 	// Events: rare sights on the map (a rocket launch, meteors, storms, a
 	// comet). Off unless turned on.
 	Events bool `json:"events,omitempty"`
+	// LandColor gives the land of the living Earth its own colours; by default
+	// it is graphite.
+	LandColor bool `json:"landColor,omitempty"`
+	// Borders of countries on the living Earth, their names and the names of
+	// cities. Off unless turned on.
+	Borders   bool `json:"borders,omitempty"`
+	Countries bool `json:"countries,omitempty"`
+	Cities    bool `json:"cities,omitempty"`
 }
 
 // Tracers are the looks a tracer may have.

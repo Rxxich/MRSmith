@@ -573,8 +573,8 @@ func TestAlertsGuardAndMap(t *testing.T) {
 	}
 	// the look of the map is saved with the rest
 	v := map[string]any{"nightLights": false, "atmosphere": true, "spin": true, "spinSpeed": 3, "arcs": true, "heat": true, "heatDays": 30,
-		"iss": false, "glow": 80, "maxBursts": 20, "economy": true, "events": true}
-	if _, b := e.do("PUT", "/api/security/map/settings", map[string]any{"liveOnly": true, "liveMinutes": 15, "visual": v}, nil); !strings.Contains(string(b), `"economy":true`) || !strings.Contains(string(b), `"heatDays":30`) || !strings.Contains(string(b), `"events":true`) {
+		"iss": false, "glow": 80, "maxBursts": 20, "economy": true, "events": true, "landColor": true, "borders": true, "countries": true, "cities": true}
+	if _, b := e.do("PUT", "/api/security/map/settings", map[string]any{"liveOnly": true, "liveMinutes": 15, "visual": v}, nil); !strings.Contains(string(b), `"economy":true`) || !strings.Contains(string(b), `"heatDays":30`) || !strings.Contains(string(b), `"events":true`) || !strings.Contains(string(b), `"landColor":true,"borders":true,"countries":true,"cities":true`) {
 		t.Fatalf("visual: %s", b)
 	}
 	v["heatDays"] = 12

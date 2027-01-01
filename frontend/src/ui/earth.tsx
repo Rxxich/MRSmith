@@ -6,10 +6,11 @@ import { SIGNS } from '../earth/signs'
 import { type Arc, type Dot, KINDS, TRACERS, Traffic } from '../earth/traffic.js'
 import { layerColors } from '../lib/security'
 import type { HeatCell, MapEvent, MapKind, MapNode, MapPoint, MapVisual } from '../lib/types'
+import { EarthGhost } from './earthghost'
 import type { MapItem } from './worldmap'
 
 /** Pictures of the Earth: public/earth. A browser keeps them for good, so changed ones go into a folder with the next number. */
-const FILES = 'earth/1/'
+const FILES = 'earth/2/'
 
 /** Lines that stand all the time, of the busiest ways only: with all of them the Earth would sit in a cage of wire. The others show their way behind their light. */
 const STANDING: Record<MapKind, number> = { crowdsec: 22, guard: 22, list: 22, client: 34, out: 22 }
@@ -20,6 +21,9 @@ const PACE = [0, 0.5, 1, 2.2]
 
 /** How often the Earth is built anew when the video card gives up, before the page gives up too. */
 const TRIES = 2
+
+/** A phone or a tablet: it is held in hands, runs on a battery and has a few hundred megabytes for a page. */
+const handheld = () => window.matchMedia('(pointer: coarse) and (hover: none)').matches
 
 let able: boolean | undefined
 /** Whether a video card can draw it here: a processor doing its work would manage a picture in a second or two. */
@@ -120,6 +124,7 @@ export function Earth(p: Props) {
   const [epoch, setEpoch] = useState(0)
   const tries = useRef(0)
   const [slow, setSlow] = useState(false)
+  const [there, setThere] = useState(false)
   const [tip, setTip] = useState<MapItem | null>(null)
 
   useEffect(() => {
@@ -214,6 +219,7 @@ export function Earth(p: Props) {
         dir: new URL(FILES, document.baseURI).href,
         pad: box,
         still,
+        light: handheld(),
         onLost: again,
         onFrame: (ms, g) => {
           if (!g.eye) return
@@ -253,11 +259,12 @@ export function Earth(p: Props) {
         if (globe!.stat?.drawn && (globe!.hot || performance.now() - began > 6000)) {
           earth.classList.add('is-on')
           setSlow(false)
+          setThere(true)
           // it has held for a while: a failure days later starts the count anew
           timers.push(window.setTimeout(() => (tries.current = 0), 60_000))
           return
         }
-        if (performance.now() - began > 1500) setSlow(true)
+        if (performance.now() - began > 2500) setSlow(true)
         timers.push(window.setTimeout(show, 50))
       }
       show()
@@ -283,6 +290,7 @@ export function Earth(p: Props) {
 
     return () => {
       over = true
+      setThere(false)
       engine.current = null
       for (const t of timers) window.clearTimeout(t)
       box.removeEventListener('pointerdown', press)
@@ -379,6 +387,9 @@ export function Earth(p: Props) {
     globe.pace = PACE[visual.spinSpeed] ?? 1
     globe.lazy = visual.economy
     for (const k of ['weather', 'aurora', 'moon', 'iss', 'fire', 'road'] as const) globe.look[k] = visual.economy ? 0 : 1
+    globe.look.ground = visual.landColor ? 1 : 0
+    globe.look.borders = visual.borders ? 1 : 0
+    traffic.places.on = [visual.countries ? 1 : 0, visual.cities ? 1 : 0]
     globe.dirty = true
   }, [visual, epoch])
 
@@ -437,12 +448,8 @@ export function Earth(p: Props) {
 
   return (
     <>
+      <EarthGhost gone={there} text={slow ? 'Земля загружается' : ''} />
       <div className="earth-pad" ref={host} />
-      {slow && (
-        <p className="earth-wait small" role="status">
-          Карта загружается…
-        </p>
-      )}
       <div className="earth-tip glass" ref={tipBox} hidden={!tip}>
         {tip && p.renderTip(tip)}
       </div>

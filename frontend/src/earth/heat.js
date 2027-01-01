@@ -1,11 +1,11 @@
-// The heat: where unwanted traffic came from over the days asked for. A deep red glow in the ground itself with level lines, like heights on a map, so it is not taken for the gold of the cities.
+// The heat: where unwanted traffic came from over the days asked for. A deep red glow in the ground itself with level lines, like heights on a map, so it is not taken for the gold of the cities. It says something about countries, not about streets: close up only a breath of it is left, and the ground is seen.
 export const HEAT = `
 uniform sampler2D uHeatT; uniform vec3 uHeat;   // the picture before and the one now; how much, how near, how far from one to the other
 vec3 heat(vec3 col, float q, float fw, float form, float land){
   float hot=smoothstep(.22,.80,q); vec3 e=mix(vec3(.60,.016,.030),vec3(1.,.17,.075),hot);
   float f=q*5.+.12, line=(1.-smoothstep(.30,1.15,abs(fract(f)-.5)/max(fw*5.,1e-5)))*smoothstep(.06,.14,q)*(1.-smoothstep(.10,.28,fw*5.));
   float l=dot(col,vec3(.3,.5,.2)), day=smoothstep(.05,.30,l), g=smoothstep(0.,.9,q)*(.055+.115*hot)*form;   // by day the ground turns brick red instead of glowing: light on light would be pink
-  col=mix(col,mix(col*vec3(.92,.42,.37)*.84,vec3(l)*vec3(.74,.15,.12),hot),smoothstep(.02,.55,q)*mix(.45,.74,day)*mix(1.,.80,uHeat.y)*uHeat.x); return col+e*(g*mix(1.,.55,uHeat.y)*(1.-.72*day)+line*(.014+.055*hot))*uHeat.x;
+  col=mix(col,mix(col*vec3(.92,.42,.37)*.84,vec3(l)*vec3(.74,.15,.12),hot),smoothstep(.02,.55,q)*mix(.45,.74,day)*mix(1.,.05,uHeat.y)*uHeat.x); return col+e*(g*mix(1.,.008,uHeat.y)*(1.-.72*day)+line*(.014+.055*hot)*mix(1.,.45,uHeat.y))*uHeat.x;
 }`
 export class Heat {
   constructor(globe) {
@@ -72,7 +72,7 @@ export class Heat {
     g.activeTexture(g.TEXTURE0 + 14)
     g.bindTexture(g.TEXTURE_2D, this.t || this.none)
     g.uniform1i(u.uHeatT, 14)
-    const z = Math.min(1, Math.max(0, Math.log(o.zoom / 3) / Math.log(8)))
+    const z = Math.min(1, Math.max(0, Math.log(o.zoom / 3) / Math.log(5)))
     g.uniform3f(u.uHeat, this.k * this.k * (3 - 2 * this.k), z, this.mix * this.mix * (3 - 2 * this.mix))
   }
 }

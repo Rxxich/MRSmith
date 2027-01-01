@@ -1,0 +1,130 @@
+/* What stands in the place of the Earth until it has been loaded: a dim globe
+   of the same size, with a light going round its edge. */
+
+.earth-ghost-page {
+  position: fixed;
+  inset: 0 0 0 var(--menu);
+  overflow: clip;
+  background: var(--sunk);
+}
+
+.earth-ghost {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  overflow: clip;
+  container-type: size;
+  pointer-events: none;
+  transition: opacity 0.9s;
+}
+
+.earth-ghost > * {
+  grid-area: 1 / 1;
+}
+
+.earth-ghost > div {
+  position: relative;
+  width: 86cqmin;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: radial-gradient(circle at 42% 34%, #24272d 0%, #1b1d22 46%, #131519 78%, #0f1114 100%);
+  box-shadow:
+    inset 0 0 7cqmin rgb(86 138 224 / 0.16),
+    0 0 0 1px rgb(128 170 240 / 0.16),
+    0 0 6cqmin rgb(74 126 214 / 0.2);
+}
+
+.earth-ghost svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  fill: none;
+  stroke: rgb(166 188 226 / 0.13);
+  stroke-width: 1;
+}
+
+.earth-ghost path {
+  vector-effect: non-scaling-stroke;
+}
+
+/* the light on the edge */
+.earth-ghost i {
+  position: absolute;
+  inset: -1px;
+  border-radius: 50%;
+  background: conic-gradient(transparent 62%, rgb(140 184 255 / 0.5) 96%, rgb(196 219 255 / 0.9) 99.5%, transparent 100%);
+  mask: radial-gradient(closest-side, transparent calc(100% - 2.5px), #000 calc(100% - 1.5px));
+  animation: spin 2.6s linear infinite;
+}
+
+.earth-ghost p {
+  margin: 0;
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: rgb(19 21 25 / 0.82);
+  color: var(--ink-2);
+  font-size: 13px;
+  animation: fade-in 0.4s;
+}
+
+.earth-ghost.is-gone {
+  opacity: 0;
+  visibility: hidden;
+  transition:
+    opacity 0.9s,
+    visibility 0s 0.9s;
+}
+
+.earth-ghost.is-gone i {
+  animation: none;
+}
+
+.earth-ghost-bars {
+  position: absolute;
+  left: 20px;
+  top: 16px;
+  display: flex;
+  gap: 10px;
+}
+
+.earth-ghost-bars i {
+  height: 40px;
+  border-radius: 12px;
+  background: rgb(255 255 255 / 0.05);
+  animation: pulse 1.8s ease-in-out infinite;
+}
+
+.earth-ghost-bars i:nth-child(1) {
+  width: 132px;
+}
+
+.earth-ghost-bars i:nth-child(2) {
+  width: 176px;
+  animation-delay: 0.15s;
+}
+
+.earth-ghost-bars i:nth-child(3) {
+  width: 420px;
+  animation-delay: 0.3s;
+}
+
+@media (width < 760px) {
+  .earth-ghost-page {
+    inset: 0;
+  }
+
+  .earth-ghost-bars i:nth-child(3) {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .earth-ghost,
+  .earth-ghost-bars i,
+  .earth-ghost i {
+    animation: none;
+    transition: none;
+  }
+}

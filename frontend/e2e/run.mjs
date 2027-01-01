@@ -1070,11 +1070,21 @@ async function run() {
       if (over.length) throw new Error(`At ${w} px one lies over another: ${over}`)
     }
     await page.size(1366, 860)
+    await page.click('button', 'Карта на весь экран')
+    await page.until('the whole screen', `document.documentElement.classList.contains('earth-wide') && !document.querySelector('.side')?.offsetWidth`)
+    // a browser without a window does not give the screen: the page says so
+    await page.until('the screen or a word about it', `document.fullscreenElement || [...document.querySelectorAll('.toast')].some((t) => t.innerText.includes('весь экран'))`)
+    await page.click('button', 'Выйти из полного экрана')
+    await page.until('the menu again', `!document.documentElement.classList.contains('earth-wide') && document.querySelector('.side').offsetWidth`)
     await page.click('button', 'Журнал')
     await page.until('the journal', `document.querySelector('.earth-journal.is-open')`)
     await page.click('button', 'Свернуть журнал')
     await page.until('the journal to close', `!document.querySelector('.earth-journal.is-open')`)
     await page.click('button', 'Настройки карты')
+    // borders and names come with their switches
+    for (const name of ['Границы стран', 'Названия стран', 'Названия городов']) await page.click('.earth-menu label', name)
+    await page.until('the borders and the names', `['borders.bin', 'places.bin'].every((f) => performance.getEntriesByType('resource').some((e) => e.name.endsWith(f)))`)
+    for (const name of ['Границы стран', 'Названия стран', 'Названия городов']) await page.click('.earth-menu label', name)
     await page.click('.earth-menu button', 'Плоская')
     await page.until('the flat map', `!document.querySelector('.earth') && document.querySelector('main canvas')`)
     await page.click('.wm-side button', 'Земля')

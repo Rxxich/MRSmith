@@ -9,6 +9,7 @@ import { Notice } from '../ui/core'
 import { Roll } from '../ui/counter'
 import { Earth, type EarthHandle, earthRuns } from '../ui/earth'
 import type { OwnerLine } from '../ui/ipinfo'
+import { useOverlay } from '../ui/overlay'
 import { Menu } from '../ui/menu'
 import type { MapItem } from '../ui/worldmap'
 import { EarthJournal } from './EarthJournal'
@@ -30,6 +31,8 @@ const EVENTS: [string, string, string] = ['событие', 'события', '�
 const PLACES: [string, string, string] = ['место', 'места', 'мест']
 /** A node stays red this long after the last blow. */
 const ALARM_MS = 20_000
+/** So long after the last touch everything over the Earth goes away on the whole screen, ms. */
+const CALM = 3500
 
 interface Props {
   /** Every node of the panel, for the filter. */
@@ -90,6 +93,7 @@ export default function EarthMap(p: Props) {
   const [settings, setSettings] = useState(p.settings)
   const [open, setOpen] = useState(false)
   const [wide, setWide] = useState(false)
+  const [still, setStill] = useState(false)
   const [zoomed, setZoomed] = useState(false)
   const [inset, setInset] = useState({ top: 70, bottom: 0 })
   const [notes, setNotes] = useState(savedNotes)
@@ -107,6 +111,56 @@ export default function EarthMap(p: Props) {
     document.documentElement.classList.toggle('earth-wide', wide)
     return () => document.documentElement.classList.remove('earth-wide')
   }, [wide])
+
+  // ---- only the Earth: it takes the whole screen, and what lies over it goes away while nobody touches anything
+
+  const { toast } = useOverlay()
+  const asked = useRef(0)
+  const look = () => {
+    setWide(true)
+    document.documentElement.requestFullscreen?.({ navigationUI: 'hide' }).catch(() => {})
+    // A phone by Apple and a browser built into another program do not give the screen, and some of them do not even answer: there the map takes the whole page
+    asked.current = window.setTimeout(() => {
+      if (!document.fullscreenElement && !matchMedia('(display-mode: fullscreen)').matches) toast('Этот браузер не отдаёт весь экран. В Chrome, Edge или Firefox карта откроется полностью.')
+    }, 1200)
+  }
+  const leave = () => {
+    window.clearTimeout(asked.current)
+    setWide(false)
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {})
+  }
+  useEffect(() => {
+    if (!wide) return
+    const changed = () => document.fullscreenElement || setWide(false)
+    document.addEventListener('fullscreenchange', changed)
+    return () => {
+      window.clearTimeout(asked.current)
+      document.removeEventListener('fullscreenchange', changed)
+      if (document.fullscreenElement) document.exitFullscreen().catch(() => {})
+    }
+  }, [wide])
+  const busy = settings || open || !!selected
+  useEffect(() => {
+    if (!wide || busy) return
+    let timer = 0
+    const wake = () => {
+      setStill(false)
+      window.clearTimeout(timer)
+      timer = window.setTimeout(() => {
+        // a menu is open, or somebody goes through the buttons with the keyboard
+        if (document.querySelector(':popover-open, dialog[open], .earth :is(button, a, input):focus-visible')) wake()
+        else setStill(true)
+      }, CALM)
+    }
+    const signs = ['pointermove', 'pointerdown', 'keydown', 'wheel'] as const
+    for (const s of signs) window.addEventListener(s, wake, { passive: true, capture: true })
+    wake()
+    return () => {
+      window.clearTimeout(timer)
+      for (const s of signs) window.removeEventListener(s, wake, { capture: true })
+      setStill(false)
+    }
+  }, [wide, busy])
 
   // ---- what covers the Earth: the filters above, the journal below
 
@@ -225,6 +279,7 @@ export default function EarthMap(p: Props) {
       burger.current?.focus()
     } else if (selected) pick(null)
     else if (open) closeJournal()
+    else if (wide) leave()
     else if (zoomed) earth.current?.whole()
   }
   useEffect(() => {
@@ -299,7 +354,7 @@ export default function EarthMap(p: Props) {
     ) : null
 
   return (
-    <div ref={stage} className={`earth${open ? ' is-open' : ''}${settings ? ' is-set' : ''}${visual.economy ? ' is-plain' : ''}`} style={{ '--under': `${inset.top + 6}px` } as CSSProperties}>
+    <div ref={stage} className={`earth${open ? ' is-open' : ''}${settings ? ' is-set' : ''}${visual.economy ? ' is-plain' : ''}${still ? ' is-still' : ''}`} style={{ '--under': `${inset.top + 6}px` } as CSSProperties}>
       <h1 className="sr-only">Карта</h1>
       <Earth
         ref={earth}
@@ -386,9 +441,9 @@ export default function EarthMap(p: Props) {
         <button
           type="button"
           className="earth-button glass"
-          title={wide ? 'Вернуть меню панели' : 'Карта на весь экран'}
-          aria-label={wide ? 'Вернуть меню панели' : 'Карта на весь экран'}
-          onClick={() => setWide(!wide)}
+          title={wide ? 'Выйти из полного экрана (Esc)' : 'На весь экран'}
+          aria-label={wide ? 'Выйти из полного экрана' : 'Карта на весь экран'}
+          onClick={wide ? leave : look}
         >
           {wide ? <IconMinimize size={19} /> : <IconMaximize size={19} />}
         </button>

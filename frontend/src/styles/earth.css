@@ -6,7 +6,7 @@
 
   position: fixed;
   inset: 0 0 0 var(--menu);
-  overflow: hidden;
+  overflow: clip;
   background: var(--sunk);
   font-size: 14px;
   line-height: 1.4;
@@ -79,15 +79,6 @@
 
 .earth-traffic {
   pointer-events: none;
-}
-
-.earth-wait {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  margin: 0;
-  color: var(--ink-3);
-  transform: translate(-50%, -50%);
 }
 
 .earth-names {
@@ -674,15 +665,26 @@
 .earth-note {
   overflow: hidden;
   border-radius: 14px;
-  animation: earth-note 0.42s cubic-bezier(0.22, 1, 0.36, 1);
+  transition:
+    background-color 0.6s,
+    box-shadow 0.6s;
+  animation: earth-note 0.85s cubic-bezier(0.2, 0.8, 0.2, 1) 0.1s backwards;
 }
 
 .earth-note.is-gone {
   opacity: 0;
-  transform: translateX(24px);
+  transform: translateX(14px) scale(0.985);
+  pointer-events: none;
   transition:
-    opacity 0.28s,
-    transform 0.28s;
+    opacity 0.52s cubic-bezier(0.4, 0, 0.5, 1),
+    transform 0.6s cubic-bezier(0.4, 0, 0.6, 1);
+}
+
+/* its place is closed, it fades where it stood */
+.earth-slot.is-out {
+  position: absolute;
+  right: 0;
+  left: 0;
 }
 
 .earth .earth-note.is-many {
@@ -762,7 +764,7 @@
   overflow-y: auto;
   scrollbar-width: thin;
   border-radius: 14px;
-  animation: earth-note 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+  animation: earth-note 0.6s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
 .earth .earth-card {
@@ -1098,7 +1100,7 @@ button.earth-row:focus-visible {
 @keyframes earth-note {
   from {
     opacity: 0;
-    transform: translateX(36px);
+    transform: translateX(18px) scale(0.985);
   }
 }
 
@@ -1288,4 +1290,29 @@ button.earth-row:focus-visible {
     animation: none;
     transition: none;
   }
+}
+
+/* ---- the whole screen: only the Earth while nobody touches anything ------ */
+
+.earth :is(.earth-top, .earth-right, .earth-says) {
+  transition: opacity 0.45s;
+}
+
+.earth .earth-now {
+  transition:
+    color 0.15s,
+    opacity 0.45s;
+}
+
+.earth.is-still {
+  cursor: none;
+}
+
+.earth.is-still .earth-globe {
+  cursor: none;
+}
+
+.earth.is-still :is(.earth-top, .earth-right, .earth-pull, .earth-now, .earth-says) {
+  opacity: 0;
+  pointer-events: none;
 }

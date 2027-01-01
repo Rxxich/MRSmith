@@ -1,5 +1,6 @@
 // What goes on between places and nodes: arcs with running lights, points, new events in flight. All of it is drawn by the video card on a clear sheet of its own over the Earth.
 // The processor only fills the lists when the data changes, so a thousand places cost it no more than ten. Hidden behind the globe is worked out here again, without the globe's own picture.
+import { Places } from './places.js'
 const RAD = Math.PI / 180, SEG = 40, HOUR = 1800
 // A light runs its way and leaves it in RUN lengths of the way; a new one starts after CYCLE of them at the soonest. About RUNS lights are on their way at once, however many places there are.
 // LOOK: how often the arcs are looked through for those with something to see, seconds. The card gets no others.
@@ -13,13 +14,13 @@ const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 const ease = (t) => t * t * (3 - 2 * t)
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v))
 const mod = (v, m) => ((v % m) + m) % m
-const LIB = `#version 300 es
+export const LIB = `#version 300 es
 precision highp float; precision highp int;
 const float PI=3.14159265;
 uniform vec3 uEye,uR,uV,uD; uniform vec4 uK; uniform float uT, uDpr;   // uK: how x and y are seen, how much heights are raised, all together from clear to seen
 float eased(vec4 f){float k=clamp((uT-f.z)/f.w,0.,1.);return mix(f.x,f.y,k*k*(3.-2.*k));}   // from, to, since when, how long
 `
-const SEE = `uniform vec2 uHalf; vec4 see(vec3 p){p-=uEye;return vec4(dot(p,uR)*uK.x,dot(p,uV)*uK.y,0.,dot(p,uD));}`
+export const SEE = `uniform vec2 uHalf; vec4 see(vec3 p){p-=uEye;return vec4(dot(p,uR)*uK.x,dot(p,uV)*uK.y,0.,dot(p,uD));}`
 // a2: layer, speed, how high it bows, where its light is in its cycle (or when a flight began); a3: the line; a4: the light, the length of the cycle
 const ARC_VS = LIB + SEE + `
 layout(location=0) in vec4 a0; layout(location=1) in vec4 a1; layout(location=2) in vec4 a2; layout(location=3) in vec4 a3; layout(location=4) in vec4 a4; uniform float uN, uOn, uFly; uniform int uLight[5];
@@ -34,7 +35,7 @@ void main(){
   vec3 p=way(t,w,s); vec4 c=see(p),e=see(way(min(t+d,1.),w,s)),b=see(way(max(t-d,0.),w,s)); vec2 g=vec2(0.); if(c.w>.001&&e.w>.001&&b.w>.001){g=(e.xy/e.w-b.xy/b.w)*uHalf;g/=max(length(g),1e-4);}
   wide*=uDpr; gl_Position=vec4(c.xy+vec2(-g.y,g.x)*side*wide/uHalf*c.w,0.,c.w); vW=p; vL=vec2(side*wide,1.)*c.w; vT=t; vH=vec4(a2.xyw,w); vA=vec3(line,light,h);
 }`
-const HIDE = `float open(vec3 p){vec3 q=p-uEye;float m=clamp(-dot(uEye,q)/dot(q,q),0.,1.);vec3 a=uEye+q*m;return m<1.?smoothstep(.9988,1.0006,dot(a,a)):1.;}`
+export const HIDE = `float open(vec3 p){vec3 q=p-uEye;float m=clamp(-dot(uEye,q)/dot(q,q),0.,1.);vec3 a=uEye+q*m;return m<1.?smoothstep(.9988,1.0006,dot(a,a)):1.;}`
 const ARC_FS = LIB + HIDE + `
 in vec3 vW; in vec2 vL; in float vT; flat in vec4 vH; flat in vec3 vA; out vec4 o; uniform vec3 uCol[5]; uniform int uLight[5]; uniform float uBright, uFly, uThin;
 void main(){
@@ -96,6 +97,7 @@ export class Traffic {
     this.bR = this.list([4, 4, 4, 4])
     this.bL = this.list([4, 1])
     this.mark = this.sheet(marks)
+    this.places = new Places(this)
     g.disable(g.DEPTH_TEST)
     g.enable(g.BLEND)
     g.blendFunc(g.ONE, g.ONE_MINUS_SRC_ALPHA)
@@ -486,6 +488,8 @@ export class Traffic {
     for (const q of [...this.flights, ...this.rings])
       q.t -= T
     this.checked -= T
+    this.places.last = -1
+    this.places.was = undefined
     this.aged -= T
     this.packed -= T
     this.fresh = this.moved = true
@@ -574,6 +578,7 @@ export class Traffic {
       g.uniform3fv(u.uCol, cols)
       return u
     }
+    this.places.draw(globe, names, look, T)
     if (this.ok(this.pa) && (this.bA.n || this.bF.n)) {
       const u = look(this.pa)
       g.uniform1iv(u.uLight, KINDS.map((k) => this.tracer[k]))

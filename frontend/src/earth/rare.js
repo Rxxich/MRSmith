@@ -72,7 +72,7 @@ export class Rare {
       this.nextFall = t + (this.drop(sun) ? 45 + Math.random() * 65 : 4)
     } // about once in a minute and a quarter, and never two at once
     if (t > this.nextSprite && !this.sprite && o.zoom > 2.6) {
-      const s = o.weather.storms.find((s) => !s.twist && s.lit > 0.75 && s.k > 0.9 && dot(s.p, sun) < -0.08)
+      const s = o.weather.storms.find((s) => s.lit > 0.75 && s.k > 0.9 && dot(s.p, sun) < -0.08)
       if (s)
         this.strike(s)
     }

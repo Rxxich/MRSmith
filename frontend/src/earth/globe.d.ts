@@ -8,6 +8,8 @@ export interface GlobeOptions {
   onFrame: (ms: number, globe: Globe) => void
   onLost: () => void
   still: boolean
+  /** For a phone: smaller pictures, a third of the memory, 60 pictures a second at the most. */
+  light?: boolean
 }
 
 export class Globe {
@@ -30,7 +32,7 @@ export class Globe {
   lazy: boolean
   dirty: boolean
   /** What is seen, 0 to 1 each. */
-  look: Record<'weather' | 'aurora' | 'moon' | 'iss' | 'fire' | 'road', number>
+  look: Record<'weather' | 'aurora' | 'moon' | 'iss' | 'fire' | 'road' | 'ground' | 'borders', number>
   /** Set once there is something to look at. */
   eye?: object
   stat?: { drawn: number; waiting: number; mb: number }

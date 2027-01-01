@@ -158,7 +158,7 @@ export class Aurora {
       if (o.zoom > 3 && Math.atan2(Math.sin(34 * RAD), 1) && a > 34 * RAD + 1.35 && hx < 0.5)
         continue
       const n = dot(sun, s.m), A = unit([-sun[0] + s.m[0] * n, -sun[1] + s.m[1] * n, -sun[2] + s.m[2] * n]), B = cross(s.m, A)
-      this.room(s, near > 0.35 && o.tier < 2 ? (o.tier ? 1536 : 2048) : 1024)
+      this.room(s, near > 0.35 && !o.light ? (o.tier ? 1536 : 2048) : 1024)
       if (this.t - s.at > (o.tier ? 0.06 : 0.03) || s.at < 0 || s.at > this.t) {
         s.at = this.t
         g.bindFramebuffer(g.FRAMEBUFFER, s.fb)
